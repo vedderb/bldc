@@ -529,6 +529,7 @@ const char* mc_interface_fault_to_string(mc_fault_code fault) {
 	case FAULT_CODE_OVERSPEED: return "FAULT_CODE_OVERSPEED";
 	case FAULT_CODE_UNDERSPEED: return "FAULT_CODE_UNDERSPEED";
 	case FAULT_CODE_ABS_OVERSPEED: return "FAULT_CODE_ABS_OVERSPEED";
+	case FAULT_CODE_THROTTLE_RANGE: return "FAULT_CODE_THROTTLE_RANGE";
 	}
 
 	return "Unknown fault";
@@ -1686,25 +1687,25 @@ setup_values mc_interface_get_setup_values(void) {
 
 	for (int i = 0;i < CAN_STATUS_MSGS_TO_STORE;i++) {
 		can_status_msg *msg = comm_can_get_status_msg_index(i);
-		if (msg->id >= 0 && UTILS_AGE_S(msg->rx_time) < 0.1) {
+		if (msg->id >= 0 && UTILS_AGE_S(msg->rx_time) < 1.0) {
 			val.current_tot += msg->current;
 			val.num_vescs++;
 		}
 
 		can_status_msg_2 *msg2 = comm_can_get_status_msg_2_index(i);
-		if (msg2->id >= 0 && UTILS_AGE_S(msg2->rx_time) < 0.1) {
+		if (msg2->id >= 0 && UTILS_AGE_S(msg2->rx_time) < 1.0) {
 			val.ah_tot += msg2->amp_hours;
 			val.ah_charge_tot += msg2->amp_hours_charged;
 		}
 
 		can_status_msg_3 *msg3 = comm_can_get_status_msg_3_index(i);
-		if (msg3->id >= 0 && UTILS_AGE_S(msg3->rx_time) < 0.1) {
+		if (msg3->id >= 0 && UTILS_AGE_S(msg3->rx_time) < 1.0) {
 			val.wh_tot += msg3->watt_hours;
 			val.wh_charge_tot += msg3->watt_hours_charged;
 		}
 
 		can_status_msg_4 *msg4 = comm_can_get_status_msg_4_index(i);
-		if (msg4->id >= 0 && UTILS_AGE_S(msg4->rx_time) < 0.1) {
+		if (msg4->id >= 0 && UTILS_AGE_S(msg4->rx_time) < 1.0) {
 			val.current_in_tot += msg4->current_in;
 		}
 	}
@@ -1873,6 +1874,12 @@ void mc_interface_set_fault_info(const char *str, int argn, float arg0, float ar
 }
 
 void mc_interface_fault_stop(mc_fault_code fault, bool is_second_motor, bool is_isr) {
+	// Interrupts can raise faults before mc_interface_init() starts the fault stop
+	// thread (e.g. the PVD early in boot), when there is no motor to stop yet
+	if (!fault_stop_tp) {
+		return;
+	}
+
 	m_fault_data.fault_code = fault;
 	m_fault_data.is_second_motor = is_second_motor;
 
