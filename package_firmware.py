@@ -170,7 +170,11 @@ package_dict["MKSESC_75_200_V2"] = [['mksesc_75_200_v2', default_name],
 package_dict["MKSESC_75_200_V2_OLD"] = [['mksesc_75_200_v2_old', default_name],
                     ['mksesc_75_200_v2_old_no_limits', no_limits_name]]
 package_dict["MKSESC_84_100_HP"] = [['mksesc_84_100_hp', default_name],
-                    ['mksesc_84_100_hp_no_limits', no_limits_name]]                    
+                    ['mksesc_84_100_hp_no_limits', no_limits_name]]
+package_dict["MKSESC_84_100_HP_DUAL"] = [['mksesc_84_100_hp_dual', default_name],
+                    ['mksesc_84_100_hp_dual_no_limits', no_limits_name]]
+package_dict["MKSESC_84_100_LITE_DUAL"] = [['mksesc_84_100_lite_dual', default_name],
+                    ['mksesc_84_100_lite_dual_no_limits', no_limits_name]]
 package_dict["MKSESC_84_200_HP"] = [['mksesc_84_200_hp', default_name],
                     ['mksesc_84_200_hp_no_limits', no_limits_name]] 
 package_dict["MKSESC_100_300_HP"] = [['mksesc_100_300_hp', default_name],
