@@ -1460,6 +1460,12 @@ static THD_FUNCTION(cancom_status_internal_thread, arg) {
 	mc_interface_select_motor_thread(2);
 
 	for (;;) {
+		// Only CAN_MODE_VESC loops these back, do not put them on the bus in other modes
+		if (app_get_configuration()->can_mode != CAN_MODE_VESC) {
+			chThdSleepMilliseconds(10);
+			continue;
+		}
+
 		comm_can_send_status1(utils_second_motor_id(), true);
 		comm_can_send_status2(utils_second_motor_id(), true);
 		comm_can_send_status3(utils_second_motor_id(), true);
