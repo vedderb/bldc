@@ -47,6 +47,7 @@ void commands_send_mcconf(COMM_PACKET_ID packet_id, mc_configuration* mcconf,
     void(*reply_func)(unsigned char* data, unsigned int len));
 void commands_send_appconf(COMM_PACKET_ID packet_id, app_configuration* appconf,
     void(*reply_func)(unsigned char* data, unsigned int len));
+void commands_set_battery_cut(float start, float end, bool store);
 void commands_apply_mcconf_hw_limits(mc_configuration *mcconf);
 void commands_apply_appconf_hw_limits(app_configuration *appconf);
 void commands_init_plot(const char *namex, const char *namey);

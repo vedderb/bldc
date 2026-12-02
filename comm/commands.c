@@ -1244,22 +1244,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			comm_can_conf_battery_cut(255, store, start, end);
 		}
 
-		mc_configuration *mcconf = mempools_alloc_mcconf();
-		*mcconf = *mc_interface_get_configuration();
-
-		if (mcconf->l_battery_cut_start != start || mcconf->l_battery_cut_end != end) {
-			mcconf->l_battery_cut_start = start;
-			mcconf->l_battery_cut_end = end;
-
-			if (store) {
-				conf_general_store_mc_configuration(mcconf,
-						mc_interface_get_motor_thread() == 2);
-			}
-
-			mc_interface_set_configuration(mcconf);
-		}
-
-		mempools_free_mcconf(mcconf);
+		commands_set_battery_cut(start, end, store);
 
 		// Send ack
 		ind = 0;
@@ -1919,6 +1904,39 @@ void commands_send_appconf(COMM_PACKET_ID packet_id, app_configuration *appconf,
 }
 
 inline static float hw_lim_upper(float l, float h) {(void)l; return h;}
+
+static void set_battery_cut(float start, float end, bool store) {
+	mc_configuration *mcconf = mempools_alloc_mcconf();
+	*mcconf = *mc_interface_get_configuration();
+
+	if (mcconf->l_battery_cut_start != start || mcconf->l_battery_cut_end != end) {
+		mcconf->l_battery_cut_start = start;
+		mcconf->l_battery_cut_end = end;
+
+		if (store) {
+			conf_general_store_mc_configuration(mcconf,
+					mc_interface_get_motor_thread() == 2);
+		}
+
+		mc_interface_set_configuration(mcconf);
+	}
+
+	mempools_free_mcconf(mcconf);
+}
+
+void commands_set_battery_cut(float start, float end, bool store) {
+#ifdef HW_HAS_DUAL_MOTORS
+	// Both motors of this controller run from the same battery
+	int motor_last = mc_interface_get_motor_thread();
+	mc_interface_select_motor_thread(1);
+	set_battery_cut(start, end, store);
+	mc_interface_select_motor_thread(2);
+	set_battery_cut(start, end, store);
+	mc_interface_select_motor_thread(motor_last);
+#else
+	set_battery_cut(start, end, store);
+#endif
+}
 
 void commands_apply_mcconf_hw_limits(mc_configuration *mcconf) {
 	utils_truncate_number(&mcconf->l_current_max_scale, 0.0, 1.0);
