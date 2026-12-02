@@ -1011,9 +1011,22 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			data[2] = 0; // No ack
 			data[3] = 0; // No dividing, see comment above
 
+#ifdef HW_HAS_DUAL_MOTORS
+			// Set the other motor of this controller directly, it is skipped below
+			int motor_last = mc_interface_get_motor_thread();
+			mc_interface_select_motor_thread(motor_last == 2 ? 1 : 2);
+			commands_process_packet(data - 1, len + 1, reply_func);
+			mc_interface_select_motor_thread(motor_last);
+#endif
+
 			// TODO: Maybe broadcast on CAN-bus?
 			for (int i = 0;i < CAN_STATUS_MSGS_TO_STORE;i++) {
 				can_status_msg *msg = comm_can_get_status_msg_index(i);
+#ifdef HW_HAS_DUAL_MOTORS
+				if (msg->id == utils_second_motor_id()) {
+					continue;
+				}
+#endif
 				if (msg->id >= 0 && UTILS_AGE_S(msg->rx_time) < 1.0) {
 					comm_can_send_buffer(msg->id, data - 1, len + 1, 2);
 				}
