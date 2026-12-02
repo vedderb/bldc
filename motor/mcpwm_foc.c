@@ -1478,7 +1478,7 @@ float mcpwm_foc_get_est_ind(void) {
 	float real_bin0, imag_bin0;
 	float real_bin2, imag_bin2;
 	get_motor_now()->m_hfi.fft_bin0_func((float*)get_motor_now()->m_hfi.buffer, &real_bin0, &imag_bin0); // real_bin0 contains the average of the inverse of the inductance
-	get_motor_now()->m_hfi.fft_bin0_func((float*)get_motor_now()->m_hfi.buffer, &real_bin2, &imag_bin2); // real_bin2 (cosine) and imag_bin2 (sine) contain the magnitude of the measured 2nd harmonic. Note: dual sided and length normalized FFT, so signal magnitude is twice the bin value.
+	get_motor_now()->m_hfi.fft_bin2_func((float*)get_motor_now()->m_hfi.buffer, &real_bin2, &imag_bin2); // real_bin2 (cosine) and imag_bin2 (sine) contain the magnitude of the measured 2nd harmonic. Note: dual sided and length normalized FFT, so signal magnitude is twice the bin value.
 	float offset = real_bin0;
 	float amplitude = NORM2_f(real_bin2, imag_bin2) * 2.0;
 	float Ld_est = 1.0 / (offset + amplitude);
