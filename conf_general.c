@@ -72,6 +72,14 @@ __attribute__((section(".text2"))) void conf_general_init(void) {
 		VirtAddVarTab[ind++] = EEPROM_BASE_MCCONF + i;
 	}
 
+#ifdef HW_HAS_DUAL_MOTORS
+	// The configuration of the second motor also has to survive page swaps. NB_OF_VAR already
+	// reserves room for it.
+	for (unsigned int i = 0;i < (sizeof(mc_configuration) / 2);i++) {
+		VirtAddVarTab[ind++] = EEPROM_BASE_MCCONF_2 + i;
+	}
+#endif
+
 	for (unsigned int i = 0;i < (sizeof(app_configuration) / 2);i++) {
 		VirtAddVarTab[ind++] = EEPROM_BASE_APPCONF + i;
 	}
