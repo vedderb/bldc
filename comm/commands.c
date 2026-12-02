@@ -932,6 +932,12 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			float l_min_erpm = buffer_get_float32_auto(data, &ind) * fact;
 			float l_max_erpm = buffer_get_float32_auto(data, &ind) * fact;
 
+			// Without a wheel diameter or gear ratio the speed cannot be converted, keep the ERPM limits
+			if (!(fact > 0.0) || UTILS_IS_INF(fact)) {
+				l_min_erpm = mcconf->l_min_erpm;
+				l_max_erpm = mcconf->l_max_erpm;
+			}
+
 #ifdef HW_LIM_ERPM
 			utils_truncate_number(&l_min_erpm, HW_LIM_ERPM);
 			utils_truncate_number(&l_max_erpm, HW_LIM_ERPM);
