@@ -562,9 +562,9 @@ static void sendNodeStatus(CanardInstance *ins) {
 }
 
 /*
- * Send ESC Status Message
+ * Send ESC Status Message for the currently selected motor
  */
-static void sendEscStatus(CanardInstance *ins) {
+static void sendEscStatusMotor(CanardInstance *ins, uint8_t esc_index) {
 	uavcan_equipment_esc_Status status;
 	memset(&status, 0, sizeof(status));
 
@@ -578,7 +578,7 @@ static void sendEscStatus(CanardInstance *ins) {
 	}
 
 	status.error_count = mc_interface_get_fault();
-	status.esc_index = app_get_configuration()->uavcan_esc_index;
+	status.esc_index = esc_index;
 	status.power_rating_pct = (fabsf(mc_interface_get_tot_current()) /
 			conf->l_current_max * conf->l_current_max_scale) * 100.0;
 	status.rpm = mc_interface_get_rpm() / ((float)conf->si_motor_poles / 2.0);
@@ -600,6 +600,24 @@ static void sendEscStatus(CanardInstance *ins) {
 		CANARD_TRANSFER_PRIORITY_LOW,
 		msg_buffer,
 		UAVCAN_EQUIPMENT_ESC_STATUS_MAX_SIZE);
+}
+
+/*
+ * Send ESC Status Message. On dual motor hardware motor 2 uses uavcan_esc_index + 1.
+ */
+static void sendEscStatus(CanardInstance *ins) {
+	const uint8_t esc_index = app_get_configuration()->uavcan_esc_index;
+
+#ifdef HW_HAS_DUAL_MOTORS
+	int motor_last = mc_interface_get_motor_thread();
+	mc_interface_select_motor_thread(1);
+	sendEscStatusMotor(ins, esc_index);
+	mc_interface_select_motor_thread(2);
+	sendEscStatusMotor(ins, esc_index + 1);
+	mc_interface_select_motor_thread(motor_last);
+#else
+	sendEscStatusMotor(ins, esc_index);
+#endif
 }
 
 static void sendRtData(CanardInstance *ins) {
@@ -740,7 +758,39 @@ static void handle_get_node_info(CanardInstance* ins, CanardRxTransfer* transfer
 }
 
 /*
- * Handle ESC Raw command
+ * Apply ESC Raw command to the currently selected motor
+ */
+static void set_esc_raw_command(float raw_val) {
+	volatile const app_configuration *conf = app_get_configuration();
+
+	switch (conf->uavcan_raw_mode) {
+		case UAVCAN_RAW_MODE_CURRENT:
+			mc_interface_set_current_rel(raw_val);
+			break;
+
+		case UAVCAN_RAW_MODE_CURRENT_NO_REV_BRAKE:
+			if (raw_val >= 0.0) {
+				mc_interface_set_current_rel(raw_val);
+			} else {
+				mc_interface_set_brake_current_rel(-raw_val);
+			}
+			break;
+
+		case UAVCAN_RAW_MODE_DUTY:
+			mc_interface_set_duty(raw_val);
+			break;
+
+		case UAVCAN_RAW_MODE_RPM:
+			mc_interface_set_pid_speed(raw_val * conf->uavcan_raw_rpm_max);
+			break;
+
+		default:
+			break;
+	}
+}
+
+/*
+ * Handle ESC Raw command. On dual motor hardware motor 2 uses uavcan_esc_index + 1.
  */
 static void handle_esc_raw_command(CanardInstance* ins, CanardRxTransfer* transfer) {
 	(void)ins;
@@ -751,8 +801,10 @@ static void handle_esc_raw_command(CanardInstance* ins, CanardRxTransfer* transf
 	uint8_t *tmp = msg_buffer;
 
 	if (uavcan_equipment_esc_RawCommand_decode_internal(transfer, transfer->payload_len, &cmd, &tmp, 0) >= 0) {
-		if (cmd.cmd.len > app_get_configuration()->uavcan_esc_index) {
-			float raw_val = ((float)cmd.cmd.data[app_get_configuration()->uavcan_esc_index]) / 8192.0;
+		const uint8_t esc_index = app_get_configuration()->uavcan_esc_index;
+
+		if (cmd.cmd.len > esc_index) {
+			float raw_val = ((float)cmd.cmd.data[esc_index]) / 8192.0;
 
 			if (ins == &canard_ins) {
 				can1_cmd.rawtime = chVTGetSystemTimeX();
@@ -766,41 +818,30 @@ static void handle_esc_raw_command(CanardInstance* ins, CanardRxTransfer* transf
 			}
 #endif
 
-			volatile const app_configuration *conf = app_get_configuration();
-
 			app_disable_output(100);
 
-			switch (conf->uavcan_raw_mode) {
-				case UAVCAN_RAW_MODE_CURRENT:
-					mc_interface_set_current_rel(raw_val);
-					break;
+#ifdef HW_HAS_DUAL_MOTORS
+			int motor_last = mc_interface_get_motor_thread();
+			mc_interface_select_motor_thread(1);
+			set_esc_raw_command(raw_val);
 
-				case UAVCAN_RAW_MODE_CURRENT_NO_REV_BRAKE:
-					if (raw_val >= 0.0) {
-						mc_interface_set_current_rel(raw_val);
-					} else {
-						mc_interface_set_brake_current_rel(-raw_val);
-					}
-					break;
-
-				case UAVCAN_RAW_MODE_DUTY:
-					mc_interface_set_duty(raw_val);
-					break;
-
-				case UAVCAN_RAW_MODE_RPM:
-					mc_interface_set_pid_speed(raw_val * conf->uavcan_raw_rpm_max);
-					break;
-
-				default:
-					break;
+			if (cmd.cmd.len > (esc_index + 1)) {
+				mc_interface_select_motor_thread(2);
+				set_esc_raw_command(((float)cmd.cmd.data[esc_index + 1]) / 8192.0);
 			}
+
+			mc_interface_select_motor_thread(motor_last);
+#else
+			set_esc_raw_command(raw_val);
+#endif
+
 			timeout_reset();
 		}
 	}
 }
 
 /*
- * Handle ESC RPM command
+ * Handle ESC RPM command. On dual motor hardware motor 2 uses uavcan_esc_index + 1.
  */
 static void handle_esc_rpm_command(CanardInstance* ins, CanardRxTransfer* transfer) {
 	(void)ins;
@@ -811,8 +852,10 @@ static void handle_esc_rpm_command(CanardInstance* ins, CanardRxTransfer* transf
 	uint8_t *tmp = msg_buffer;
 
 	if (uavcan_equipment_esc_RPMCommand_decode_internal(transfer, transfer->payload_len, &cmd, &tmp, 0) >= 0) {
-		if (cmd.rpm.len > app_get_configuration()->uavcan_esc_index) {
-			float rpm_val = cmd.rpm.data[app_get_configuration()->uavcan_esc_index];
+		const uint8_t esc_index = app_get_configuration()->uavcan_esc_index;
+
+		if (cmd.rpm.len > esc_index) {
+			float rpm_val = cmd.rpm.data[esc_index];
 
 			if (ins == &canard_ins) {
 				can1_cmd.rpmtime = chVTGetSystemTimeX();
@@ -826,7 +869,21 @@ static void handle_esc_rpm_command(CanardInstance* ins, CanardRxTransfer* transf
 			}
 #endif
 
+#ifdef HW_HAS_DUAL_MOTORS
+			int motor_last = mc_interface_get_motor_thread();
+			mc_interface_select_motor_thread(1);
 			mc_interface_set_pid_speed(rpm_val);
+
+			if (cmd.rpm.len > (esc_index + 1)) {
+				mc_interface_select_motor_thread(2);
+				mc_interface_set_pid_speed(cmd.rpm.data[esc_index + 1]);
+			}
+
+			mc_interface_select_motor_thread(motor_last);
+#else
+			mc_interface_set_pid_speed(rpm_val);
+#endif
+
 			timeout_reset();
 		}
 	}
