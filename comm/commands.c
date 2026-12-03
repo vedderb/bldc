@@ -932,6 +932,12 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			float l_min_erpm = buffer_get_float32_auto(data, &ind) * fact;
 			float l_max_erpm = buffer_get_float32_auto(data, &ind) * fact;
 
+			// Without a wheel diameter or gear ratio the speed cannot be converted, keep the ERPM limits
+			if (!(fact > 0.0) || UTILS_IS_INF(fact)) {
+				l_min_erpm = mcconf->l_min_erpm;
+				l_max_erpm = mcconf->l_max_erpm;
+			}
+
 #ifdef HW_LIM_ERPM
 			utils_truncate_number(&l_min_erpm, HW_LIM_ERPM);
 			utils_truncate_number(&l_max_erpm, HW_LIM_ERPM);
@@ -1005,9 +1011,22 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			data[2] = 0; // No ack
 			data[3] = 0; // No dividing, see comment above
 
+#ifdef HW_HAS_DUAL_MOTORS
+			// Set the other motor of this controller directly, it is skipped below
+			int motor_last = mc_interface_get_motor_thread();
+			mc_interface_select_motor_thread(motor_last == 2 ? 1 : 2);
+			commands_process_packet(data - 1, len + 1, reply_func);
+			mc_interface_select_motor_thread(motor_last);
+#endif
+
 			// TODO: Maybe broadcast on CAN-bus?
 			for (int i = 0;i < CAN_STATUS_MSGS_TO_STORE;i++) {
 				can_status_msg *msg = comm_can_get_status_msg_index(i);
+#ifdef HW_HAS_DUAL_MOTORS
+				if (msg->id == utils_second_motor_id()) {
+					continue;
+				}
+#endif
 				if (msg->id >= 0 && UTILS_AGE_S(msg->rx_time) < 1.0) {
 					comm_can_send_buffer(msg->id, data - 1, len + 1, 2);
 				}
@@ -1238,22 +1257,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			comm_can_conf_battery_cut(255, store, start, end);
 		}
 
-		mc_configuration *mcconf = mempools_alloc_mcconf();
-		*mcconf = *mc_interface_get_configuration();
-
-		if (mcconf->l_battery_cut_start != start || mcconf->l_battery_cut_end != end) {
-			mcconf->l_battery_cut_start = start;
-			mcconf->l_battery_cut_end = end;
-
-			if (store) {
-				conf_general_store_mc_configuration(mcconf,
-						mc_interface_get_motor_thread() == 2);
-			}
-
-			mc_interface_set_configuration(mcconf);
-		}
-
-		mempools_free_mcconf(mcconf);
+		commands_set_battery_cut(start, end, store);
 
 		// Send ack
 		ind = 0;
@@ -1913,6 +1917,39 @@ void commands_send_appconf(COMM_PACKET_ID packet_id, app_configuration *appconf,
 }
 
 inline static float hw_lim_upper(float l, float h) {(void)l; return h;}
+
+static void set_battery_cut(float start, float end, bool store) {
+	mc_configuration *mcconf = mempools_alloc_mcconf();
+	*mcconf = *mc_interface_get_configuration();
+
+	if (mcconf->l_battery_cut_start != start || mcconf->l_battery_cut_end != end) {
+		mcconf->l_battery_cut_start = start;
+		mcconf->l_battery_cut_end = end;
+
+		if (store) {
+			conf_general_store_mc_configuration(mcconf,
+					mc_interface_get_motor_thread() == 2);
+		}
+
+		mc_interface_set_configuration(mcconf);
+	}
+
+	mempools_free_mcconf(mcconf);
+}
+
+void commands_set_battery_cut(float start, float end, bool store) {
+#ifdef HW_HAS_DUAL_MOTORS
+	// Both motors of this controller run from the same battery
+	int motor_last = mc_interface_get_motor_thread();
+	mc_interface_select_motor_thread(1);
+	set_battery_cut(start, end, store);
+	mc_interface_select_motor_thread(2);
+	set_battery_cut(start, end, store);
+	mc_interface_select_motor_thread(motor_last);
+#else
+	set_battery_cut(start, end, store);
+#endif
+}
 
 void commands_apply_mcconf_hw_limits(mc_configuration *mcconf) {
 	utils_truncate_number(&mcconf->l_current_max_scale, 0.0, 1.0);

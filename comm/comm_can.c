@@ -1460,6 +1460,12 @@ static THD_FUNCTION(cancom_status_internal_thread, arg) {
 	mc_interface_select_motor_thread(2);
 
 	for (;;) {
+		// Only CAN_MODE_VESC loops these back, do not put them on the bus in other modes
+		if (app_get_configuration()->can_mode != CAN_MODE_VESC) {
+			chThdSleepMilliseconds(10);
+			continue;
+		}
+
 		comm_can_send_status1(utils_second_motor_id(), true);
 		comm_can_send_status2(utils_second_motor_id(), true);
 		comm_can_send_status3(utils_second_motor_id(), true);
@@ -1980,23 +1986,7 @@ static void decode_msg(uint32_t eid, uint8_t *data8, int len, bool is_replaced) 
 			ind = 0;
 			float start = buffer_get_float32(data8, 1e3, &ind);
 			float end = buffer_get_float32(data8, 1e3, &ind);
-
-			mc_configuration *mcconf = mempools_alloc_mcconf();
-			*mcconf = *mc_interface_get_configuration();
-
-			if (mcconf->l_battery_cut_start != start || mcconf->l_battery_cut_end != end) {
-				mcconf->l_battery_cut_start = start;
-				mcconf->l_battery_cut_end = end;
-
-				if (cmd == CAN_PACKET_CONF_STORE_BATTERY_CUT) {
-					conf_general_store_mc_configuration(mcconf,
-							mc_interface_get_motor_thread() == 2);
-				}
-
-				mc_interface_set_configuration(mcconf);
-			}
-
-			mempools_free_mcconf(mcconf);
+			commands_set_battery_cut(start, end, cmd == CAN_PACKET_CONF_STORE_BATTERY_CUT);
 		} break;
 
 		case CAN_PACKET_SHUTDOWN: {

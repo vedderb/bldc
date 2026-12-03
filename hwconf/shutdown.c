@@ -271,6 +271,10 @@ static THD_FUNCTION(shutdown_thread, arg) {
 
 			if (m_inactivity_time >= shutdown_timeout && m_button_pressed) {
 				gates_disabled_here = do_shutdown(false);
+				if (gates_disabled_here) {
+					// If the power stays on, wait for another timeout instead of storing every iteration
+					m_inactivity_time = 0.0;
+				}
 			}
 		}
 
