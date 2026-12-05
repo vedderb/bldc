@@ -10,6 +10,8 @@
 * Added PWM + ABI Inverted encoder mode.
 * App ADC coasting brake support.
 * App ADC reduntant dual throttle support.
+* Bug fix on dual hardware where motor2 configuration could be reset.
+* Better UAVCAN support on dual hardware: both motors can be controlled.
 
 ### 7.00
 #### 2026-05-15
