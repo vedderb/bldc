@@ -1,4 +1,5 @@
 #include "batt_esr.h"
+#include "batt_soc.h"
 #include "utils_math.h"
 #include <float.h>
 #include <math.h>
@@ -45,6 +46,98 @@ static float rand_gauss(void) {
 static float rc_alpha(float tau_s, float dt) {
 	float x = dt / tau_s;
 	return (x > 10.0f) ? 1.0f : -expm1f(-x);
+}
+
+static void test_liion_ocv_curve_and_bounds(void) {
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 2.5f), 0.0f, 1e-5f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.2f), 0.0f, 1e-5f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 4.2f), 1.0f, 1e-3f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 4.5f), 1.0f, 1e-3f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, NAN), 0.0f, 1e-5f);
+
+	float prev = -1.0f;
+	for (int mv = 3100; mv <= 4300; mv += 25) {
+		float soc = batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, (float)mv * 0.001f);
+		ASSERT_TRUE(soc >= 0.0f && soc <= 1.0f);
+		ASSERT_TRUE(soc >= prev - 1e-6f);
+		prev = soc;
+	}
+}
+
+static void test_lifepo4_ocv_curve_and_plateau(void) {
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LIIRON_2_6__3_6, 2.2f), 0.0f, 1e-5f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LIIRON_2_6__3_6, 2.6f), 0.0f, 1e-5f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LIIRON_2_6__3_6, 3.10f), 0.10f, 1e-5f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LIIRON_2_6__3_6, 3.30f), 0.50f, 1e-5f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LIIRON_2_6__3_6, 3.40f), 0.95f, 1e-5f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LIIRON_2_6__3_6, 3.60f), 1.00f, 1e-5f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LIIRON_2_6__3_6, 4.00f), 1.00f, 1e-5f);
+
+	float prev = -1.0f;
+	for (int mv = 2500; mv <= 3700; mv += 10) {
+		float soc = batt_soc_ocv_to_soc(BATTERY_TYPE_LIIRON_2_6__3_6, (float)mv * 0.001f);
+		ASSERT_TRUE(soc >= 0.0f && soc <= 1.0f);
+		ASSERT_TRUE(soc >= prev - 1e-6f);
+		prev = soc;
+	}
+}
+
+static void test_lead_acid_ocv_clamping(void) {
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LEAD_ACID, 1.8f), 0.0f, 1e-5f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LEAD_ACID, 2.1f), 0.0f, 1e-5f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LEAD_ACID, 2.23f), 0.5f, 1e-4f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LEAD_ACID, 2.36f), 1.0f, 1e-5f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LEAD_ACID, 2.60f), 1.0f, 1e-5f);
+}
+
+static void test_capacity_and_voltage_level(void) {
+	float wh = -1.0f;
+	float lvl = batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 50.4f, &wh);
+	ASSERT_NEAR(lvl, 1.0f, 1e-3f);
+	ASSERT_NEAR(wh, lvl * 8.5f * 44.4f, 0.1f);
+
+	// Wh-weighted level matches upstream average-remaining-voltage formula at rest (15S 6 Ah).
+	lvl = batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 15, 6.0f, 15.0f * 3.4f, &wh);
+	ASSERT_NEAR(lvl, 0.0981f, 0.002f);
+	ASSERT_NEAR(wh, 27.8f, 0.6f);
+	lvl = batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 15, 6.0f, 15.0f * 3.7f, &wh);
+	ASSERT_NEAR(lvl, 0.3632f, 0.002f);
+	ASSERT_NEAR(wh, 102.8f, 0.6f);
+	lvl = batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 15, 6.0f, 15.0f * 4.0f, &wh);
+	ASSERT_NEAR(lvl, 0.783f, 0.003f);
+	ASSERT_NEAR(wh, 221.7f, 1.0f);
+
+	// Over-voltage clamps Wh weighting so reported level never exceeds 100%.
+	lvl = batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 15, 6.0f, 15.0f * 4.35f, &wh);
+	ASSERT_TRUE(lvl <= 1.0f && lvl > 0.99f);
+
+	// Zero capacity still yields valid percentage and zero remaining Wh (no NaN).
+	lvl = batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 12, 0.0f, 44.4f, &wh);
+	ASSERT_TRUE(isfinite(lvl) && lvl > 0.3f && lvl < 0.7f);
+	ASSERT_NEAR(wh, 0.0f, 1e-5f);
+
+	// Edge cases: NULL wh_left, invalid/negative cells, non-finite inputs, unknown type.
+	ASSERT_NEAR(batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 15, 6.0f, 63.0f, NULL), 1.0f, 1e-3f);
+	wh = 123.4f;
+	lvl = batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 0, 10.0f, 44.4f, &wh);
+	ASSERT_NEAR(lvl, 0.0f, 1e-5f);
+	ASSERT_NEAR(wh, 0.0f, 1e-5f);
+	wh = 123.4f;
+	ASSERT_NEAR(batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, -5, 6.0f, 50.0f, &wh), 0.0f, 1e-6f);
+	ASSERT_NEAR(wh, 0.0f, 1e-6f);
+	wh = 123.4f;
+	ASSERT_NEAR(batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 15, 6.0f, NAN, &wh), 0.0f, 1e-6f);
+	ASSERT_NEAR(wh, 0.0f, 1e-6f);
+	wh = 123.4f;
+	ASSERT_NEAR(batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 15, NAN, 63.0f, &wh), 1.0f, 1e-3f);
+	ASSERT_NEAR(wh, 0.0f, 1e-6f);
+	ASSERT_NEAR(batt_soc_ocv_to_soc(BATTERY_TYPE_LEAD_ACID, FLT_MAX), 1.0f, 1e-6f);
+	lvl = batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 15, FLT_MAX, 63.0f, &wh);
+	ASSERT_NEAR(lvl, 1.0f, 1e-3f);
+	ASSERT_TRUE(isfinite(wh) && wh > 0.0f);
+	wh = 123.4f;
+	ASSERT_NEAR(batt_soc_voltage_level((BATTERY_TYPE)99, 15, 6.0f, 54.0f, &wh), 0.0f, 1e-6f);
+	ASSERT_NEAR(wh, 0.0f, 1e-6f);
 }
 
 static void test_instantaneous_resistive_sag_and_regen(void) {
@@ -477,7 +570,255 @@ static void test_esr_can_mode_and_discontinuity_holdoff(void) {
 	ASSERT_NEAR(batt_esr_get_resistance(&esr_can), r_true, 0.01f);
 }
 
+static void test_chemistry_policies(void) {
+	ASSERT_TRUE(batt_soc_chemistry_policy(BATTERY_TYPE_LIION_3_0__4_2) == BATT_SOC_POLICY_FULL_HYBRID);
+	ASSERT_TRUE(batt_soc_chemistry_policy(BATTERY_TYPE_LIIRON_2_6__3_6) == BATT_SOC_POLICY_KNEE_ONLY);
+	ASSERT_TRUE(batt_soc_chemistry_policy(BATTERY_TYPE_LEAD_ACID) == BATT_SOC_POLICY_VOLTAGE_ONLY);
+	ASSERT_TRUE(batt_soc_chemistry_policy((BATTERY_TYPE)99) == BATT_SOC_POLICY_VOLTAGE_ONLY);
+}
+
+static void test_coulomb_boot_settle_and_sag_immunity(void) {
+	batt_soc_state_t st;
+	batt_soc_init(&st);
+
+	const BATTERY_TYPE type = BATTERY_TYPE_LIION_3_0__4_2;
+	const int cells = 12;
+	const float ah = 10.0f; // 8.5 Ah usable
+
+	// During the 1.5 s boot settle window, initialized stays false and get_level falls back to voltage.
+	for (int i = 0; i < 14; i++) {
+		batt_soc_step(&st, type, cells, ah, 46.8f, 0.0f, 0.0f, 0.1f, 45);
+		ASSERT_TRUE(!st.initialized);
+	}
+	float wh = 0.0f;
+	const float fallback = batt_soc_get_level(&st, type, cells, ah, 46.8f, &wh);
+	ASSERT_NEAR(fallback, batt_soc_voltage_level(type, cells, ah, 46.8f, NULL), 1e-5f);
+
+	// Crossing 1.5 s locks initialized state at the settled OCV (~72.4% at 3.90 V/cell).
+	batt_soc_step(&st, type, cells, ah, 46.8f, 0.0f, 0.0f, 0.1f, 45);
+	ASSERT_TRUE(st.initialized);
+	const float soc0 = batt_soc_ocv_to_soc(type, 46.8f / 12.0f);
+	ASSERT_NEAR(st.soc, soc0, 1e-4f);
+
+	// Sustained discharge under heavy voltage sag (38 V): Coulomb SoC drops only by delta_ah_net.
+	const float d_ah = 0.01f;
+	for (int i = 0; i < 100; i++) {
+		batt_soc_step(&st, type, cells, ah, 38.0f, 36.0f, d_ah, 0.1f, 45);
+	}
+	const float expected_ah = soc0 * 8.5f - 1.0f;
+	const float expected_soc = expected_ah / 8.5f;
+	const float lvl = batt_soc_get_level(&st, type, cells, ah, 38.0f, &wh);
+	// Wh-weighted level must match voltage_level at equivalent OCV, even under voltage sag.
+	float equiv_v_low = 3.2f;
+	float equiv_v_high = 4.2f;
+	for (int i = 0; i < 32; i++) {
+		const float mid_v = (equiv_v_low + equiv_v_high) * 0.5f;
+		if (batt_soc_ocv_to_soc(type, mid_v) < expected_soc) {
+			equiv_v_low = mid_v;
+		} else {
+			equiv_v_high = mid_v;
+		}
+	}
+	const float equiv_v_pack = ((equiv_v_low + equiv_v_high) * 0.5f) * (float)cells;
+	float expected_wh = 0.0f;
+	const float expected_lvl = batt_soc_voltage_level(type, cells, ah, equiv_v_pack, &expected_wh);
+	ASSERT_NEAR(lvl, expected_lvl, 1e-4f);
+	ASSERT_NEAR(wh, expected_wh, 0.1f);
+
+	// Regen clamps cleanly at 1.0 and 0.0.
+	batt_soc_step(&st, type, cells, ah, 51.0f, -20.0f, -20.0f, 0.1f, 45);
+	ASSERT_NEAR(batt_soc_get_level(&st, type, cells, ah, 51.0f, &wh), 1.0f, 1e-5f);
+	ASSERT_NEAR(wh, 8.5f * 3.7f * (float)cells, 0.1f);
+
+	batt_soc_step(&st, type, cells, ah, 36.0f, 50.0f, 50.0f, 0.1f, 45);
+	ASSERT_NEAR(batt_soc_get_level(&st, type, cells, ah, 36.0f, &wh), 0.0f, 1e-5f);
+	ASSERT_NEAR(wh, 0.0f, 1e-5f);
+}
+
+static void test_coulomb_fallbacks_and_live_edits(void) {
+	batt_soc_state_t st;
+	batt_soc_init(&st);
+
+	// Lead-Acid and zero capacity stay uninitialized and fall back to voltage level.
+	batt_soc_step(&st, BATTERY_TYPE_LEAD_ACID, 6, 10.0f, 13.38f, 0.0f, 0.0f, 2.0f, 45);
+	ASSERT_TRUE(!st.initialized);
+	float wh = 0.0f;
+	ASSERT_NEAR(batt_soc_get_level(&st, BATTERY_TYPE_LEAD_ACID, 6, 10.0f, 13.38f, &wh),
+			batt_soc_voltage_level(BATTERY_TYPE_LEAD_ACID, 6, 10.0f, 13.38f, NULL), 1e-5f);
+
+	batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 0.0f, 46.8f, 0.0f, 0.0f, 2.0f, 45);
+	ASSERT_TRUE(!st.initialized);
+	ASSERT_NEAR(batt_soc_get_level(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 0.0f, 46.8f, &wh),
+			batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 12, 0.0f, 46.8f, NULL), 1e-5f);
+	ASSERT_NEAR(wh, 0.0f, 1e-5f);
+
+	// Settle at 12S 10 Ah, manually calibrate to 60%, then change Ah -> 20 Ah: SoC stays 60%.
+	batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 48.0f, 0.0f, 0.0f, 2.0f, 45);
+	ASSERT_TRUE(st.initialized);
+	batt_soc_set_soc(&st, 0.60f);
+	ASSERT_NEAR(st.ah_left, 0.60f * 8.5f, 1e-4f);
+
+	batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f, 48.0f, 0.0f, 0.0f, 0.1f, 45);
+	ASSERT_NEAR(st.soc, 0.60f, 1e-4f);
+	ASSERT_NEAR(st.ah_left, 0.60f * 17.0f, 1e-4f);
+
+	// Change cell count live (12S -> 15S at 60 V): re-anchors from 4.0 V/cell OCV (~83.3%).
+	batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 15, 20.0f, 60.0f, 0.0f, 0.0f, 0.1f, 45);
+	ASSERT_NEAR(st.soc, batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 4.0f), 1e-4f);
+
+	// Reset clears state back to unsettled fallback.
+	batt_soc_reset(&st);
+	ASSERT_TRUE(!st.initialized);
+
+	// Load during boot settle keeps the initial unloaded OCV anchor and integrates delta_ah_net.
+	batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 48.0f, 0.0f, 0.0f, 0.3f, 45);
+	const float anchor_soc = batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 4.0f);
+	for (int i = 0; i < 12; i++) {
+		batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 42.0f, 30.0f, 0.05f, 0.1f, 45);
+	}
+	ASSERT_TRUE(st.initialized);
+	ASSERT_NEAR(st.ah_left, anchor_soc * 8.5f - 0.60f, 1e-4f);
+
+	// Unknown current (NAN, e.g. STATUS_2-only CAN peer) must not overwrite an
+	// established boot anchor with loaded voltage or skip delta_ah_net.
+	batt_soc_reset(&st);
+	batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 48.0f, 0.0f, 0.0f, 0.3f, 45);
+	for (int i = 0; i < 12; i++) {
+		batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 42.0f, NAN, 0.05f, 0.1f, 45);
+	}
+	ASSERT_TRUE(st.initialized);
+	ASSERT_NEAR(st.ah_left, anchor_soc * 8.5f - 0.60f, 1e-4f);
+
+	// -0.0f normalization via batt_soc_set_soc and clamp_unit.
+	batt_soc_set_soc(&st, -0.0f);
+	const float zero_lvl = batt_soc_get_level(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 48.0f, &wh);
+	ASSERT_TRUE(!signbit(zero_lvl));
+	ASSERT_TRUE(!signbit(wh));
+}
+
+static void test_coulomb_100hz_large_pack_kahan_precision(void) {
+	batt_soc_state_t st;
+	batt_soc_init(&st);
+
+	// 100 Ah LiFePO4 pack settled at 100%, then 1.0 A steady drain at 100 Hz
+	// (2.778e-6 Ah/tick < half binary32 ULP at 100 Ah) for 1 hour = 1.0 Ah.
+	batt_soc_step(&st, BATTERY_TYPE_LIIRON_2_6__3_6, 16, 100.0f, 16.0f * 3.6f, 0.0f, 0.0f, 1.6f, 45);
+	batt_soc_set_soc(&st, 1.0f);
+	const float d_ah_1a = 1.0f * 0.01f / 3600.0f;
+	for (int i = 0; i < 360000; i++) {
+		batt_soc_step(&st, BATTERY_TYPE_LIIRON_2_6__3_6, 16, 100.0f, 16.0f * 3.30f,
+				1.0f, d_ah_1a, 0.01f, 45);
+	}
+	ASSERT_NEAR(st.ah_left, 99.0f, 1e-3f);
+	ASSERT_NEAR(st.soc, 0.99f, 1e-4f);
+
+	// Steady 1.0 A regen at 100 Hz for 1 hour returns cleanly to 100.0 Ah.
+	for (int i = 0; i < 360000; i++) {
+		batt_soc_step(&st, BATTERY_TYPE_LIIRON_2_6__3_6, 16, 100.0f, 16.0f * 3.30f,
+				-1.0f, -d_ah_1a, 0.01f, 45);
+	}
+	ASSERT_NEAR(st.ah_left, 100.0f, 1e-3f);
+	ASSERT_NEAR(st.soc, 1.0f, 1e-4f);
+
+	// 50 Ah pack at 0.5 A over 1 hour = 0.5 Ah (must not stall at sub-ULP steps).
+	batt_soc_reset(&st);
+	batt_soc_step(&st, BATTERY_TYPE_LIIRON_2_6__3_6, 16, 50.0f, 16.0f * 3.6f, 0.0f, 0.0f, 1.6f, 45);
+	batt_soc_set_soc(&st, 1.0f);
+	const float d_ah_05a = 0.5f * 0.01f / 3600.0f;
+	for (int i = 0; i < 360000; i++) {
+		batt_soc_step(&st, BATTERY_TYPE_LIIRON_2_6__3_6, 16, 50.0f, 16.0f * 3.30f,
+				0.5f, d_ah_05a, 0.01f, 45);
+	}
+	ASSERT_NEAR(st.ah_left, 49.5f, 1e-3f);
+}
+
+static void test_coulomb_wh_energy_parity_and_monotonicity(void) {
+	batt_soc_state_t st;
+	batt_soc_init(&st);
+
+	// Li-Ion parity against voltage_level across 0%, 50%, 100% OCV points and capacity edits.
+	const BATTERY_TYPE liion = BATTERY_TYPE_LIION_3_0__4_2;
+	const int li_cells = 12;
+	const float li_ah = 10.0f;
+	batt_soc_step(&st, liion, li_cells, li_ah, 48.0f, 0.0f, 0.0f, 2.0f, 45);
+	ASSERT_TRUE(st.initialized);
+
+	const float li_sample_v[] = { 3.20f, 3.60f, 3.70f, 3.90f, 4.20f };
+	for (size_t i = 0; i < sizeof(li_sample_v) / sizeof(li_sample_v[0]); i++) {
+		const float v_pack = li_sample_v[i] * (float)li_cells;
+		const float soc = batt_soc_ocv_to_soc(liion, li_sample_v[i]);
+		batt_soc_set_soc(&st, soc);
+		float wh_c = -1.0f;
+		float wh_v = -1.0f;
+		const float lvl_c = batt_soc_get_level(&st, liion, li_cells, li_ah, 36.0f, &wh_c);
+		const float lvl_v = batt_soc_voltage_level(liion, li_cells, li_ah, v_pack, &wh_v);
+		ASSERT_NEAR(lvl_c, lvl_v, 1e-4f);
+		ASSERT_NEAR(wh_c, wh_v, 0.05f);
+	}
+
+	// Passing an updated si_battery_ah before batt_soc_step() rescales wh_left immediately.
+	batt_soc_set_soc(&st, 0.50f);
+	float wh_old = 0.0f;
+	float wh_new = 0.0f;
+	const float lvl_old = batt_soc_get_level(&st, liion, li_cells, li_ah, 36.0f, &wh_old);
+	const float lvl_new = batt_soc_get_level(&st, liion, li_cells, 20.0f, 36.0f, &wh_new);
+	ASSERT_NEAR(lvl_new, lvl_old, 1e-5f);
+	ASSERT_NEAR(wh_new, wh_old * 2.0f, 0.05f);
+
+	// Strict monotonicity of batt_soc_get_level() across soc in [0, 1] for both Li-Ion and LiFePO4.
+	float prev_lvl = -1.0f;
+	float prev_wh = -1.0f;
+	for (int k = 0; k <= 100; k++) {
+		const float s = (float)k * 0.01f;
+		batt_soc_set_soc(&st, s);
+		float wh_k = 0.0f;
+		const float lvl_k = batt_soc_get_level(&st, liion, li_cells, li_ah, 36.0f, &wh_k);
+		ASSERT_TRUE(lvl_k > prev_lvl);
+		ASSERT_TRUE(wh_k > prev_wh);
+		prev_lvl = lvl_k;
+		prev_wh = wh_k;
+	}
+
+	// LiFePO4 parity including the 2.60-2.80 V low segment (clamped to 2.8 V Wh floor).
+	batt_soc_reset(&st);
+	const BATTERY_TYPE lfp = BATTERY_TYPE_LIIRON_2_6__3_6;
+	const int lfp_cells = 16;
+	const float lfp_ah = 10.0f;
+	batt_soc_step(&st, lfp, lfp_cells, lfp_ah, 3.60f * (float)lfp_cells, 0.0f, 0.0f, 2.0f, 45);
+	ASSERT_TRUE(st.initialized);
+
+	const float lfp_sample_v[] = { 2.60f, 2.70f, 2.80f, 3.30f, 3.60f };
+	for (size_t i = 0; i < sizeof(lfp_sample_v) / sizeof(lfp_sample_v[0]); i++) {
+		const float v_pack = lfp_sample_v[i] * (float)lfp_cells;
+		const float soc = batt_soc_ocv_to_soc(lfp, lfp_sample_v[i]);
+		batt_soc_set_soc(&st, soc);
+		float wh_c = -1.0f;
+		float wh_v = -1.0f;
+		const float lvl_c = batt_soc_get_level(&st, lfp, lfp_cells, lfp_ah, 40.0f, &wh_c);
+		const float lvl_v = batt_soc_voltage_level(lfp, lfp_cells, lfp_ah, v_pack, &wh_v);
+		ASSERT_NEAR(lvl_c, lvl_v, 1e-4f);
+		ASSERT_NEAR(wh_c, wh_v, 0.05f);
+	}
+
+	prev_lvl = -1.0f;
+	prev_wh = -1.0f;
+	for (int k = 0; k <= 100; k++) {
+		const float s = (float)k * 0.01f;
+		batt_soc_set_soc(&st, s);
+		float wh_k = 0.0f;
+		const float lvl_k = batt_soc_get_level(&st, lfp, lfp_cells, lfp_ah, 40.0f, &wh_k);
+		ASSERT_TRUE(lvl_k > prev_lvl);
+		ASSERT_TRUE(wh_k > prev_wh);
+		prev_lvl = lvl_k;
+		prev_wh = wh_k;
+	}
+}
+
 int main(void) {
+	test_liion_ocv_curve_and_bounds();
+	test_lifepo4_ocv_curve_and_plateau();
+	test_lead_acid_ocv_clamping();
+	test_capacity_and_voltage_level();
 	test_instantaneous_resistive_sag_and_regen();
 	test_thevenin_first_and_second_order_polarization();
 	test_noise_quantization_and_vi_lag();
@@ -487,6 +828,11 @@ int main(void) {
 	test_pack_diversity_and_config_independence();
 	test_startup_reset_override_poor_fit_and_edges();
 	test_esr_can_mode_and_discontinuity_holdoff();
+	test_chemistry_policies();
+	test_coulomb_boot_settle_and_sag_immunity();
+	test_coulomb_fallbacks_and_live_edits();
+	test_coulomb_100hz_large_pack_kahan_precision();
+	test_coulomb_wh_energy_parity_and_monotonicity();
 	if (g_failures > 0) {
 		fprintf(stderr, "batt_soc tests FAILED (%d failures)\n", g_failures);
 		return 1;
