@@ -137,10 +137,20 @@ typedef struct {
 	BATTERY_TYPE batt_type;
 	int cells;
 	float batt_ah;
+	int can_active_peers;
+	uint8_t can_peer_ids[10];
 } batt_esr_telemetry_t;
 
 // Single-owner estimator state (mutated exclusively by timer_thread).
 static batt_esr_state_t m_batt_esr;
+#if CAN_ENABLE
+_Static_assert(sizeof(((batt_esr_telemetry_t *)0)->can_peer_ids) >= CAN_STATUS_MSGS_TO_STORE,
+		"can_peer_ids buffer too small for CAN_STATUS_MSGS_TO_STORE");
+_Static_assert(sizeof(((mc_batt_soc_status_t *)0)->can_peer_ids) == sizeof(((batt_esr_telemetry_t *)0)->can_peer_ids),
+		"mc_batt_soc_status_t.can_peer_ids size mismatch");
+static uint8_t m_prev_can_peer_ids[10];
+static int m_prev_can_peers = 0;
+#endif
 static batt_esr_req_t m_timer_req;
 static systime_t m_batt_esr_last_time = 0;
 static float m_batt_acc_v = 0.0f;
@@ -284,6 +294,10 @@ void mc_interface_init(bool reset_conf) {
 	m_batt_acc_i = 0.0f;
 	m_batt_acc_n = 0;
 	m_batt_acc_bad = false;
+#if CAN_ENABLE
+	m_prev_can_peers = 0;
+	memset(m_prev_can_peer_ids, 0, sizeof(m_prev_can_peer_ids));
+#endif
 	m_batt_v_comp_last = 0.0f;
 	m_batt_v_ocv_est = 0.0f;
 	m_batt_v_ocv_seeded = false;
@@ -1898,6 +1912,8 @@ void mc_interface_get_batt_soc_status(mc_batt_soc_status_t *out) {
 	out->level = tel.meas_valid ? battery_voltage_to_level(tel.batt_type, tel.cells,
 			tel.batt_ah, tel.v_ocv_est, &wh_left) : 0.0f;
 	out->wh_left = wh_left;
+	out->can_active_peers = tel.can_active_peers;
+	memcpy(out->can_peer_ids, tel.can_peer_ids, sizeof(out->can_peer_ids));
 }
 
 void mc_interface_batt_esr_reset(void) {
@@ -2006,9 +2022,10 @@ setup_values mc_interface_get_setup_values(void) {
 			val.wh_charge_tot += msg3->watt_hours_charged;
 		}
 
-		can_status_msg_4 *msg4 = comm_can_get_status_msg_4_index(i);
-		if (msg4->id >= 0 && UTILS_AGE_S(msg4->rx_time) < 0.1) {
-			val.current_in_tot += msg4->current_in;
+		can_status_msg_4 msg4_snap;
+		if (comm_can_get_status_msg_4_snapshot_index(i, &msg4_snap) &&
+				UTILS_AGE_S(msg4_snap.rx_time) < 1.0) {
+			val.current_in_tot += msg4_snap.current_in;
 		}
 	}
 
@@ -2873,6 +2890,97 @@ static volatile motor_if_state_t *motor_now(void) {
 #endif
 }
 
+#if CAN_ENABLE
+#define BATT_CAN_COMP_FRESH_S	1.000f
+
+static bool is_local_controller_id(int id) {
+	if (!main_init_done()) {
+		return false;
+	}
+	const app_configuration *appconf = app_get_configuration();
+	if (id == appconf->controller_id) {
+		return true;
+	}
+#ifdef HW_HAS_DUAL_MOTORS
+	if (id == utils_second_motor_id()) {
+		return true;
+	}
+#endif
+	return false;
+}
+
+static bool peer_voltage_compatible(int id, float v_local) {
+	if (!isfinite(v_local) || v_local <= 5.0f) {
+		return false;
+	}
+	can_status_msg_5 msg5_snap = {0};
+	if (!comm_can_get_status_msg_5_snapshot_id(id, &msg5_snap)) {
+		// Standard VESC CAN status masks omit STATUS_5 unless enabled; match
+		// mc_interface_get_setup_values() until voltage telemetry says otherwise.
+		return true;
+	}
+	if (UTILS_AGE_S(msg5_snap.rx_time) >= BATT_CAN_COMP_FRESH_S || !isfinite(msg5_snap.v_in)) {
+		return false;
+	}
+	const float tol = fmaxf(4.0f, 0.12f * v_local);
+	return fabsf(msg5_snap.v_in - v_local) <= tol;
+}
+
+static bool peer_sets_equal(const uint8_t *a, int n_a, const uint8_t *b, int n_b) {
+	if (n_a != n_b) {
+		return false;
+	}
+	for (int i = 0; i < n_a; i++) {
+		bool found = false;
+		for (int j = 0; j < n_b; j++) {
+			if (a[i] == b[j]) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static float collect_can_batt_current(float v_local, systime_t pass_now,
+		uint8_t *peer_ids, int *active_out) {
+	*active_out = 0;
+	if (!main_init_done()) {
+		return 0.0f;
+	}
+
+	float i_sum = 0.0f;
+	int count = 0;
+	for (int i = 0; i < CAN_STATUS_MSGS_TO_STORE; i++) {
+		can_status_msg_4 msg4_snap;
+		if (!comm_can_get_status_msg_4_snapshot_index(i, &msg4_snap)) {
+			continue;
+		}
+		const int32_t age_ticks = (int32_t)(pass_now - msg4_snap.rx_time);
+		if (age_ticks < 0) {
+			continue;
+		}
+		const float msg4_age_s = (float)age_ticks / (float)CH_CFG_ST_FREQUENCY;
+		if (msg4_snap.id >= 0 && msg4_snap.id <= 255 &&
+				!is_local_controller_id(msg4_snap.id) &&
+				msg4_age_s <= BATT_CAN_COMP_FRESH_S &&
+				isfinite(msg4_snap.current_in) &&
+				peer_voltage_compatible(msg4_snap.id, v_local)) {
+			i_sum += msg4_snap.current_in;
+			if (count < 10) {
+				peer_ids[count++] = (uint8_t)msg4_snap.id;
+			}
+		}
+	}
+
+	*active_out = count;
+	return i_sum;
+}
+#endif
+
 static __attribute__((noinline)) void accumulate_batt_esr_1ms(void) {
 	const float v_1ms = m_motor_1.m_input_voltage_filtered;
 	float i_1ms = m_motor_1.m_input_current_filtered;
@@ -2934,6 +3042,10 @@ static __attribute__((noinline)) void run_batt_esr_task(void) {
 		batt_esr_set_override(&m_batt_esr, false, 0.0f);
 		m_timer_req.invalidate_seq = req.invalidate_seq;
 		m_batt_v_ocv_seeded = false;
+#if CAN_ENABLE
+		m_prev_can_peers = 0;
+		memset(m_prev_can_peer_ids, 0, sizeof(m_prev_can_peer_ids));
+#endif
 	}
 	if (req.reset_seq != m_timer_req.reset_seq) {
 		batt_esr_reset(&m_batt_esr);
@@ -2944,7 +3056,23 @@ static __attribute__((noinline)) void run_batt_esr_task(void) {
 		m_timer_req.override_seq = req.override_seq;
 	}
 
-	float v_comp = batt_esr_step(&m_batt_esr, v_in, i_batt_tot, dt);
+	int can_active = 0;
+	uint8_t can_peer_ids[10] = {0};
+#if CAN_ENABLE
+	if (isfinite(i_batt_tot)) {
+		i_batt_tot += collect_can_batt_current(v_in, now, can_peer_ids, &can_active);
+	}
+	if (!peer_sets_equal(can_peer_ids, can_active, m_prev_can_peer_ids, m_prev_can_peers)) {
+		batt_esr_notify_discontinuity(&m_batt_esr);
+		m_prev_can_peers = can_active;
+		memset(m_prev_can_peer_ids, 0, sizeof(m_prev_can_peer_ids));
+		if (can_active > 0) {
+			memcpy(m_prev_can_peer_ids, can_peer_ids, (size_t)can_active);
+		}
+	}
+#endif
+
+	float v_comp = batt_esr_step_can(&m_batt_esr, v_in, i_batt_tot, dt, can_active > 0);
 	if (m_batt_esr.meas_valid) {
 		m_batt_v_comp_last = v_comp;
 		if (!m_batt_v_ocv_seeded) {
@@ -2969,7 +3097,9 @@ static __attribute__((noinline)) void run_batt_esr_task(void) {
 		.compensated = m_batt_esr.compensated,
 		.status_flags = m_batt_esr.status_flags,
 		.esr_updates = m_batt_esr.update_count,
+		.can_active_peers = can_active,
 	};
+	memcpy(tel_snap.can_peer_ids, can_peer_ids, sizeof(tel_snap.can_peer_ids));
 	batt_tel_publish(&tel_snap, m_timer_req.invalidate_seq);
 }
 

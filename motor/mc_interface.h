@@ -111,6 +111,8 @@ typedef struct {
 	float raw_level;
 	float level;
 	float wh_left;
+	int can_active_peers;
+	uint8_t can_peer_ids[10];
 } mc_batt_soc_status_t;
 
 float mc_interface_get_battery_level(float *wh_left);
