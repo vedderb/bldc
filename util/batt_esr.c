@@ -1,0 +1,344 @@
+/*
+	Copyright 2026 VESC Contributors
+
+	This file is part of the VESC firmware.
+
+	The VESC firmware is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    The VESC firmware is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
+    */
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize ("Os")
+#endif
+
+#include "batt_esr.h"
+#include "utils_math.h"
+#include <math.h>
+#include <string.h>
+
+static float exact_alpha(float tau_s, float dt) {
+	if (dt <= 0.0f) {
+		return 0.0f;
+	}
+	if (tau_s <= 0.0f) {
+		return 1.0f;
+	}
+	const float x = dt / tau_s;
+	if (x >= 10.0f) {
+		return 1.0f;
+	}
+	if (x < 0.1f) {
+		// 4th-order Taylor matches (1 - e^-x) with ~1e-7 relative accuracy without cancellation.
+		return x * (1.0f - x * (0.5f - x * ((1.0f / 6.0f) - x * (1.0f / 24.0f))));
+	}
+	return 1.0f - expf(-x);
+}
+
+static void advance_age(batt_esr_state_t *st, float dt) {
+	st->age_s += dt;
+	if (st->age_s > 86400.0f) {
+		st->age_s = 86400.0f;
+	}
+}
+
+static float active_resistance(const batt_esr_state_t *st) {
+	if (!st) {
+		return 0.0f;
+	}
+	if (st->override_enabled) {
+		return st->r_override_ohm;
+	}
+	return st->est_valid ? st->r_ohm : 0.0f;
+}
+
+float batt_esr_max_ohm(float v_ref) {
+	float r = (isfinite(v_ref) && v_ref > 0.0f) ? (BATT_ESR_MAX_OHM_PER_V * v_ref) : 1.0f;
+	return (r > BATT_ESR_MIN_OHM_BOUND) ? r : BATT_ESR_MIN_OHM_BOUND;
+}
+
+void batt_esr_init(batt_esr_state_t *st) {
+	if (!st) {
+		return;
+	}
+	memset(st, 0, sizeof(*st));
+}
+
+void batt_esr_reset(batt_esr_state_t *st) {
+	if (!st) {
+		return;
+	}
+	const bool override_enabled = st->override_enabled;
+	const float r_override_ohm = st->r_override_ohm;
+	memset(st, 0, sizeof(*st));
+	st->override_enabled = override_enabled;
+	st->r_override_ohm = r_override_ohm;
+}
+
+void batt_esr_notify_discontinuity(batt_esr_state_t *st) {
+	if (!st) {
+		return;
+	}
+	st->filter_valid = false;
+	st->x2_env = 0.0f;
+}
+
+void batt_esr_set_override(batt_esr_state_t *st, bool enable, float r_ohm) {
+	if (!st) {
+		return;
+	}
+	st->override_enabled = enable;
+	if (enable && isfinite(r_ohm) && r_ohm >= 0.0f) {
+		st->r_override_ohm = (r_ohm == 0.0f) ? 0.0f : r_ohm;
+	} else if (enable) {
+		st->r_override_ohm = 0.0f;
+	}
+}
+
+float batt_esr_get_resistance(const batt_esr_state_t *st) {
+	return active_resistance(st);
+}
+
+float batt_esr_get_uncertainty(const batt_esr_state_t *st) {
+	return st ? st->r_std_ohm : 0.0f;
+}
+
+float batt_esr_get_r_squared(const batt_esr_state_t *st) {
+	return st ? st->r_sq : 0.0f;
+}
+
+float batt_esr_get_age_s(const batt_esr_state_t *st) {
+	return st ? st->age_s : 0.0f;
+}
+
+static float compensate_with_ref(const batt_esr_state_t *st, float v_in, float i_batt, float v_ref) {
+	if (!isfinite(v_in) || v_in <= 0.0f) {
+		return 0.0f;
+	}
+	if (!st || !isfinite(i_batt)) {
+		return v_in;
+	}
+
+	float r_use = active_resistance(st);
+	utils_truncate_number(&r_use, 0.0f, batt_esr_max_ohm(v_ref));
+	if (r_use <= 0.0f) {
+		return v_in;
+	}
+
+	float delta_v = i_batt * r_use;
+	const float delta_max = BATT_ESR_MAX_COMP_FRAC * v_in;
+	utils_truncate_number(&delta_v, -delta_max, delta_max);
+
+	float v_comp = v_in + delta_v;
+	if (v_comp < 0.0f) {
+		v_comp = 0.0f;
+	} else if (!isfinite(v_comp)) {
+		v_comp = v_in;
+	}
+	return v_comp;
+}
+
+static float estimate_unsagged_ref(const batt_esr_state_t *st, float v_in) {
+	if (!st || !st->filter_valid || !isfinite(st->v_slow)) {
+		return v_in;
+	}
+
+	float v_slow_ocv = st->v_slow;
+	if (isfinite(st->i_slow) && st->i_slow > 0.0f) {
+		const float r_cur = active_resistance(st);
+		if (isfinite(r_cur) && r_cur > 0.0f) {
+			float v_rec = st->i_slow * r_cur;
+			const float v_cap = BATT_ESR_MAX_COMP_FRAC * st->v_slow;
+			if (!isfinite(v_rec) || v_rec > v_cap) {
+				v_rec = v_cap;
+			}
+			if (isfinite(v_slow_ocv + v_rec)) {
+				v_slow_ocv += v_rec;
+			}
+		}
+	}
+
+	return (v_slow_ocv > v_in) ? v_slow_ocv : v_in;
+}
+
+float batt_esr_compensate(const batt_esr_state_t *st, float v_in, float i_batt) {
+	return compensate_with_ref(st, v_in, i_batt, estimate_unsagged_ref(st, v_in));
+}
+
+static void update_ewls_stats(batt_esr_state_t *st, float v_in, float i_batt, float dt) {
+	const float af = exact_alpha(BATT_ESR_TAU_FAST_S, dt);
+	const float as = exact_alpha(BATT_ESR_TAU_SLOW_S, dt);
+	const float a_env = exact_alpha(BATT_ESR_ENV_TAU_S, dt);
+
+	st->v_fast += af * (v_in - st->v_fast);
+	st->v_slow += as * (v_in - st->v_slow);
+	st->i_fast += af * (i_batt - st->i_fast);
+	st->i_slow += as * (i_batt - st->i_slow);
+
+	const float x = st->i_fast - st->i_slow;
+	const float y = -(st->v_fast - st->v_slow);
+
+	st->x2_env += a_env * (x * x - st->x2_env);
+
+	const float floor2 = BATT_ESR_EX_FLOOR_A * BATT_ESR_EX_FLOOR_A;
+	const bool active = (st->x2_env > floor2) || (x * x > floor2);
+
+	if (!active) {
+		advance_age(st, dt);
+		if (!st->est_valid) {
+			st->status_flags |= BATT_ESR_STATUS_LOW_EXCITATION;
+		}
+		return;
+	}
+
+	const float forget = 1.0f - exact_alpha(BATT_ESR_MEM_TAU_S, dt);
+	st->s_ii = st->s_ii * forget + dt * (x * x);
+	st->s_iv = st->s_iv * forget + dt * (x * y);
+	st->s_vv = st->s_vv * forget + dt * (y * y);
+	st->w_ex = st->w_ex * forget + dt;
+
+	if (st->w_ex < BATT_ESR_MIN_WINDOW_S || st->s_ii <= BATT_ESR_MIN_EX_ENERGY_A2S ||
+			st->s_vv <= 1e-8f) {
+		advance_age(st, dt);
+		if (!st->est_valid) {
+			st->status_flags |= BATT_ESR_STATUS_LOW_EXCITATION;
+		}
+		return;
+	}
+
+	const float r_cand = st->s_iv / st->s_ii;
+	float s_ee = st->s_vv - 2.0f * r_cand * st->s_iv + r_cand * r_cand * st->s_ii;
+	if (s_ee < 0.0f) {
+		s_ee = 0.0f;
+	}
+
+	float r2_cand = (st->s_iv > 0.0f) ? ((st->s_iv * st->s_iv) / (st->s_ii * st->s_vv)) : 0.0f;
+	if (r2_cand > 1.0f) {
+		r2_cand = 1.0f;
+	}
+
+	float dof = st->w_ex / BATT_ESR_TAU_SLOW_S - 1.0f;
+	if (dof < 1.0f) {
+		dof = 1.0f;
+	}
+	const float var_r = (s_ee / dof) / st->s_ii;
+	const float std_cand = sqrtf((var_r > 0.0f) ? var_r : 0.0f);
+
+	// Anchor plausibility ceiling on un-sagged baseline voltage so heavy discharge sag never
+	// shrinks R_max beneath a valid cold/aged pack estimate.
+	const float v_ref = estimate_unsagged_ref(st, v_in);
+	const float r_max = batt_esr_max_ohm(v_ref);
+
+	if (st->s_iv > 0.0f && r2_cand >= BATT_ESR_MIN_R2 && isfinite(r_cand) &&
+			r_cand >= 0.0f && r_cand <= r_max) {
+		st->r_ohm = r_cand;
+		st->r_std_ohm = std_cand;
+		st->r_sq = r2_cand;
+		st->est_valid = true;
+		st->age_s = 0.0f;
+		st->update_count++;
+	} else {
+		advance_age(st, dt);
+		const bool contradicted = (st->s_iv <= 0.0f) || (r2_cand < BATT_ESR_CONTRA_R2) ||
+				!isfinite(r_cand) || (r_cand > r_max);
+		if (contradicted) {
+			st->est_valid = false;
+			st->r_ohm = 0.0f;
+			st->r_std_ohm = std_cand;
+			st->r_sq = r2_cand;
+			st->status_flags |= BATT_ESR_STATUS_POOR_FIT;
+		} else if (!st->est_valid) {
+			st->status_flags |= BATT_ESR_STATUS_POOR_FIT;
+		}
+	}
+}
+
+float batt_esr_step(batt_esr_state_t *st, float v_in, float i_batt, float dt) {
+	const bool v_valid = isfinite(v_in) && v_in > 0.0f;
+	if (!st) {
+		return v_valid ? v_in : 0.0f;
+	}
+
+	const bool dt_valid = isfinite(dt) && dt > 0.0f;
+	const bool i_valid = isfinite(i_batt);
+	st->status_flags = BATT_ESR_STATUS_NONE;
+
+	if (!v_valid) {
+		if (dt_valid) {
+			advance_age(st, dt);
+		}
+		batt_esr_notify_discontinuity(st);
+		st->meas_valid = false;
+		st->compensated = false;
+		st->v_comp = 0.0f;
+		st->status_flags = BATT_ESR_STATUS_INVALID_VOLTAGE;
+		if (st->override_enabled) {
+			st->status_flags |= BATT_ESR_STATUS_OVERRIDE;
+		}
+		return 0.0f;
+	}
+
+	st->meas_valid = true;
+	st->status_flags = BATT_ESR_STATUS_MEAS_VALID;
+
+	if (!i_valid || !dt_valid) {
+		if (dt_valid) {
+			advance_age(st, dt);
+		}
+		batt_esr_notify_discontinuity(st);
+		st->compensated = false;
+		st->v_comp = v_in;
+		st->status_flags |= !i_valid ? BATT_ESR_STATUS_INVALID_CURRENT : BATT_ESR_STATUS_DISCONTINUITY;
+		if (st->est_valid) {
+			st->status_flags |= BATT_ESR_STATUS_EST_VALID;
+		}
+		if (st->override_enabled) {
+			st->status_flags |= BATT_ESR_STATUS_OVERRIDE;
+		}
+		return v_in;
+	}
+
+	if (!st->filter_valid || dt > BATT_ESR_DT_MAX_S) {
+		if (dt > BATT_ESR_DT_MAX_S) {
+			advance_age(st, dt);
+			st->status_flags |= BATT_ESR_STATUS_DISCONTINUITY;
+		} else if (!st->est_valid && !st->override_enabled) {
+			st->status_flags |= BATT_ESR_STATUS_LOW_EXCITATION;
+		}
+		st->v_fast = v_in;
+		st->v_slow = v_in;
+		st->i_fast = i_batt;
+		st->i_slow = i_batt;
+		st->x2_env = 0.0f;
+		st->filter_valid = true;
+	} else {
+		update_ewls_stats(st, v_in, i_batt, dt);
+	}
+
+	const float v_ref = estimate_unsagged_ref(st, v_in);
+	float r_eff = active_resistance(st);
+	utils_truncate_number(&r_eff, 0.0f, batt_esr_max_ohm(v_ref));
+	st->compensated = (r_eff > 0.0f);
+	st->v_comp = compensate_with_ref(st, v_in, i_batt, v_ref);
+
+	if (st->est_valid) {
+		st->status_flags |= BATT_ESR_STATUS_EST_VALID;
+	}
+	if (st->override_enabled) {
+		st->status_flags |= BATT_ESR_STATUS_OVERRIDE;
+	}
+	if (st->compensated) {
+		st->status_flags |= BATT_ESR_STATUS_COMPENSATED;
+	}
+
+	return st->v_comp;
+}

@@ -1,0 +1,31 @@
+TARGET = test
+LIBS = -lm -std=gnu99
+CC = gcc
+CFLAGS = -O2 -g -Wall -Wextra -Wundef -Werror -std=gnu99 -I. -I../.. -I../../util -DNO_STM32
+SOURCES = main.c ../../util/batt_esr.c ../../util/utils_math.c
+HEADERS = ch.h ../../datatypes.h ../../util/batt_esr.h ../../util/utils_math.h
+OBJECTS = $(notdir $(SOURCES:.c=.o))
+
+.PHONY: default all clean run check
+
+default: $(TARGET)
+all: default
+
+%.o: %.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+%.o: ../../util/%.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+.PRECIOUS: $(TARGET) $(OBJECTS)
+
+$(TARGET): $(OBJECTS)
+	$(CC) $(OBJECTS) -Wall $(LIBS) -o $@
+
+clean:
+	rm -f $(OBJECTS) $(TARGET)
+
+run: $(TARGET)
+	./$(TARGET)
+
+check: run

@@ -1,0 +1,444 @@
+#include "batt_esr.h"
+#include "utils_math.h"
+#include <float.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int g_failures = 0;
+
+#define ASSERT_TRUE(cond) do { \
+	if (!(cond)) { \
+		fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+		g_failures++; \
+	} \
+} while (0)
+
+#define ASSERT_NEAR(actual, expected, tol) do { \
+	float _a = (actual); \
+	float _e = (expected); \
+	if (isnan(_a) || fabsf(_a - _e) > (tol)) { \
+		fprintf(stderr, "FAIL %s:%d: got %.6f, expected %.6f (tol %.6f)\n", \
+				__FILE__, __LINE__, (double)_a, (double)_e, (double)(tol)); \
+		g_failures++; \
+	} \
+} while (0)
+
+static uint32_t g_rng = 0x13579BDFU;
+
+static float rand_u(void) {
+	g_rng = g_rng * 1664525U + 1013904223U;
+	return (float)(g_rng >> 8) * (1.0f / 16777216.0f);
+}
+
+static float rand_gauss(void) {
+	float u1 = rand_u();
+	float u2 = rand_u();
+	if (u1 < 1e-6f) {
+		u1 = 1e-6f;
+	}
+	return sqrtf(-2.0f * logf(u1)) * cosf(6.2831853f * u2);
+}
+
+static float rc_alpha(float tau_s, float dt) {
+	float x = dt / tau_s;
+	return (x > 10.0f) ? 1.0f : -expm1f(-x);
+}
+
+static void test_instantaneous_resistive_sag_and_regen(void) {
+	batt_esr_state_t st;
+	batt_esr_init(&st);
+
+	const float r_true = 0.08f; // 80 mOhm pack
+	const float dt = 0.01f;
+	const float v_ocv = 48.0f;
+
+	// Conservative startup before sufficient information is acquired.
+	float v_comp = batt_esr_step(&st, v_ocv, 0.0f, dt);
+	ASSERT_NEAR(v_comp, v_ocv, 1e-5f);
+	ASSERT_TRUE(st.meas_valid && !st.est_valid && !st.compensated);
+	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_MEAS_VALID) != 0U);
+	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_LOW_EXCITATION) != 0U);
+	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_EST_VALID) == 0U);
+
+	// Step pulses alternating discharge and regenerative charging.
+	for (int cyc = 0; cyc < 4; cyc++) {
+		for (int i = 0; i < 150; i++) {
+			float ib = 40.0f;
+			batt_esr_step(&st, v_ocv - ib * r_true, ib, dt);
+		}
+		for (int i = 0; i < 150; i++) {
+			float ib = -30.0f;
+			batt_esr_step(&st, v_ocv - ib * r_true, ib, dt);
+		}
+	}
+
+	ASSERT_TRUE(st.est_valid && st.update_count > 0U);
+	ASSERT_NEAR(batt_esr_get_resistance(&st), r_true, 0.003f);
+	ASSERT_TRUE(batt_esr_get_r_squared(&st) > 0.99f);
+	ASSERT_TRUE(batt_esr_get_uncertainty(&st) < 0.002f);
+
+	v_comp = batt_esr_step(&st, v_ocv - 40.0f * r_true, 40.0f, dt);
+	ASSERT_NEAR(v_comp, v_ocv, 0.15f);
+	ASSERT_TRUE(st.compensated && (st.status_flags & BATT_ESR_STATUS_COMPENSATED) != 0U);
+
+	v_comp = batt_esr_step(&st, v_ocv + 30.0f * r_true, -30.0f, dt);
+	ASSERT_NEAR(v_comp, v_ocv, 0.12f);
+
+	v_comp = batt_esr_step(&st, v_ocv, 0.0f, dt);
+	ASSERT_NEAR(v_comp, v_ocv, 1e-5f);
+}
+
+static void test_thevenin_first_and_second_order_polarization(void) {
+	// Compare both 1-RC and 2-RC polarization dynamics: estimator identifies effective
+	// resistance over [tau_fast, tau_slow], retains realistic SE uncertainty, and cuts OCV RMSE.
+	const float dt = 0.01f;
+	const float v_ocv = 46.8f;
+
+	// 1-RC plant
+	batt_esr_state_t st1;
+	batt_esr_init(&st1);
+	const float r0 = 0.06f, r1 = 0.04f, tau1 = 2.0f;
+	float vp1 = 0.0f;
+	double sse_raw1 = 0.0, sse_comp1 = 0.0;
+	int n1 = 0;
+
+	for (int k = 0; k < 4000; k++) {
+		int p = (k / 200) % 4;
+		float ib = (p == 1) ? 35.0f : (p == 2) ? 15.0f : (p == 3) ? -20.0f : 0.0f;
+		vp1 += rc_alpha(tau1, dt) * (ib * r1 - vp1);
+		float v_in = v_ocv - ib * r0 - vp1;
+		float v_comp = batt_esr_step(&st1, v_in, ib, dt);
+		if (k >= 1000) {
+			sse_raw1 += (double)(v_in - v_ocv) * (v_in - v_ocv);
+			sse_comp1 += (double)(v_comp - v_ocv) * (v_comp - v_ocv);
+			n1++;
+		}
+	}
+	float r_eff1 = batt_esr_get_resistance(&st1);
+	ASSERT_TRUE(st1.est_valid);
+	ASSERT_TRUE(r_eff1 >= r0 - 0.005f && r_eff1 <= r0 + r1 + 0.005f);
+	ASSERT_TRUE(batt_esr_get_uncertainty(&st1) > 0.0002f);
+	ASSERT_TRUE(sqrt(sse_comp1 / n1) < sqrt(sse_raw1 / n1) * 0.35);
+
+	// 2-RC plant (fast SEI + slow diffusion)
+	batt_esr_state_t st2;
+	batt_esr_init(&st2);
+	const float r0_2 = 0.05f, r1_2 = 0.03f, tau1_2 = 1.5f, r2_2 = 0.04f, tau2_2 = 30.0f;
+	vp1 = 0.0f;
+	float vp2 = 0.0f;
+	double sse_raw2 = 0.0, sse_comp2 = 0.0;
+	int n2 = 0;
+
+	for (int k = 0; k < 6000; k++) {
+		int p = (k / 200) % 5;
+		float ib = (p == 1) ? 35.0f : (p == 2) ? (15.0f + 10.0f * sinf(2.0f * k * dt)) : (p == 3) ? -20.0f : 0.0f;
+		vp1 += rc_alpha(tau1_2, dt) * (ib * r1_2 - vp1);
+		vp2 += rc_alpha(tau2_2, dt) * (ib * r2_2 - vp2);
+		float v_in = v_ocv - ib * r0_2 - vp1 - vp2;
+		float v_comp = batt_esr_step(&st2, v_in, ib, dt);
+		if (k >= 2000) {
+			sse_raw2 += (double)(v_in - v_ocv) * (v_in - v_ocv);
+			sse_comp2 += (double)(v_comp - v_ocv) * (v_comp - v_ocv);
+			n2++;
+		}
+	}
+	float r_eff2 = batt_esr_get_resistance(&st2);
+	ASSERT_TRUE(st2.est_valid);
+	ASSERT_TRUE(r_eff2 >= r0_2 && r_eff2 <= r0_2 + r1_2 + r2_2);
+	ASSERT_TRUE(sqrt(sse_comp2 / n2) < sqrt(sse_raw2 / n2) * 0.45);
+}
+
+static void test_noise_quantization_and_vi_lag(void) {
+	// 1) Heavy white current noise (2.0 A RMS) with small (6 A) excitation: matched band-pass
+	// attenuates sensor noise cleanly without fragile denominator subtraction.
+	g_rng = 0xCAFE1234U;
+	batt_esr_state_t st;
+	batt_esr_init(&st);
+	const float dt = 0.01f;
+	const float r_true = 0.06f;
+	const float v_ocv = 46.8f;
+
+	for (int k = 0; k < 6000; k++) {
+		float ib = ((k / 200) % 2 == 0) ? 6.0f : 0.0f;
+		float v_m = (v_ocv - ib * r_true) + 0.02f * rand_gauss();
+		float i_m = ib + 2.0f * rand_gauss();
+		batt_esr_step(&st, v_m, i_m, dt);
+	}
+	ASSERT_TRUE(st.est_valid);
+	ASSERT_NEAR(batt_esr_get_resistance(&st), r_true, 0.008f);
+
+	// 2) Simulated 45 Hz synchronous LPF on V and I (colored post-filter input) + quantization + 20 ms skew.
+	batt_esr_state_t st_lag;
+	batt_esr_init(&st_lag);
+	float i_buf[4] = { 0 };
+	float v_lpf = v_ocv, i_lpf = 0.0f;
+	const float a_lpf = rc_alpha(1.0f / (6.2831853f * 45.0f), dt);
+	for (int k = 0; k < 4000; k++) {
+		int p = (k / 150) % 4;
+		float ib = (p == 1) ? 30.0f : (p == 2) ? (10.0f + 10.0f * sinf(1.5f * k * dt)) : (p == 3) ? -20.0f : 0.0f;
+		float v_m = roundf(((v_ocv - ib * r_true) + 0.02f * rand_gauss()) * 10.0f) / 10.0f;
+		i_buf[k % 4] = roundf((ib + 0.5f * rand_gauss()) * 4.0f) / 4.0f;
+		float i_m = i_buf[(k + 2) % 4];
+		v_lpf += a_lpf * (v_m - v_lpf);
+		i_lpf += a_lpf * (i_m - i_lpf);
+		batt_esr_step(&st_lag, v_lpf, i_lpf, dt);
+	}
+	ASSERT_TRUE(st_lag.est_valid);
+	ASSERT_NEAR(batt_esr_get_resistance(&st_lag), r_true, 0.01f);
+}
+
+static void test_irregular_dt_and_missing_discontinuities(void) {
+	// 1) Irregular sampling intervals (5 ms to 50 ms jitter) preserve accuracy.
+	g_rng = 0x55AA3311U;
+	batt_esr_state_t st;
+	batt_esr_init(&st);
+	const float r_true = 0.08f;
+	float t = 0.0f;
+	float v_ocv = 48.0f;
+
+	for (int k = 0; k < 2500; k++) {
+		float dt = 0.005f + 0.045f * rand_u();
+		t += dt;
+		float ib = (fmodf(t, 4.0f) < 2.0f) ? 30.0f : 0.0f;
+		batt_esr_step(&st, v_ocv - ib * r_true + 0.01f * rand_gauss(),
+				ib + 0.2f * rand_gauss(), dt);
+	}
+	ASSERT_TRUE(st.est_valid);
+	ASSERT_NEAR(batt_esr_get_resistance(&st), r_true, 0.008f);
+
+	// 2) Telemetry gap > BATT_ESR_DT_MAX_S (dt = 4.0 s) during -4 V OCV shift must be rejected as
+	// discontinuity without fabricating elapsed time or corrupting learned R.
+	const float r_before = batt_esr_get_resistance(&st);
+	const uint32_t upd_before = st.update_count;
+	v_ocv = 44.0f;
+	float v_gap = batt_esr_step(&st, v_ocv - 25.0f * r_true, 25.0f, 4.0f);
+	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_DISCONTINUITY) != 0U);
+	ASSERT_TRUE(st.update_count == upd_before);
+	ASSERT_NEAR(batt_esr_get_resistance(&st), r_before, 1e-6f);
+	ASSERT_NEAR(v_gap, v_ocv, 0.25f);
+	ASSERT_TRUE(st.age_s >= 3.9f);
+
+	// 3) Invalid voltage/current recovery rebases band-pass filters cleanly.
+	ASSERT_NEAR(batt_esr_step(&st, NAN, 10.0f, 0.01f), 0.0f, 1e-6f);
+	ASSERT_TRUE(!st.meas_valid && !st.compensated);
+	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_INVALID_VOLTAGE) != 0U);
+	ASSERT_NEAR(batt_esr_step(&st, 42.0f, NAN, 0.01f), 42.0f, 1e-5f);
+	ASSERT_TRUE(st.meas_valid && !st.compensated);
+	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_INVALID_CURRENT) != 0U);
+	ASSERT_NEAR(batt_esr_step(&st, 42.0f, 0.0f, 0.01f), 42.0f, 1e-5f);
+	ASSERT_TRUE(st.filter_valid);
+	ASSERT_NEAR(batt_esr_get_resistance(&st), r_before, 1e-6f);
+
+	// Explicit discontinuity notification rebases filters without forgetting learned ESR, and a
+	// subsequent large sampling gap still advances age and flags DISCONTINUITY.
+	batt_esr_notify_discontinuity(&st);
+	ASSERT_TRUE(!st.filter_valid && st.est_valid);
+	const float age_pre_gap = st.age_s;
+	ASSERT_NEAR(batt_esr_step(&st, 42.0f, 0.0f, 4.0f), 42.0f, 1e-5f);
+	ASSERT_TRUE(st.filter_valid);
+	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_DISCONTINUITY) != 0U);
+	ASSERT_NEAR(st.age_s, age_pre_gap + 4.0f, 1e-4f);
+	ASSERT_NEAR(batt_esr_get_resistance(&st), r_before, 1e-6f);
+
+	batt_esr_state_t fast, slow;
+	batt_esr_init(&fast);
+	batt_esr_init(&slow);
+	for (int k = 0; k < 2000; k++) {
+		float ib = ((k / 150) % 2 == 0) ? 25.0f : 0.0f;
+		batt_esr_step(&fast, 48.0f - ib * r_true, ib, 0.01f);
+	}
+	for (int k = 0; k < 200; k++) {
+		float ib = ((k / 15) % 2 == 0) ? 25.0f : 0.0f;
+		batt_esr_step(&slow, 48.0f - ib * r_true, ib, 0.10f);
+	}
+	ASSERT_TRUE(fast.est_valid && slow.est_valid);
+	ASSERT_NEAR(batt_esr_get_resistance(&fast), batt_esr_get_resistance(&slow), 0.005f);
+}
+
+static void test_zero_excitation_and_constant_load(void) {
+	// 1a) Sub-floor quiet ripple (0.1 A) triggers LOW_EXCITATION and keeps stats frozen.
+	batt_esr_state_t st_quiet;
+	batt_esr_init(&st_quiet);
+	for (int k = 0; k < 2000; k++) {
+		float ib = 0.10f * sinf(0.05f * (float)k);
+		batt_esr_step(&st_quiet, 48.0f - ib * 0.08f, ib, 0.01f);
+	}
+	ASSERT_TRUE(!st_quiet.est_valid && st_quiet.update_count == 0U);
+	ASSERT_NEAR(batt_esr_get_resistance(&st_quiet), 0.0f, 1e-6f);
+	ASSERT_TRUE((st_quiet.status_flags & BATT_ESR_STATUS_LOW_EXCITATION) != 0U);
+
+	// 1b) Uncorrelated high-amplitude noise (0 A mean, 3 A RMS) fails linear fit -> POOR_FIT.
+	g_rng = 0x77778888U;
+	batt_esr_state_t st_noise;
+	batt_esr_init(&st_noise);
+	for (int k = 0; k < 6000; k++) {
+		batt_esr_step(&st_noise, 48.0f + 0.03f * rand_gauss(), 3.0f * rand_gauss(), 0.01f);
+	}
+	ASSERT_TRUE(!st_noise.est_valid);
+	ASSERT_NEAR(batt_esr_get_resistance(&st_noise), 0.0f, 1e-6f);
+	ASSERT_TRUE((st_noise.status_flags & BATT_ESR_STATUS_POOR_FIT) != 0U);
+
+	// 2) Prolonged constant 25 A load with 6 V OCV decline freezes stats cleanly with no decay.
+	batt_esr_state_t st;
+	batt_esr_init(&st);
+	const float r_true = 0.10f;
+	float v_ocv = 50.0f;
+	for (int cyc = 0; cyc < 4; cyc++) {
+		for (int i = 0; i < 150; i++) {
+			batt_esr_step(&st, v_ocv - 25.0f * r_true, 25.0f, 0.01f);
+		}
+		for (int i = 0; i < 150; i++) {
+			batt_esr_step(&st, v_ocv, 0.0f, 0.01f);
+		}
+	}
+	ASSERT_TRUE(st.est_valid);
+	const float r_learned = batt_esr_get_resistance(&st);
+	ASSERT_NEAR(r_learned, r_true, 0.005f);
+
+	float v_comp = 0.0f;
+	for (int k = 0; k < 60000; k++) {
+		v_ocv -= 6.0f / 60000.0f;
+		v_comp = batt_esr_step(&st, v_ocv - 25.0f * r_true, 25.0f, 0.01f);
+	}
+	ASSERT_TRUE(st.est_valid && st.compensated);
+	ASSERT_NEAR(batt_esr_get_resistance(&st), r_learned, 0.005f);
+	ASSERT_NEAR(v_comp, v_ocv, 0.15f);
+	ASSERT_TRUE(st.age_s > 590.0f);
+}
+
+static void test_thermal_and_soc_resistance_drift(void) {
+	batt_esr_state_t st;
+	batt_esr_init(&st);
+	const float dt = 0.01f;
+	const float seg_r[3] = { 0.12f, 0.06f, 0.14f };
+
+	for (int s = 0; s < 3; s++) {
+		float r_seg = seg_r[s];
+		for (int k = 0; k < 6000; k++) { // 60 s per thermal/SoC regime
+			int p = (k / 150) % 4;
+			float ib = (p == 0) ? 35.0f : (p == 2) ? -20.0f : 5.0f;
+			batt_esr_step(&st, 48.0f - ib * r_seg, ib, dt);
+		}
+		ASSERT_TRUE(st.est_valid);
+		ASSERT_NEAR(batt_esr_get_resistance(&st), r_seg, 0.02f);
+	}
+}
+
+static void test_pack_diversity_and_config_independence(void) {
+	struct { float v, i, r, tol; } packs[] = {
+		{ 14.8f,   3.0f, 0.200f, 0.010f }, // Small 4S 3 A scooter
+		{ 46.8f,  35.0f, 0.080f, 0.005f }, // Medium 12S board
+		{ 48.0f,  20.0f, 0.600f, 0.025f }, // Cold/aged 12S high-ESR pack (sags 12 V to 36 V!)
+		{ 74.0f, 100.0f, 0.025f, 0.003f }, // High-voltage 20S race pack
+	};
+
+	for (size_t p = 0; p < sizeof(packs) / sizeof(packs[0]); p++) {
+		batt_esr_state_t st;
+		batt_esr_init(&st);
+		for (int k = 0; k < 3000; k++) {
+			float ib = ((k / 120) % 2 == 0) ? packs[p].i : 0.0f;
+			batt_esr_step(&st, packs[p].v - ib * packs[p].r, ib, 0.01f);
+		}
+		ASSERT_TRUE(st.est_valid);
+		ASSERT_NEAR(batt_esr_get_resistance(&st), packs[p].r, packs[p].tol);
+	}
+
+	// Single-step event + prolonged idle must not lose accuracy or shrink resistance toward 0.
+	batt_esr_state_t single;
+	batt_esr_init(&single);
+	for (int k = 0; k < 200; k++) {
+		batt_esr_step(&single, 48.0f, 0.0f, 0.01f);
+	}
+	for (int k = 0; k < 350; k++) {
+		batt_esr_step(&single, 48.0f - 25.0f * 0.08f, 25.0f, 0.01f);
+	}
+	ASSERT_TRUE(single.est_valid);
+	ASSERT_NEAR(batt_esr_get_resistance(&single), 0.080f, 0.005f);
+	for (int k = 0; k < 1000; k++) {
+		batt_esr_step(&single, 48.0f - 25.0f * 0.08f, 25.0f, 0.01f);
+	}
+	ASSERT_NEAR(batt_esr_get_resistance(&single), 0.080f, 0.005f);
+	ASSERT_TRUE(batt_esr_get_age_s(&single) > 8.0f);
+}
+
+static void test_startup_reset_override_poor_fit_and_edges(void) {
+	batt_esr_state_t st;
+	batt_esr_init(&st);
+
+	// Bad scalar calls never crash or turn non-finite.
+	ASSERT_NEAR(batt_esr_step(NULL, 48.0f, 10.0f, 0.01f), 48.0f, 1e-5f);
+	ASSERT_NEAR(batt_esr_step(NULL, NAN, 10.0f, 0.01f), 0.0f, 1e-5f);
+	ASSERT_NEAR(batt_esr_step(&st, 0.0f, 10.0f, 0.01f), 0.0f, 1e-5f);
+	ASSERT_TRUE(!st.meas_valid && !st.est_valid);
+	ASSERT_NEAR(batt_esr_step(&st, 48.0f, 10.0f, 0.0f), 48.0f, 1e-5f);
+	ASSERT_NEAR(batt_esr_step(&st, 48.0f, 10.0f, NAN), 48.0f, 1e-5f);
+
+	// Contradictory physics (voltage rises as load increases): flags poor fit and withholds comp.
+	for (int k = 0; k < 2000; k++) {
+		float ib = ((k / 100) % 2 == 0) ? 35.0f : 0.0f;
+		batt_esr_step(&st, 48.0f + ib * 0.05f, ib, 0.01f);
+	}
+	ASSERT_TRUE(!st.est_valid && !st.compensated);
+	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_POOR_FIT) != 0U);
+	ASSERT_NEAR(batt_esr_get_resistance(&st), 0.0f, 1e-6f);
+
+	// Override policy sanitization, clamping (25% of V_in), 0 V floor, FLT_MAX, and reset.
+	batt_esr_set_override(&st, true, -1.0f);
+	ASSERT_NEAR(batt_esr_get_resistance(&st), 0.0f, 1e-6f);
+	batt_esr_set_override(&st, true, NAN);
+	ASSERT_NEAR(batt_esr_get_resistance(&st), 0.0f, 1e-6f);
+	batt_esr_set_override(&st, true, -0.0f);
+	ASSERT_TRUE(!signbit(batt_esr_get_resistance(&st)));
+	batt_esr_set_override(&st, true, 0.5f);
+	ASSERT_NEAR(batt_esr_compensate(&st, 40.0f, 100.0f), 50.0f, 1e-4f);  // +25% clamp
+	ASSERT_NEAR(batt_esr_compensate(&st, 40.0f, -100.0f), 30.0f, 1e-4f); // -25% clamp
+	ASSERT_NEAR(batt_esr_compensate(&st, FLT_MAX, 50.0f), FLT_MAX, 1.0f);
+	ASSERT_NEAR(batt_esr_compensate(&st, FLT_MAX, FLT_MAX), FLT_MAX, 1.0f);
+
+	// Sustained discharge load preserves un-sagged ESR ceiling after v_slow settles (15 V, 5 A, 560 mOhm).
+	batt_esr_state_t st_sustained;
+	batt_esr_init(&st_sustained);
+	batt_esr_set_override(&st_sustained, true, 0.56f);
+	float v_sust_comp = 0.0f;
+	for (int k = 0; k < 1000; k++) {
+		v_sust_comp = batt_esr_step(&st_sustained, 12.2f, 5.0f, 0.01f);
+	}
+	ASSERT_NEAR(v_sust_comp, 15.0f, 0.05f);
+
+	// Physically implausible fitted slope (> r_max) is rejected instead of claiming confident clamped ESR.
+	batt_esr_state_t st_implaus;
+	batt_esr_init(&st_implaus);
+	for (int k = 0; k < 2000; k++) {
+		float ib = ((k / 100) % 2 == 0) ? 2.0f : 0.0f;
+		batt_esr_step(&st_implaus, 48.0f - ib * 3.0f, ib, 0.01f);
+	}
+	ASSERT_TRUE(!st_implaus.est_valid && !st_implaus.compensated);
+	ASSERT_TRUE((st_implaus.status_flags & BATT_ESR_STATUS_POOR_FIT) != 0U);
+	ASSERT_NEAR(batt_esr_get_resistance(&st_implaus), 0.0f, 1e-6f);
+
+	batt_esr_reset(&st);
+	ASSERT_TRUE(st.override_enabled);
+	ASSERT_NEAR(batt_esr_get_resistance(&st), 0.5f, 1e-6f);
+	batt_esr_set_override(&st, false, 0.0f);
+	ASSERT_NEAR(batt_esr_get_resistance(&st), 0.0f, 1e-6f);
+}
+
+int main(void) {
+	test_instantaneous_resistive_sag_and_regen();
+	test_thevenin_first_and_second_order_polarization();
+	test_noise_quantization_and_vi_lag();
+	test_irregular_dt_and_missing_discontinuities();
+	test_zero_excitation_and_constant_load();
+	test_thermal_and_soc_resistance_drift();
+	test_pack_diversity_and_config_independence();
+	test_startup_reset_override_poor_fit_and_edges();
+	if (g_failures > 0) {
+		fprintf(stderr, "batt_soc tests FAILED (%d failures)\n", g_failures);
+		return 1;
+	}
+	printf("batt_soc tests PASSED\n");
+	return 0;
+}
