@@ -814,6 +814,166 @@ static void test_coulomb_wh_energy_parity_and_monotonicity(void) {
 	}
 }
 
+static void test_coulomb_rest_dwell_and_liion_drift(void) {
+	batt_soc_state_t st;
+	batt_soc_init(&st);
+
+	const BATTERY_TYPE type = BATTERY_TYPE_LIION_3_0__4_2;
+	const int cells = 12;
+	const float ah = 10.0f;
+	const float v_rest = 12.0f * 4.0f; // ~83.3%
+	const float soc_ocv = batt_soc_ocv_to_soc(type, 4.0f);
+
+	batt_soc_step(&st, type, cells, ah, v_rest, 0.0f, 0.0f, 2.0f, 45);
+	batt_soc_set_soc(&st, 0.50f);
+
+	// 10 s idle (< 12 s dwell): no OCV drift blending yet.
+	for (int i = 0; i < 100; i++) {
+		batt_soc_step(&st, type, cells, ah, v_rest, 0.1f, 0.0f, 0.1f, 45);
+	}
+	ASSERT_NEAR(st.soc, 0.50f, 1e-4f);
+
+	// Current pulse >= 0.5 A resets dwell timer, so another 10 s idle still holds 0.50.
+	batt_soc_step(&st, type, cells, ah, v_rest - 1.0f, 2.0f, 0.0f, 0.1f, 45);
+	ASSERT_NEAR(st.rest_time_s, 0.0f, 1e-5f);
+	for (int i = 0; i < 100; i++) {
+		batt_soc_step(&st, type, cells, ah, v_rest, 0.0f, 0.0f, 0.1f, 45);
+	}
+	ASSERT_NEAR(st.soc, 0.50f, 1e-4f);
+
+	// Higher m_batt_filter_const pulls slower than lower m_batt_filter_const after dwell.
+	batt_soc_state_t st_fast = st;
+	batt_soc_state_t st_slow = st;
+	for (int i = 0; i < 300; i++) {
+		batt_soc_step(&st_fast, type, cells, ah, v_rest, 0.0f, 0.0f, 0.1f, 15);
+		batt_soc_step(&st_slow, type, cells, ah, v_rest, 0.0f, 0.0f, 0.1f, 90);
+	}
+	ASSERT_TRUE(st_fast.soc > st_slow.soc);
+	ASSERT_TRUE(st_slow.soc > 0.52f);
+
+	// Sustained rest converges cleanly toward soc_ocv.
+	for (int i = 0; i < 6000; i++) {
+		batt_soc_step(&st_fast, type, cells, ah, v_rest, 0.0f, 0.0f, 0.1f, 45);
+	}
+	ASSERT_NEAR(st_fast.soc, soc_ocv, 0.01f);
+}
+
+static void test_coulomb_lifepo4_plateau_and_ext_charger(void) {
+	batt_soc_state_t st;
+	batt_soc_init(&st);
+
+	const BATTERY_TYPE type = BATTERY_TYPE_LIIRON_2_6__3_6;
+	const int cells = 16;
+	const float ah = 20.0f;
+
+	// Settle at 3.28 V/cell (inside 3.10-3.40 V plateau), override to 75% (well above 40% OCV).
+	batt_soc_step(&st, type, cells, ah, 16.0f * 3.28f, 0.0f, 0.0f, 2.0f, 45);
+	batt_soc_set_soc(&st, 0.75f);
+
+	// Long rest inside plateau: LiFePO4 SoC must stay flat at 75%.
+	for (int i = 0; i < 1200; i++) {
+		batt_soc_step(&st, type, cells, ah, 16.0f * 3.28f, 0.0f, 0.0f, 0.1f, 15);
+	}
+	ASSERT_NEAR(st.soc, 0.75f, 1e-4f);
+
+	// Resting above top knee (> 3.40 V/cell) corrects upward toward OCV.
+	for (int i = 0; i < 600; i++) {
+		batt_soc_step(&st, type, cells, ah, 16.0f * 3.55f, 0.0f, 0.0f, 0.1f, 15);
+	}
+	ASSERT_TRUE(st.soc > 0.85f);
+
+	// Resting below bottom knee (< 3.10 V/cell) corrects downward toward OCV.
+	batt_soc_set_soc(&st, 0.40f);
+	for (int i = 0; i < 600; i++) {
+		batt_soc_step(&st, type, cells, ah, 16.0f * 2.95f, 0.0f, 0.0f, 0.1f, 15);
+	}
+	ASSERT_TRUE(st.soc < 0.30f);
+
+	// Powered-on external charger recovery on Li-Ion: rising bus voltage with |I_batt| ~ 0 recovers rapidly.
+	batt_soc_init(&st);
+	batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 15, 6.0f, 15.0f * 3.55f, 0.0f, 0.0f, 2.0f, 45);
+	batt_soc_set_soc(&st, 0.25f);
+	for (int i = 0; i < 900; i++) {
+		float v_chg = 15.0f * (3.55f + 0.60f * ((float)(i + 1) / 900.0f)); // 3.55 -> 4.15 V/cell over 90 s
+		batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 15, 6.0f, v_chg, 0.0f, 0.0f, 0.1f, 45);
+	}
+	ASSERT_TRUE(st.soc > 0.80f);
+
+	// Brief 1 s regen pulse followed by coasting (0 A) must not false-trigger charger recovery.
+	batt_soc_init(&st);
+	batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 12.0f * 3.90f, 0.0f, 0.0f, 2.0f, 45);
+	batt_soc_set_soc(&st, 0.659f);
+	for (int i = 0; i < 10; i++) {
+		batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 12.0f * 4.15f, -30.0f, 0.0f, 0.1f, 45);
+	}
+	for (int i = 0; i < 40; i++) {
+		batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 12.0f * 3.90f, 0.0f, 0.0f, 0.1f, 45);
+	}
+	ASSERT_NEAR(st.soc, 0.659f, 1e-4f);
+
+	// Brief 3 s load rebound followed by flat coasting (filter tail must not engage charger recovery).
+	batt_soc_init(&st);
+	batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 12.0f * 3.80f, 0.0f, 0.0f, 2.0f, 45);
+	batt_soc_set_soc(&st, 0.50f);
+	for (int i = 0; i < 30; i++) {
+		float v_reb = 12.0f * (3.80f + 0.15f * ((float)(i + 1) / 30.0f));
+		batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, v_reb, 0.0f, 0.0f, 0.1f, 45);
+	}
+	for (int i = 0; i < 80; i++) {
+		batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 12.0f * 3.95f, 0.0f, 0.0f, 0.1f, 45);
+	}
+	ASSERT_NEAR(st.soc, 0.50f, 1e-4f);
+
+	// 100 mV/cell step rebound held flat for 8 s at 100 Hz must not engage charger recovery.
+	batt_soc_init(&st);
+	batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 12.0f * 3.85f, 0.0f, 0.0f, 2.0f, 45);
+	batt_soc_set_soc(&st, 0.50f);
+	for (int i = 0; i < 800; i++) {
+		batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 12.0f * 3.95f, 0.0f, 0.0f, 0.01f, 45);
+	}
+	ASSERT_NEAR(st.soc, 0.50f, 1e-4f);
+
+	// 100 Hz charger ramp with +/- 2 mV/cell tick-to-tick ADC noise still triggers recovery.
+	batt_soc_init(&st);
+	batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 15, 6.0f, 15.0f * 3.55f, 0.0f, 0.0f, 2.0f, 45);
+	batt_soc_set_soc(&st, 0.25f);
+	for (int i = 0; i < 9000; i++) {
+		float noise = ((i % 2) == 0 ? 0.002f : -0.002f);
+		float v_chg = 15.0f * (3.55f + 0.60f * ((float)(i + 1) / 9000.0f) + noise);
+		batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 15, 6.0f, v_chg, 0.0f, 0.0f, 0.01f, 45);
+	}
+	ASSERT_TRUE(st.soc > 0.80f);
+
+	// Voltage filter stays tracking across a temporary NAN current gap.
+	batt_soc_init(&st);
+	batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 12.0f * 3.60f, 0.0f, 0.0f, 2.0f, 45);
+	for (int i = 0; i < 500; i++) {
+		batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 12.0f * 4.00f, NAN, 0.0f, 0.01f, 45);
+	}
+	ASSERT_TRUE(st.v_filt_valid);
+	ASSERT_TRUE(st.v_cell_filt > 3.95f);
+
+	// Non-finite v_in during loaded boot settle invalidates stale pre-gap v_cell_filt.
+	batt_soc_init(&st);
+	batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 12.0f * 4.00f, 0.0f, 0.0f, 0.2f, 45);
+	ASSERT_TRUE(st.v_filt_valid);
+	batt_soc_step(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, NAN, 10.0f, 0.01f, 0.1f, 45);
+	ASSERT_TRUE(!st.v_filt_valid);
+}
+
+static void test_coulomb_rest_dvdt_rebound_immunity(void) {
+	// Tighter batt_soc rest dv/dt (0.5 mV/s) prevents 1.0 mV/s rebound from pulling Coulomb SoC at 15 s.
+	batt_soc_state_t soc_st;
+	batt_soc_init(&soc_st);
+	batt_soc_step(&soc_st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, 12.0f * 3.80f, 0.0f, 0.0f, 2.0f, 45);
+	batt_soc_set_soc(&soc_st, 0.70f);
+	for (int t = 0; t < 200; t++) {
+		const float v = 12.0f * (3.60f + 0.001f * (float)t * 0.1f); // +1.0 mV/cell/s rebound
+		batt_soc_step(&soc_st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f, v, 0.0f, 0.0f, 0.1f, 15);
+	}
+	ASSERT_NEAR(soc_st.soc, 0.70f, 1e-4f);
+}
+
 int main(void) {
 	test_liion_ocv_curve_and_bounds();
 	test_lifepo4_ocv_curve_and_plateau();
@@ -833,6 +993,9 @@ int main(void) {
 	test_coulomb_fallbacks_and_live_edits();
 	test_coulomb_100hz_large_pack_kahan_precision();
 	test_coulomb_wh_energy_parity_and_monotonicity();
+	test_coulomb_rest_dwell_and_liion_drift();
+	test_coulomb_lifepo4_plateau_and_ext_charger();
+	test_coulomb_rest_dvdt_rebound_immunity();
 	if (g_failures > 0) {
 		fprintf(stderr, "batt_soc tests FAILED (%d failures)\n", g_failures);
 		return 1;

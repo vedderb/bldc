@@ -25,6 +25,18 @@
 
 #define BATT_SOC_BOOT_SETTLE_S		1.5f
 #define BATT_SOC_BOOT_IDLE_THRESH_A	0.5f
+#define BATT_SOC_REST_CURRENT_THRESH_A		0.5f
+#define BATT_SOC_REST_DVDT_THRESH_V_CELL_S	0.0005f
+#define BATT_SOC_REST_DWELL_S				12.0f
+#define BATT_SOC_REST_VFILT_TAU_S			2.0f
+#define BATT_SOC_REST_BLEND_BASE_TAU_S		30.0f
+#define BATT_SOC_LIFEPO4_PLAT_LOW_V			3.10f
+#define BATT_SOC_LIFEPO4_PLAT_HIGH_V		3.40f
+#define BATT_SOC_EXT_CHARGE_SOC_MARGIN		0.03f
+#define BATT_SOC_EXT_CHARGE_DVDT_V_CELL_S	0.0005f
+#define BATT_SOC_EXT_CHARGE_WIN_S			1.0f
+#define BATT_SOC_EXT_CHARGE_DWELL_S			5.0f
+#define BATT_SOC_EXT_CHARGE_TAU_S			10.0f
 
 typedef enum {
 	BATT_SOC_POLICY_VOLTAGE_ONLY = 0,
@@ -38,6 +50,16 @@ typedef struct {
 	float ah_usable;
 	float soc;
 	float boot_settle_s;
+	float rest_time_s;
+	float charge_time_s;
+	float v_cell_filt;
+	float dv_cell_dt;
+	float charge_win_v_sum;
+	float charge_win_dt;
+	float charge_prev_win_v;
+	float charge_prev_win_dt;
+	bool charge_prev_win_valid;
+	bool v_filt_valid;
 	bool boot_anchored;
 	bool initialized;
 	BATTERY_TYPE type;
