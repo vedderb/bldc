@@ -69,15 +69,28 @@ static terminal_callback_struct callbacks[CALLBACK_LEN];
 static int callback_write = 0;
 
 // Private functions
+static const char *batt_soc_mode_name(mc_batt_soc_mode_t mode) {
+	switch (mode) {
+	case MC_BATT_SOC_MODE_VOLTAGE:
+		return "voltage";
+	case MC_BATT_SOC_MODE_COULOMB:
+		return "coulomb";
+	case MC_BATT_SOC_MODE_ESR:
+	default:
+		return "esr";
+	}
+}
+
 static __attribute__((noinline)) void cmd_batt_soc_help(void) {
-	commands_printf("batt_soc [esr reset|auto|set <mohm>]");
-	commands_printf("  Battery SoC/ESR status and overrides.");
+	commands_printf("batt_soc [mode <voltage|esr|coulomb>|reset|set <0..100>|esr reset|auto|set <mohm>]");
+	commands_printf("  Battery SoC/ESR status, mode, and overrides.");
 }
 
 static __attribute__((noinline)) void cmd_batt_soc(int argc, char **argv) {
 	if (argc == 1) {
 		mc_batt_soc_status_t st;
 		mc_interface_get_batt_soc_status(&st);
+		commands_printf("Mode       : %s", batt_soc_mode_name(st.mode));
 		commands_printf("V_in       : %.2f V (filt %.2f V)%s", (double)st.v_in,
 				(double)st.v_term_filt, st.meas_valid ? "" : " (INVALID)");
 		commands_printf("V_comp     : %.2f V (ocv_est %.2f V, %s)", (double)st.v_comp,
@@ -99,14 +112,50 @@ static __attribute__((noinline)) void cmd_batt_soc(int argc, char **argv) {
 				(unsigned long)st.status_flags,
 				st.compensated ? " COMP" : " UNCOMP",
 				(st.status_flags & BATT_ESR_STATUS_POOR_FIT) ? " POOR_FIT" : "");
+		commands_printf("Coulomb    : %s (%.3f / %.3f Ah, %.1f %% SoC, %.1f %% Wh, %.1f Wh)",
+				st.coulomb_initialized ? "active" : "unsettled",
+				(double)st.coulomb_ah_left, (double)st.coulomb_ah_usable,
+				(double)(st.coulomb_soc * 100.0f),
+				(double)(st.coulomb_level * 100.0f), (double)st.coulomb_wh_left);
 		commands_printf("Level raw  : %.1f %%", (double)(st.raw_level * 100.0f));
-		commands_printf("Level comp : %.1f %% (%.1f Wh left)",
+		commands_printf("Level      : %.1f %% (%.1f Wh left)",
 				(double)(st.level * 100.0f), (double)st.wh_left);
 		commands_printf("CAN peers  : %d active", st.can_active_peers);
 		for (int i = 0; i < st.can_active_peers && i < (int)sizeof(st.can_peer_ids); i++) {
 			commands_printf("  CAN peer ID %u", (unsigned)st.can_peer_ids[i]);
 		}
 		commands_printf("");
+	} else if (argc == 3 && strcmp(argv[1], "mode") == 0) {
+		static const mc_batt_soc_mode_t modes[] = {
+			MC_BATT_SOC_MODE_VOLTAGE,
+			MC_BATT_SOC_MODE_ESR,
+			MC_BATT_SOC_MODE_COULOMB,
+		};
+		for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+			if (strcmp(argv[2], batt_soc_mode_name(modes[i])) == 0) {
+				mc_interface_batt_soc_set_mode(modes[i]);
+				commands_printf("Mode: %s\n", argv[2]);
+				return;
+			}
+		}
+		cmd_batt_soc_help();
+	} else if (argc == 2 && strcmp(argv[1], "reset") == 0) {
+		mc_interface_batt_esr_reset();
+		mc_interface_batt_soc_reset();
+		commands_printf("ESR and Coulomb reset\n");
+	} else if (argc == 3 && strcmp(argv[1], "set") == 0) {
+		float pct = -1.0f;
+		char extra = 0;
+		if (sscanf(argv[2], "%f %c", &pct, &extra) == 1 && isfinite(pct) &&
+				pct >= 0.0f && pct <= 100.0f) {
+			if (mc_interface_batt_soc_set_soc(pct * 0.01f)) {
+				commands_printf("Coulomb SoC set: %.1f %%\n", (double)pct);
+			} else {
+				commands_printf("Cannot set Coulomb SoC\n");
+			}
+		} else {
+			cmd_batt_soc_help();
+		}
 	} else if (argc >= 3 && strcmp(argv[1], "esr") == 0) {
 		if (argc == 3 && strcmp(argv[2], "reset") == 0) {
 			mc_interface_batt_esr_reset();

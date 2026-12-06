@@ -92,6 +92,12 @@ void mc_interface_sample_print_data(debug_sampling_mode mode, uint16_t len, uint
 		void(*reply_func)(unsigned char *data, unsigned int len));
 float mc_interface_temp_fet_filtered(void);
 float mc_interface_temp_motor_filtered(void);
+typedef enum {
+	MC_BATT_SOC_MODE_VOLTAGE = 0,
+	MC_BATT_SOC_MODE_ESR = 1,
+	MC_BATT_SOC_MODE_COULOMB = 2,
+} mc_batt_soc_mode_t;
+
 typedef struct {
 	float v_in;
 	float v_term_filt;
@@ -113,14 +119,28 @@ typedef struct {
 	float wh_left;
 	int can_active_peers;
 	uint8_t can_peer_ids[10];
+	mc_batt_soc_mode_t mode;
+	bool coulomb_initialized;
+	float coulomb_soc;
+	float coulomb_ah_left;
+	float coulomb_ah_usable;
+	// Wh-weighted remaining energy fraction matching mc_interface_get_battery_level().
+	float coulomb_level;
+	float coulomb_wh_left;
 } mc_batt_soc_status_t;
 
+// Returns Wh-weighted remaining energy fraction in [0, 1] across all modes.
 float mc_interface_get_battery_level(float *wh_left);
 float mc_interface_get_battery_wh_tot(void);
 void mc_interface_get_batt_soc_status(mc_batt_soc_status_t *out);
 void mc_interface_batt_esr_reset(void);
 float mc_interface_batt_esr_set_override(bool enable, float r_ohm);
 void mc_interface_refresh_batt_conf(void);
+void mc_interface_batt_soc_set_mode(mc_batt_soc_mode_t mode);
+mc_batt_soc_mode_t mc_interface_batt_soc_get_mode(void);
+void mc_interface_batt_soc_reset(void);
+// Override Coulomb Ah charge fraction (in [0, 1]).
+bool mc_interface_batt_soc_set_soc(float soc);
 float mc_interface_get_speed(void);
 float mc_interface_get_distance(void);
 float mc_interface_get_distance_abs(void);

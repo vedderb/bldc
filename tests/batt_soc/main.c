@@ -570,6 +570,54 @@ static void test_esr_can_mode_and_discontinuity_holdoff(void) {
 	ASSERT_NEAR(batt_esr_get_resistance(&esr_can), r_true, 0.01f);
 }
 
+static void test_ctrl_invalidation_vs_newer_override(void) {
+	batt_esr_state_t esr;
+	batt_esr_init(&esr);
+	batt_esr_ctrl_sync_t timer_ctrl = {0};
+	batt_esr_ctrl_sync_t published = {0};
+
+	// Pack config change followed by a newer override BEFORE timer consumes the snapshot:
+	// production helper must invalidate old pack state AND preserve the newer override.
+	published.override_enabled = false;
+	published.r_override_ohm = 0.0f;
+	published.invalidate_gen++;
+	published.override_enabled = true;
+	published.r_override_ohm = 0.06f;
+	published.override_gen++;
+	batt_esr_apply_ctrl(&esr, &timer_ctrl, &published);
+	ASSERT_TRUE(esr.override_enabled);
+	ASSERT_NEAR(batt_esr_get_resistance(&esr), 0.06f, 1e-6f);
+
+	// Subsequent pack config change without a newer override clears override.
+	published.override_enabled = false;
+	published.r_override_ohm = 0.0f;
+	published.invalidate_gen++;
+	batt_esr_apply_ctrl(&esr, &timer_ctrl, &published);
+	ASSERT_TRUE(!esr.override_enabled);
+	ASSERT_NEAR(batt_esr_get_resistance(&esr), 0.0f, 1e-6f);
+
+	// Temporary telemetry dropout preserves learned resistance across discontinuity holdoff,
+	// whereas explicit reset clears learned resistance and est_valid.
+	batt_esr_init(&esr);
+	batt_esr_step(&esr, 48.0f, 0.0f, 0.01f);
+	for (int c = 0; c < 4; c++) {
+		for (int i = 0; i < 100; i++) {
+			batt_esr_step(&esr, 48.0f - 2.4f, 30.0f, 0.01f);
+		}
+		for (int i = 0; i < 100; i++) {
+			batt_esr_step(&esr, 48.0f, 0.0f, 0.01f);
+		}
+	}
+	float learned = batt_esr_get_resistance(&esr);
+	ASSERT_TRUE(esr.est_valid && learned > 0.05f && batt_esr_get_r_squared(&esr) > 0.8f);
+	batt_esr_notify_discontinuity(&esr);
+	ASSERT_NEAR(batt_esr_get_resistance(&esr), learned, 1e-6f);
+	ASSERT_TRUE(esr.est_valid);
+	batt_esr_reset(&esr);
+	ASSERT_NEAR(batt_esr_get_resistance(&esr), 0.0f, 1e-6f);
+	ASSERT_TRUE(!esr.est_valid);
+}
+
 static void test_chemistry_policies(void) {
 	ASSERT_TRUE(batt_soc_chemistry_policy(BATTERY_TYPE_LIION_3_0__4_2) == BATT_SOC_POLICY_FULL_HYBRID);
 	ASSERT_TRUE(batt_soc_chemistry_policy(BATTERY_TYPE_LIIRON_2_6__3_6) == BATT_SOC_POLICY_KNEE_ONLY);
@@ -988,6 +1036,7 @@ int main(void) {
 	test_pack_diversity_and_config_independence();
 	test_startup_reset_override_poor_fit_and_edges();
 	test_esr_can_mode_and_discontinuity_holdoff();
+	test_ctrl_invalidation_vs_newer_override();
 	test_chemistry_policies();
 	test_coulomb_boot_settle_and_sag_immunity();
 	test_coulomb_fallbacks_and_live_edits();

@@ -84,6 +84,32 @@ void batt_esr_reset(batt_esr_state_t *st) {
 	st->r_override_ohm = r_override_ohm;
 }
 
+void batt_esr_apply_ctrl(batt_esr_state_t *st, batt_esr_ctrl_sync_t *cur,
+		const batt_esr_ctrl_sync_t *next) {
+	if (!st || !cur || !next) {
+		return;
+	}
+	if (next->invalidate_gen != cur->invalidate_gen) {
+		batt_esr_reset(st);
+		batt_esr_set_override(st, false, 0.0f);
+		cur->invalidate_gen = next->invalidate_gen;
+		cur->override_enabled = false;
+		cur->r_override_ohm = 0.0f;
+	}
+	if (next->reset_gen != cur->reset_gen) {
+		batt_esr_reset(st);
+		cur->reset_gen = next->reset_gen;
+	}
+	if (next->override_gen != cur->override_gen ||
+			next->override_enabled != cur->override_enabled ||
+			next->r_override_ohm != cur->r_override_ohm) {
+		batt_esr_set_override(st, next->override_enabled, next->r_override_ohm);
+		cur->override_enabled = next->override_enabled;
+		cur->r_override_ohm = next->r_override_ohm;
+		cur->override_gen = next->override_gen;
+	}
+}
+
 void batt_esr_notify_discontinuity(batt_esr_state_t *st) {
 	if (!st) {
 		return;

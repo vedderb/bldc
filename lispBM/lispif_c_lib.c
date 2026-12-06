@@ -520,6 +520,7 @@ static bool lib_set_cfg_float(CFG_PARAM p, float value) {
 	bool res = false;
 
 	mc_configuration *mcconf = (mc_configuration*)mc_interface_get_configuration();
+	mc_configuration *mcconf_copy = NULL;
 	int changed_mc = 0;
 
 	app_configuration *appconf = mempools_alloc_appconf();
@@ -568,7 +569,14 @@ static bool lib_set_cfg_float(CFG_PARAM p, float value) {
 
 		case CFG_PARAM_si_gear_ratio: mcconf->si_gear_ratio = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_si_wheel_diameter: mcconf->si_wheel_diameter = value; changed_mc = 1; res = true; break;
-		case CFG_PARAM_si_battery_ah: mcconf->si_battery_ah = value; changed_mc = 1; res = true; break;
+		case CFG_PARAM_si_battery_ah:
+			mcconf_copy = mempools_alloc_mcconf();
+			*mcconf_copy = *mcconf;
+			mcconf_copy->si_battery_ah = value;
+			mcconf = mcconf_copy;
+			changed_mc = 2;
+			res = true;
+			break;
 		case CFG_PARAM_si_motor_nl_current: mcconf->si_motor_nl_current = value; changed_mc = 1; res = true; break;
 
 		case CFG_PARAM_foc_motor_r: mcconf->foc_motor_r = value; changed_mc = 1; res = true; break;
@@ -579,7 +587,12 @@ static bool lib_set_cfg_float(CFG_PARAM p, float value) {
 
 	if (changed_mc > 0) {
 		commands_apply_mcconf_hw_limits(mcconf);
-		mc_interface_refresh_batt_conf();
+		if (changed_mc == 2) {
+			mc_interface_set_configuration(mcconf);
+			mempools_free_mcconf(mcconf_copy);
+		} else {
+			mc_interface_refresh_batt_conf();
+		}
 	}
 
 	if (changed_app > 0) {
@@ -596,6 +609,7 @@ static bool lib_set_cfg_int(CFG_PARAM p, int value) {
 	bool res = false;
 
 	mc_configuration *mcconf = (mc_configuration*)mc_interface_get_configuration();
+	mc_configuration *mcconf_copy = NULL;
 	int changed_mc = 0;
 
 	app_configuration *appconf = mempools_alloc_appconf();
@@ -610,14 +624,33 @@ static bool lib_set_cfg_int(CFG_PARAM p, int value) {
 	case CFG_PARAM_app_shutdown_mode: appconf->shutdown_mode = value; changed_app = 1; res = true; break;
 
 	case CFG_PARAM_si_motor_poles: mcconf->si_motor_poles = value; changed_mc = 1; res = true; break;
-	case CFG_PARAM_si_battery_type: mcconf->si_battery_type = value; changed_mc = 1; res = true; break;
-	case CFG_PARAM_si_battery_cells: mcconf->si_battery_cells = value; changed_mc = 1; res = true; break;
+	case CFG_PARAM_si_battery_type:
+		mcconf_copy = mempools_alloc_mcconf();
+		*mcconf_copy = *mcconf;
+		mcconf_copy->si_battery_type = value;
+		mcconf = mcconf_copy;
+		changed_mc = 2;
+		res = true;
+		break;
+	case CFG_PARAM_si_battery_cells:
+		mcconf_copy = mempools_alloc_mcconf();
+		*mcconf_copy = *mcconf;
+		mcconf_copy->si_battery_cells = value;
+		mcconf = mcconf_copy;
+		changed_mc = 2;
+		res = true;
+		break;
 	default: break;
 	}
 
 	if (changed_mc > 0) {
 		commands_apply_mcconf_hw_limits(mcconf);
-		mc_interface_refresh_batt_conf();
+		if (changed_mc == 2) {
+			mc_interface_set_configuration(mcconf);
+			mempools_free_mcconf(mcconf_copy);
+		} else {
+			mc_interface_refresh_batt_conf();
+		}
 	}
 
 	if (changed_app > 0) {

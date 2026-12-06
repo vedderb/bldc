@@ -94,8 +94,18 @@ typedef struct {
 	float v_comp;
 } batt_esr_state_t;
 
+typedef struct {
+	bool override_enabled;
+	float r_override_ohm;
+	uint32_t reset_gen;
+	uint32_t invalidate_gen;
+	uint32_t override_gen;
+} batt_esr_ctrl_sync_t;
+
 void batt_esr_init(batt_esr_state_t *st);
 void batt_esr_reset(batt_esr_state_t *st);
+void batt_esr_apply_ctrl(batt_esr_state_t *st, batt_esr_ctrl_sync_t *cur,
+		const batt_esr_ctrl_sync_t *next);
 void batt_esr_notify_discontinuity(batt_esr_state_t *st);
 void batt_esr_set_override(batt_esr_state_t *st, bool enable, float r_ohm);
 float batt_esr_max_ohm(float v_ref);
