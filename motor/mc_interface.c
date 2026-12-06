@@ -82,6 +82,7 @@ typedef struct {
 	float m_motor_vq_iterations;
 	float m_amp_seconds;
 	float m_amp_seconds_charged;
+	float m_batt_amp_seconds_delta;
 	float m_watt_seconds;
 	float m_watt_seconds_charged;
 	float m_position_set;
@@ -1321,6 +1322,18 @@ float mc_interface_get_amp_hours_charged(bool reset) {
 	return val;
 }
 
+static __attribute__((unused)) float take_batt_amp_seconds_delta(void) {
+	chSysLock();
+	float delta_as = m_motor_1.m_batt_amp_seconds_delta;
+	m_motor_1.m_batt_amp_seconds_delta = 0.0f;
+#ifdef HW_HAS_DUAL_MOTORS
+	delta_as += m_motor_2.m_batt_amp_seconds_delta;
+	m_motor_2.m_batt_amp_seconds_delta = 0.0f;
+#endif
+	chSysUnlock();
+	return delta_as;
+}
+
 /**
  * Get the amount of watt hours drawn from the input source.
  *
@@ -2376,6 +2389,16 @@ void mc_interface_mc_timer_isr(bool is_second_motor, float dt) {
 			motor->m_amp_seconds_charged -= current_in_filtered * dt;
 			motor->m_watt_seconds_charged -= current_in_filtered * dt * input_voltage;
 		}
+	}
+
+	const float batt_as_step = current_in_filtered * dt;
+#ifdef HW_HAS_INPUT_CURRENT_SENSOR
+	const bool batt_as_active = fabsf(current_in_filtered) > 0.05f;
+#else
+	const bool batt_as_active = (state == MC_STATE_RUNNING) || (fabsf(current_filtered) > 1.0f);
+#endif
+	if (batt_as_active && isfinite(batt_as_step)) {
+		motor->m_batt_amp_seconds_delta += batt_as_step;
 	}
 
 	bool sample = false;
