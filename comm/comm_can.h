@@ -69,8 +69,10 @@ can_status_msg_3 *comm_can_get_status_msg_3_index(int index);
 can_status_msg_3 *comm_can_get_status_msg_3_id(int id);
 can_status_msg_4 *comm_can_get_status_msg_4_index(int index);
 can_status_msg_4 *comm_can_get_status_msg_4_id(int id);
+bool comm_can_get_status_msg_4_snapshot_index(int index, can_status_msg_4 *out);
 can_status_msg_5 *comm_can_get_status_msg_5_index(int index);
 can_status_msg_5 *comm_can_get_status_msg_5_id(int id);
+bool comm_can_get_status_msg_5_snapshot_id(int id, can_status_msg_5 *out);
 can_status_msg_6 *comm_can_get_status_msg_6_index(int index);
 can_status_msg_6 *comm_can_get_status_msg_6_id(int id);
 

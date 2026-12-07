@@ -56,6 +56,7 @@
 
 typedef struct {
 	CANRxFrame rx_frames[RX_FRAMES_SIZE];
+	systime_t rx_times[RX_FRAMES_SIZE];
 	int frame_read;
 	int frame_write;
 } rx_state;
@@ -122,7 +123,7 @@ static CANConfig cancfg = {
 static void set_timing(int brp, int ts1, int ts2);
 #if CAN_ENABLE
 static void send_packet_wrapper(unsigned char *data, unsigned int len);
-static void decode_msg(uint32_t eid, uint8_t *data8, int len, bool is_replaced);
+static void decode_msg(uint32_t eid, uint8_t *data8, int len, systime_t rx_time, bool is_replaced);
 #endif
 
 // Function pointers
@@ -296,7 +297,7 @@ msg_t comm_can_transmit_eid_replace(uint32_t id, const uint8_t *data, uint8_t le
 				(id & 0xFF) == app_get_configuration()->controller_id)) {
 			uint8_t data_tmp[10];
 			memcpy(data_tmp, data, len);
-			decode_msg(id, data_tmp, len, true);
+			decode_msg(id, data_tmp, len, chVTGetSystemTimeX(), true);
 			return MSG_OK;
 		}
 	}
@@ -973,6 +974,20 @@ can_status_msg_4 *comm_can_get_status_msg_4_id(int id) {
 	return 0;
 }
 
+bool comm_can_get_status_msg_4_snapshot_index(int index, can_status_msg_4 *out) {
+	if (!out || index < 0 || index >= CAN_STATUS_MSGS_TO_STORE) {
+		return false;
+	}
+	chSysLock();
+	can_status_msg_4 snap = stat_msgs_4[index];
+	chSysUnlock();
+	if (snap.id < 0) {
+		return false;
+	}
+	*out = snap;
+	return true;
+}
+
 /**
  * Get status message 5 by index.
  *
@@ -1007,6 +1022,22 @@ can_status_msg_5 *comm_can_get_status_msg_5_id(int id) {
 	}
 
 	return 0;
+}
+
+bool comm_can_get_status_msg_5_snapshot_id(int id, can_status_msg_5 *out) {
+	if (!out || id < 0) {
+		return false;
+	}
+	chSysLock();
+	for (int i = 0;i < CAN_STATUS_MSGS_TO_STORE;i++) {
+		if (stat_msgs_5[i].id == id) {
+			*out = stat_msgs_5[i];
+			chSysUnlock();
+			return true;
+		}
+	}
+	chSysUnlock();
+	return false;
 }
 
 /**
@@ -1174,19 +1205,16 @@ void comm_can_update_pid_pos_offset(int id, float angle_now, bool store) {
 			buffer, send_index, true, 0);
 }
 
-/*
- * Get frame from RX buffer. Interface is the CAN-interface to read from. If
- * no frames are available NULL is returned.
- *
- * Interface: 0: Any interface, 1: CAN1, 2: CAN2
- */
-CANRxFrame *comm_can_get_rx_frame(int interface) {
+static CANRxFrame *get_rx_frame_with_time(int interface, systime_t *rx_time) {
 	CANRxFrame *res = NULL;
 
 #if CAN_ENABLE
 	chMtxLock(&can_rx_mtx);
 	if (!res && interface != 2) {
 		if (m_rx_state.frame_read != m_rx_state.frame_write) {
+			if (rx_time) {
+				*rx_time = m_rx_state.rx_times[m_rx_state.frame_read];
+			}
 			res = &m_rx_state.rx_frames[m_rx_state.frame_read++];
 
 			if (m_rx_state.frame_read == RX_FRAMES_SIZE) {
@@ -1197,6 +1225,9 @@ CANRxFrame *comm_can_get_rx_frame(int interface) {
 #ifdef HW_CAN2_DEV
 	if (!res && interface != 1) {
 		if (m_rx_state2.frame_read != m_rx_state2.frame_write) {
+			if (rx_time) {
+				*rx_time = m_rx_state2.rx_times[m_rx_state2.frame_read];
+			}
 			res = &m_rx_state2.rx_frames[m_rx_state2.frame_read++];
 
 			if (m_rx_state2.frame_read == RX_FRAMES_SIZE) {
@@ -1208,9 +1239,22 @@ CANRxFrame *comm_can_get_rx_frame(int interface) {
 	chMtxUnlock(&can_rx_mtx);
 #else
 	(void)interface;
+	if (rx_time) {
+		*rx_time = 0;
+	}
 #endif
 
 	return res;
+}
+
+/*
+ * Get frame from RX buffer. Interface is the CAN-interface to read from. If
+ * no frames are available NULL is returned.
+ *
+ * Interface: 0: Any interface, 1: CAN1, 2: CAN2
+ */
+CANRxFrame *comm_can_get_rx_frame(int interface) {
+	return get_rx_frame_with_time(interface, NULL);
 }
 
 void comm_can_send_status1(uint8_t id, bool replace) {
@@ -1298,7 +1342,9 @@ static THD_FUNCTION(cancom_read_thread, arg) {
 		msg_t result = canReceive(&HW_CAN_DEV, CAN_ANY_MAILBOX, &rxmsg, TIME_IMMEDIATE);
 
 		while (result == MSG_OK) {
+			const systime_t rx_now = chVTGetSystemTimeX();
 			chMtxLock(&can_rx_mtx);
+			m_rx_state.rx_times[m_rx_state.frame_write] = rx_now;
 			m_rx_state.rx_frames[m_rx_state.frame_write++] = rxmsg;
 			if (m_rx_state.frame_write == RX_FRAMES_SIZE) {
 				m_rx_state.frame_write = 0;
@@ -1314,7 +1360,9 @@ static THD_FUNCTION(cancom_read_thread, arg) {
 		result = canReceive(&HW_CAN2_DEV, CAN_ANY_MAILBOX, &rxmsg, TIME_IMMEDIATE);
 
 		while (result == MSG_OK) {
+			const systime_t rx_now = chVTGetSystemTimeX();
 			chMtxLock(&can_rx_mtx);
+			m_rx_state2.rx_times[m_rx_state2.frame_write] = rx_now;
 			m_rx_state2.rx_frames[m_rx_state2.frame_write++] = rxmsg;
 			if (m_rx_state2.frame_write == RX_FRAMES_SIZE) {
 				m_rx_state2.frame_write = 0;
@@ -1334,7 +1382,7 @@ static THD_FUNCTION(cancom_read_thread, arg) {
 #endif
 }
 
-static void process_frame_vesc(CANRxFrame rxmsg) {
+static void process_frame_vesc(CANRxFrame rxmsg, systime_t rx_time) {
 	if (rxmsg.IDE == CAN_IDE_EXT) {
 		bool eid_cb_used = false;
 		if (eid_callback) {
@@ -1343,7 +1391,7 @@ static void process_frame_vesc(CANRxFrame rxmsg) {
 
 		if (!eid_cb_used) {
 			if (!bms_process_can_frame(rxmsg.EID, rxmsg.data8, rxmsg.DLC, true)) {
-				decode_msg(rxmsg.EID, rxmsg.data8, rxmsg.DLC, false);
+				decode_msg(rxmsg.EID, rxmsg.data8, rxmsg.DLC, rx_time, false);
 #ifdef USE_LISPBM
 				lispif_process_can(rxmsg.EID, rxmsg.data8, rxmsg.DLC, true);
 #endif
@@ -1420,24 +1468,25 @@ static THD_FUNCTION(cancom_process_thread, arg) {
 		}
 
 		CANRxFrame *rxmsg_tmp;
-		while ((rxmsg_tmp = comm_can_get_rx_frame(1)) != 0) {
+		systime_t rx_time = 0;
+		while ((rxmsg_tmp = get_rx_frame_with_time(1, &rx_time)) != 0) {
 			if (app_get_configuration()->can_mode == CAN_MODE_VESC_UAVCAN) {
 				if (canard_process_frame(rxmsg_tmp, 1) != 0) {
-					process_frame_vesc(*rxmsg_tmp);
+					process_frame_vesc(*rxmsg_tmp, rx_time);
 				}
 			} else {
-				process_frame_vesc(*rxmsg_tmp);
+				process_frame_vesc(*rxmsg_tmp, rx_time);
 			}
 		}
 
 #ifdef HW_CAN2_DEV
-		while ((rxmsg_tmp = comm_can_get_rx_frame(2)) != 0) {
+		while ((rxmsg_tmp = get_rx_frame_with_time(2, &rx_time)) != 0) {
 			if (app_get_configuration()->can_mode == CAN_MODE_VESC_UAVCAN) {
 				if (canard_process_frame(rxmsg_tmp, 2) != 0) {
-					process_frame_vesc(*rxmsg_tmp);
+					process_frame_vesc(*rxmsg_tmp, rx_time);
 				}
 			} else {
-				process_frame_vesc(*rxmsg_tmp);
+				process_frame_vesc(*rxmsg_tmp, rx_time);
 			}
 		}
 #endif
@@ -1577,7 +1626,77 @@ static void send_packet_wrapper(unsigned char *data, unsigned int len) {
 	comm_can_send_buffer(rx_buffer_last_id, data, len, rx_buffer_response_type);
 }
 
-static void decode_msg(uint32_t eid, uint8_t *data8, int len, bool is_replaced) {
+static void upsert_status_msg_4(can_status_msg_4 *table, size_t count,
+		int id, systime_t rx_time, systime_t now,
+		float tf, float tm, float ci, float pid) {
+	int slot = -1;
+	int stale_slot = -1;
+	systime_t stale_age = MS2ST(2000);
+	for (size_t i = 0; i < count; i++) {
+		can_status_msg_4 *m = &table[i];
+		if (m->id == id) {
+			slot = (int)i;
+			break;
+		}
+		if (m->id == -1 && slot == -1) {
+			slot = (int)i;
+		} else if (m->id != -1) {
+			systime_t age = (systime_t)(now - m->rx_time);
+			if (age > stale_age) {
+				stale_age = age;
+				stale_slot = (int)i;
+			}
+		}
+	}
+	if (slot == -1) {
+		slot = stale_slot;
+	}
+	if (slot != -1) {
+		can_status_msg_4 *stat_tmp_4 = &table[slot];
+		stat_tmp_4->id = id;
+		stat_tmp_4->rx_time = rx_time;
+		stat_tmp_4->temp_fet = tf;
+		stat_tmp_4->temp_motor = tm;
+		stat_tmp_4->current_in = ci;
+		stat_tmp_4->pid_pos_now = pid;
+	}
+}
+
+static void upsert_status_msg_5(can_status_msg_5 *table, size_t count,
+		int id, systime_t rx_time, systime_t now,
+		int32_t tacho, float vin) {
+	int slot = -1;
+	int stale_slot = -1;
+	systime_t stale_age = MS2ST(2000);
+	for (size_t i = 0; i < count; i++) {
+		can_status_msg_5 *m = &table[i];
+		if (m->id == id) {
+			slot = (int)i;
+			break;
+		}
+		if (m->id == -1 && slot == -1) {
+			slot = (int)i;
+		} else if (m->id != -1) {
+			systime_t age = (systime_t)(now - m->rx_time);
+			if (age > stale_age) {
+				stale_age = age;
+				stale_slot = (int)i;
+			}
+		}
+	}
+	if (slot == -1) {
+		slot = stale_slot;
+	}
+	if (slot != -1) {
+		can_status_msg_5 *stat_tmp_5 = &table[slot];
+		stat_tmp_5->id = id;
+		stat_tmp_5->rx_time = rx_time;
+		stat_tmp_5->tacho_value = tacho;
+		stat_tmp_5->v_in = vin;
+	}
+}
+
+static void decode_msg(uint32_t eid, uint8_t *data8, int len, systime_t rx_time, bool is_replaced) {
 	int32_t ind = 0;
 	uint8_t crc_low;
 	uint8_t crc_high;
@@ -2075,35 +2194,35 @@ static void decode_msg(uint32_t eid, uint8_t *data8, int len, bool is_replaced) 
 		}
 		break;
 
-	case CAN_PACKET_STATUS_4:
-		for (int i = 0;i < CAN_STATUS_MSGS_TO_STORE;i++) {
-			can_status_msg_4 *stat_tmp_4 = &stat_msgs_4[i];
-			if (stat_tmp_4->id == id || stat_tmp_4->id == -1) {
-				ind = 0;
-				stat_tmp_4->id = id;
-				stat_tmp_4->rx_time = chVTGetSystemTimeX();
-				stat_tmp_4->temp_fet = (float)buffer_get_int16(data8, &ind) / 10.0;
-				stat_tmp_4->temp_motor = (float)buffer_get_int16(data8, &ind) / 10.0;
-				stat_tmp_4->current_in = (float)buffer_get_int16(data8, &ind) / 10.0;
-				stat_tmp_4->pid_pos_now = (float)buffer_get_int16(data8, &ind) / 50.0;
-				break;
-			}
+	case CAN_PACKET_STATUS_4: {
+		if (len < 8) {
+			break;
 		}
-		break;
+		ind = 0;
+		const float tf = (float)buffer_get_int16(data8, &ind) / 10.0;
+		const float tm = (float)buffer_get_int16(data8, &ind) / 10.0;
+		const float ci = (float)buffer_get_int16(data8, &ind) / 10.0;
+		const float pid = (float)buffer_get_int16(data8, &ind) / 50.0;
+		chSysLock();
+		systime_t now = chVTGetSystemTimeX();
+		upsert_status_msg_4(stat_msgs_4, CAN_STATUS_MSGS_TO_STORE,
+				id, rx_time, now, tf, tm, ci, pid);
+		chSysUnlock();
+	} break;
 
-	case CAN_PACKET_STATUS_5:
-		for (int i = 0;i < CAN_STATUS_MSGS_TO_STORE;i++) {
-			can_status_msg_5 *stat_tmp_5 = &stat_msgs_5[i];
-			if (stat_tmp_5->id == id || stat_tmp_5->id == -1) {
-				ind = 0;
-				stat_tmp_5->id = id;
-				stat_tmp_5->rx_time = chVTGetSystemTimeX();
-				stat_tmp_5->tacho_value = buffer_get_int32(data8, &ind);
-				stat_tmp_5->v_in = (float)buffer_get_int16(data8, &ind) / 1e1;
-				break;
-			}
+	case CAN_PACKET_STATUS_5: {
+		if (len < 6) {
+			break;
 		}
-		break;
+		ind = 0;
+		const int32_t tacho = buffer_get_int32(data8, &ind);
+		const float vin = (float)buffer_get_int16(data8, &ind) / 1e1;
+		chSysLock();
+		systime_t now = chVTGetSystemTimeX();
+		upsert_status_msg_5(stat_msgs_5, CAN_STATUS_MSGS_TO_STORE,
+				id, rx_time, now, tacho, vin);
+		chSysUnlock();
+	} break;
 
 	case CAN_PACKET_STATUS_6:
 		for (int i = 0;i < CAN_STATUS_MSGS_TO_STORE;i++) {
