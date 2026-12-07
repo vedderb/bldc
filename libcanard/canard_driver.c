@@ -584,7 +584,8 @@ static void sendRtData(CanardInstance *ins) {
 	data.encoder_pos = mc_interface_get_pid_pos_now();
 	float wh_left = 0.0;
 	data.battery_level = mc_interface_get_battery_level(&wh_left);
-	data.battery_wh_tot = wh_left / data.battery_level;
+	data.battery_wh_tot = (data.battery_level > 1e-6f) ?
+			(wh_left / data.battery_level) : mc_interface_get_battery_wh_tot();
 	data.fault_code = mc_interface_get_fault();
 	data.vesc_id = appconf->controller_id;
 

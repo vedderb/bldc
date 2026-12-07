@@ -4252,6 +4252,8 @@ static lbm_value ext_conf_set(lbm_value *args, lbm_uint argn) {
 		commands_apply_mcconf_hw_limits(mcconf);
 		if (changed_mc == 2) {
 			mc_interface_set_configuration(mcconf);
+		} else {
+			mc_interface_refresh_batt_conf();
 		}
 		res = ENC_SYM_TRUE;
 	} else if (changed_app > 0) {

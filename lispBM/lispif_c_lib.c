@@ -579,6 +579,7 @@ static bool lib_set_cfg_float(CFG_PARAM p, float value) {
 
 	if (changed_mc > 0) {
 		commands_apply_mcconf_hw_limits(mcconf);
+		mc_interface_refresh_batt_conf();
 	}
 
 	if (changed_app > 0) {
@@ -616,6 +617,7 @@ static bool lib_set_cfg_int(CFG_PARAM p, int value) {
 
 	if (changed_mc > 0) {
 		commands_apply_mcconf_hw_limits(mcconf);
+		mc_interface_refresh_batt_conf();
 	}
 
 	if (changed_app > 0) {
