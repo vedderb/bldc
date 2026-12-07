@@ -58,11 +58,12 @@ void packet_reset(PACKET_STATE_t *state);
 void packet_process_byte(uint8_t rx_data, PACKET_STATE_t *state);
 void packet_send_packet(unsigned char *data, unsigned int len, PACKET_STATE_t *state);
 
-typedef struct {
+typedef struct lib_thd_info {
+	struct lib_thd_info *next;
+	thread_t *tp;
 	const char *name;
-	void *arg;
 	void (*func)(void*);
-	void *w_mem;
+	void *arg;
 } lib_thd_info;
 
 #define LIB_NUM_MAX		10
@@ -75,9 +76,39 @@ __attribute__((section(".libif"))) static volatile union {
 	char pad[2048];
 } cif;
 
-#define LIB_THREADS_MAX	20
-static thread_t* lib_running_threads[LIB_THREADS_MAX];
-static size_t lib_running_threads_cnt = 0;
+static lib_thd_info *lib_threads = NULL;
+
+static bool can_reap(const thread_t *tp) {
+#if CH_CFG_USE_DYNAMIC == TRUE
+	// The terminal's "threads" command can still hold a registry reference.
+	return tp->p_state == CH_STATE_FINAL && tp->p_refs == 1;
+#else
+	return tp->p_state == CH_STATE_FINAL;
+#endif
+}
+
+void lispif_reap_lib_threads(void) {
+	while (__atomic_load_n(&lib_threads, __ATOMIC_RELAXED)) {
+		chSysLock();
+		lib_thd_info **link = &lib_threads;
+		while (*link && !can_reap((*link)->tp)) {
+			link = &(*link)->next;
+		}
+		lib_thd_info *t = *link;
+		if (!t) {
+			chSysUnlock();
+			return;
+		}
+		__atomic_store_n(link, t->next, __ATOMIC_RELAXED);
+#if CH_CFG_USE_REGISTRY == TRUE
+		REG_REMOVE(t->tp);
+#endif
+		chSysUnlock();
+
+		// lbm_free takes a mutex. The list can change while we free t.
+		lbm_free(t);
+	}
+}
 
 static void lib_sleep_ms(uint32_t ms) {
 	chThdSleepMilliseconds(ms);
@@ -93,24 +124,15 @@ static float lib_system_time(void) {
 
 static THD_FUNCTION(lib_thd, arg) {
 	lib_thd_info *t = (lib_thd_info*)arg;
+#if CH_CFG_USE_REGISTRY == TRUE
+	// Keep tp in the registry until reap so REG_REMOVE() patches any
+	// chRegNextThread() walker's p_newer before memory is freed.
+	chSysLock();
+	chThdGetSelfX()->p_flags |= CH_FLAG_MODE_MASK;
+	chSysUnlock();
+#endif
 	chRegSetThreadName(t->name);
 	t->func(t->arg);
-
-	// The thread_t lives in w_mem, so remove it from the list before freeing it. Otherwise
-	// lispif_stop_lib reads it after it has been reused and may wait for it forever.
-	// The slot is cleared rather than removed so that a running lispif_stop_lib loop does
-	// not skip an entry.
-	chSysLock();
-	for (size_t i = 0;i < lib_running_threads_cnt;i++) {
-		if (lib_running_threads[i] == chThdGetSelfX()) {
-			lib_running_threads[i] = NULL;
-		}
-	}
-	chSysUnlock();
-
-	// TODO: Lock system here?
-	lbm_free(t->w_mem);
-	lbm_free(t);
 }
 
 lib_thread lispif_spawn(void (*func)(void*), size_t stack_size, const char *name, void *arg) {
@@ -119,74 +141,67 @@ lib_thread lispif_spawn(void (*func)(void*), size_t stack_size, const char *name
 		return 0;
 	}
 
-	void *mem = lbm_malloc_reserve(stack_size);
-
-	if (mem) {
-		lib_thd_info *info = lbm_malloc_reserve(sizeof(lib_thd_info));
-
-		if (info) {
-			info->arg = arg;
-			info->func = func;
-			info->name = name;
-			info->w_mem = mem;
-
-			// The threads command uses this pattern to see how much of the stack was used
-			memset(mem, CH_DBG_STACK_FILL_VALUE, stack_size);
-
-			thread_t *thd = NULL;
-
-			// Create the thread and store it in the same lock, as it can run and end
-			// before chThdCreateStatic returns.
-			chSysLock();
-			size_t slot = lib_running_threads_cnt;
-			if (slot < LIB_THREADS_MAX) {
-				lib_running_threads_cnt++;
-			} else {
-				// Use the slot of a thread that has ended
-				slot = 0;
-				while (slot < LIB_THREADS_MAX && lib_running_threads[slot] != NULL) {
-					slot++;
-				}
-			}
-
-			if (slot < LIB_THREADS_MAX) {
-				thd = chThdCreateI(mem, stack_size, NORMALPRIO, lib_thd, info);
-				lib_running_threads[slot] = thd;
-				chSchWakeupS(thd, MSG_OK);
-			}
-			chSysUnlock();
-
-			if (thd) {
-				return (lib_thread)thd;
-			}
-
-			commands_printf_lisp("Could not start %s, %d threads are running already", name, LIB_THREADS_MAX);
-			lbm_free(info);
-		}
-
-		lbm_free(mem);
+	// The allocation is already word-aligned, so at most one word of padding is needed.
+	const size_t extra = sizeof(lib_thd_info) + MEM_ALIGN_SIZE - _Alignof(lib_thd_info);
+	size_t usable_size = MEM_ALIGN_PREV(stack_size);
+	if (usable_size < THD_WORKING_AREA_SIZE(0) || usable_size > SIZE_MAX - extra) {
+		return 0;
 	}
 
-	return 0;
+	lispif_reap_lib_threads();
+
+	lib_thd_info *info = lbm_malloc_reserve(usable_size + extra);
+	if (!info) {
+		return 0;
+	}
+
+	void *wsp = (void *)MEM_ALIGN_NEXT(info + 1);
+	info->name = name;
+	info->arg = arg;
+	info->func = func;
+	info->tp = chThdCreateStatic(wsp, usable_size, NORMALPRIO, lib_thd, info);
+
+	chSysLock();
+	info->next = lib_threads;
+	__atomic_store_n(&lib_threads, info, __ATOMIC_RELAXED);
+	chSysUnlock();
+
+	return info;
 }
 
 static void lib_request_terminate(lib_thread thd) {
-	chThdTerminate((thread_t*)thd);
-
 	int timeout = 2000;
-	while (!chThdTerminatedX((thread_t*)thd)) {
-		chThdSleepMilliseconds(1);
-		timeout--;
+	for (;;) {
+		// The event thread can reap the target while we sleep.
+		chSysLock();
+		thread_t *tp = NULL;
+		for (lib_thd_info *t = lib_threads; t; t = t->next) {
+			if (t == thd) {
+				tp = t->tp;
+				tp->p_flags |= CH_FLAG_TERMINATE;
+				break;
+			}
+		}
+		if (!tp || tp == chThdGetSelfX()) {
+			chSysUnlock();
+			return;
+		}
+		bool done = can_reap(tp);
+		chSysUnlock();
 
-		// Not terminating, reset using wdt to not start lbm after reboot.
-		if (timeout == 0) {
+		if (done) {
+			lispif_reap_lib_threads();
+			return;
+		}
+		chThdSleepMilliseconds(1);
+		if (--timeout == 0) {
+			// Not terminating, reset using wdt to not start lbm after reboot.
 			commands_printf_lisp("Not terminating, crashing...");
 			chThdSleepMilliseconds(20);
 			chSysLock();
 			for (;;) {__NOP();}
 		}
 	}
-
 }
 
 static bool lib_should_terminate(void) {
@@ -1262,14 +1277,14 @@ void lispif_stop_lib(void) {
 		}
 	}
 
-	for (size_t i = 0;i < lib_running_threads_cnt;i++) {
-		thread_t *thd = lib_running_threads[i];
-		if (thd != NULL && !chThdTerminatedX(thd)) {
-			lib_request_terminate(thd);
+	for (;;) {
+		// Only pass the handle. lib_request_terminate looks it up under the lock.
+		lib_thd_info *t = __atomic_load_n(&lib_threads, __ATOMIC_RELAXED);
+		if (!t) {
+			return;
 		}
+		lib_request_terminate(t);
 	}
-
-	lib_running_threads_cnt = 0;
 }
 
 float lispif_get_ppm(void) {
