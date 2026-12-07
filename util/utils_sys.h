@@ -29,6 +29,7 @@ extern int(*utils_read_hall_fun)(bool is_second_motor, int samples);
 
 void utils_sys_lock_cnt(void);
 void utils_sys_unlock_cnt(void);
+bool utils_sys_is_locked(void);
 void utils_sys_stop_threads(thread_t *thds[], size_t count);
 uint8_t utils_second_motor_id(void);
 

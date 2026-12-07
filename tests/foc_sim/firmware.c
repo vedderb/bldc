@@ -78,6 +78,8 @@ bool timeout_kill_sw_active(void) { return false; }
 bool timeout_had_IWDG_reset(void) { return false; }
 void timeout_configure_IWDT_slowest(void) {}
 void timeout_configure_IWDT(void) {}
+void timeout_flash_lock(void) {}
+void timeout_flash_unlock(void) {}
 
 // An encoder without errors on the first motor, for FOC_SENSOR_MODE_ENCODER
 bool encoder_init(volatile mc_configuration *conf) { (void)conf; return true; }

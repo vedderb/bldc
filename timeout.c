@@ -22,6 +22,7 @@
 #include "stm32f4xx_conf.h"
 #include "shutdown.h"
 #include "utils.h"
+#include "utils_sys.h"
 #include "main.h"
 
 // Watchdog supervisor configuration.
@@ -65,6 +66,7 @@ static const wdt_channel_cfg_t wdt_channels[] = {
 #define WDT_NUM_CHANNELS			(sizeof(wdt_channels) / sizeof(wdt_channels[0]))
 
 static bool wdt_iwdg_slow = false;
+static MUTEX_DECL(m_flash_maint_mtx);
 static bool wdt_recovering = false;
 static systime_t wdt_recovery_start = 0;
 static systime_t wdt_recovery_baseline[WDT_NUM_CHANNELS];
@@ -270,8 +272,11 @@ void timeout_configure_IWDT_slowest(void) {
 	}
 
 	// As we expect to lock the CPU for a couple of ms make sure that shutdown is not sampling the button input,
-	// as that can cause a shutdown.
-	SHUTDOWN_SET_SAMPLING_DISABLED(true);
+	// as that can cause a shutdown. Callers that already hold utils_sys_lock_cnt() (timeout_flash_lock())
+	// must disable sampling before masking interrupts.
+	if (!utils_sys_is_locked()) {
+		SHUTDOWN_SET_SAMPLING_DISABLED(true);
+	}
 
 	syssts_t sts = chSysGetStatusAndLockX();
 	if (!wdt_iwdg_slow) {
@@ -319,9 +324,23 @@ void timeout_configure_IWDT(void) {
 	}
 	chSysRestoreStatusX(sts);
 
-	if (restored) {
+	if (restored && !utils_sys_is_locked()) {
 		SHUTDOWN_SET_SAMPLING_DISABLED(false);
 	}
+}
+
+void timeout_flash_lock(void) {
+	chMtxLock(&m_flash_maint_mtx);
+	SHUTDOWN_SET_SAMPLING_DISABLED(true);
+	utils_sys_lock_cnt();
+	timeout_configure_IWDT_slowest();
+}
+
+void timeout_flash_unlock(void) {
+	timeout_configure_IWDT();
+	utils_sys_unlock_cnt();
+	SHUTDOWN_SET_SAMPLING_DISABLED(false);
+	chMtxUnlock(&m_flash_maint_mtx);
 }
 
 bool timeout_had_IWDG_reset(void) {

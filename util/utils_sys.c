@@ -59,6 +59,13 @@ void utils_sys_unlock_cnt(void) {
 }
 
 /**
+ * Check whether the system lock counter is active or interrupts are masked.
+ */
+bool utils_sys_is_locked(void) {
+	return (sys_lock_cnt > 0) || !port_irq_enabled(port_get_irq_status());
+}
+
+/**
  * Terminate and join any active threads in @p thds, clearing each slot to NULL.
  */
 void utils_sys_stop_threads(thread_t *thds[], size_t count) {

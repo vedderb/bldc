@@ -76,8 +76,10 @@
 #define HW_SAMPLE_SHUTDOWN()				1
 #define HW_SAMPLE_SHUTDOWN_OVR()			smart_switch_is_pressed()
 #define HW_SHUTDOWN_HOLD_OFF()				smart_switch_shut_down()
-#define SHUTDOWN_SET_SAMPLING_DISABLED(d)	smart_switch_set_sampling_disabled(d); \
-											shutdown_set_sampling_disabled(d)
+#define SHUTDOWN_SET_SAMPLING_DISABLED(d)	do { \
+												smart_switch_set_sampling_disabled(d); \
+												shutdown_set_sampling_disabled(d); \
+											} while (0)
 
 #define HW_EARLY_INIT()				smart_switch_pin_init(); \
 									smart_switch_thread_start();

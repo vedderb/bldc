@@ -71,6 +71,11 @@ void shutdown_set_sampling_disabled(bool disabled) {
 		return;
 	}
 
+	if (utils_sys_is_locked()) {
+		m_sampling_disabled = disabled;
+		return;
+	}
+
 	chMtxLock(&m_sample_mutex);
 	m_sampling_disabled = disabled;
 	chMtxUnlock(&m_sample_mutex);
@@ -84,7 +89,7 @@ bool shutdown_sample_button(void) {
 #ifdef HW_SAMPLE_SHUTDOWN_OVR
 	return HW_SAMPLE_SHUTDOWN_OVR();
 #else
-	if (!m_init_done) {
+	if (!m_init_done || m_sampling_disabled || utils_sys_is_locked()) {
 		return false;
 	}
 

@@ -53,6 +53,8 @@ struct port_intctx {
 #define chSysUnlock()					((void)0)
 #define chSysLockFromISR()				((void)0)
 #define chSysUnlockFromISR()			((void)0)
+#define port_get_irq_status()			((syssts_t)0)
+#define port_irq_enabled(sts)			(((void)(sts)), true)
 #define chMtxObjectInit(m)				((void)(m))
 #define chMtxLock(m)					((void)(m))
 #define chMtxUnlock(m)					((void)(m))

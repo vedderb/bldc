@@ -186,8 +186,7 @@ __attribute__((section(".text2"))) bool conf_general_store_backup_data(void) {
 		return false;
 	}
 
-	utils_sys_lock_cnt();
-	timeout_configure_IWDT_slowest();
+	timeout_flash_lock();
 
 	bool is_ok = true;
 	uint8_t *data_addr = (uint8_t*)&g_backup;
@@ -208,9 +207,8 @@ __attribute__((section(".text2"))) bool conf_general_store_backup_data(void) {
 	}
 
 	FLASH_Lock();
-	timeout_configure_IWDT();
 	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	timeout_flash_unlock();
 
 	return is_ok;
 }
@@ -320,8 +318,7 @@ __attribute__((section(".text2"))) static bool store_eeprom_var(eeprom_var *v, i
 		return false;
 	}
 
-	utils_sys_lock_cnt();
-	timeout_configure_IWDT_slowest();
+	timeout_flash_lock();
 
 	FLASH_Unlock();
 	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
@@ -338,9 +335,8 @@ __attribute__((section(".text2"))) static bool store_eeprom_var(eeprom_var *v, i
 	}
 
 	FLASH_Lock();
-	timeout_configure_IWDT();
 	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	timeout_flash_unlock();
 
 	return is_ok;
 }
@@ -400,8 +396,7 @@ __attribute__((section(".text2"))) bool conf_general_store_app_configuration(app
 		return false;
 	}
 
-	utils_sys_lock_cnt();
-	timeout_configure_IWDT_slowest();
+	timeout_flash_lock();
 
 	bool is_ok = true;
 	uint8_t *conf_addr = (uint8_t*)conf;
@@ -435,9 +430,8 @@ __attribute__((section(".text2"))) bool conf_general_store_app_configuration(app
 #endif
 
 	FLASH_Lock();
-	timeout_configure_IWDT();
 	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	timeout_flash_unlock();
 
 	g_backup.can_id = conf->controller_id;
 	g_backup.can_baud = conf->can_baud_rate;
@@ -525,8 +519,7 @@ __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_c
 		return false;
 	}
 
-	utils_sys_lock_cnt();
-	timeout_configure_IWDT_slowest();
+	timeout_flash_lock();
 
 	FLASH_Unlock();
 	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
@@ -551,9 +544,8 @@ __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_c
 #endif
 
 	FLASH_Lock();
-	timeout_configure_IWDT();
 	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	timeout_flash_unlock();
 
 	return is_ok;
 }

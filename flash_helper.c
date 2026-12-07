@@ -147,17 +147,15 @@ uint16_t flash_helper_erase_new_app(uint32_t new_app_size) {
 		return 100;
 	}
 
-	utils_sys_lock_cnt();
-	timeout_configure_IWDT_slowest();
+	timeout_flash_lock();
 
 	for (int i = 0;i < NEW_APP_SECTORS;i++) {
 		if (new_app_size > flash_addr[NEW_APP_BASE + i]) {
 			uint16_t res = FLASH_EraseSector(flash_sector[NEW_APP_BASE + i], ERASE_VOLTAGE_RANGE);
 			if (res != FLASH_COMPLETE) {
 				FLASH_Lock();
-				timeout_configure_IWDT();
 				mc_interface_ignore_input_both(5000);
-				utils_sys_unlock_cnt();
+				timeout_flash_unlock();
 				return res;
 			}
 		} else {
@@ -166,9 +164,8 @@ uint16_t flash_helper_erase_new_app(uint32_t new_app_size) {
 	}
 
 	FLASH_Lock();
-	timeout_configure_IWDT();
 	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	timeout_flash_unlock();
 
 	return FLASH_COMPLETE;
 }
@@ -427,15 +424,13 @@ static uint16_t erase_sector(uint32_t sector) {
 		return 100;
 	}
 
-	utils_sys_lock_cnt();
-	timeout_configure_IWDT_slowest();
+	timeout_flash_lock();
 
 	uint16_t res = FLASH_EraseSector(sector, ERASE_VOLTAGE_RANGE);
 
 	FLASH_Lock();
-	timeout_configure_IWDT();
 	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	timeout_flash_unlock();
 	return res;
 }
 
@@ -451,24 +446,21 @@ static uint16_t write_data(uint32_t base, uint8_t *data, uint32_t len) {
 		return 100;
 	}
 
-	utils_sys_lock_cnt();
-	timeout_configure_IWDT_slowest();
+	timeout_flash_lock();
 
 	for (uint32_t i = 0;i < len;i++) {
 		uint16_t res = FLASH_ProgramByte(base + i, data[i]);
 		if (res != FLASH_COMPLETE) {
 			FLASH_Lock();
-			timeout_configure_IWDT();
 			mc_interface_ignore_input_both(5000);
-			utils_sys_unlock_cnt();
+			timeout_flash_unlock();
 			return res;
 		}
 	}
 
 	FLASH_Lock();
-	timeout_configure_IWDT();
 	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	timeout_flash_unlock();
 
 	return FLASH_COMPLETE;
 }
