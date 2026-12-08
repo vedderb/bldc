@@ -2108,6 +2108,8 @@ __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor
 
 		if (m_sample_now == sample_last) {
 			m_sample_mode_last = m_sample_mode;
+			// Also here, as the nosend modes leave sending to single sample requests
+			m_sample_offset_last = m_sample_trigger - m_sample_len;
 			sample = false;
 
 			if (m_sample_mode == DEBUG_SAMPLING_TRIGGER_START) {
@@ -2138,6 +2140,8 @@ __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor
 
 		if (m_sample_now == sample_last) {
 			m_sample_mode_last = m_sample_mode;
+			// Also here, as the nosend modes leave sending to single sample requests
+			m_sample_offset_last = m_sample_trigger - m_sample_len;
 			sample = false;
 
 			if (m_sample_mode == DEBUG_SAMPLING_TRIGGER_FAULT) {
