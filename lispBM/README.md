@@ -445,6 +445,70 @@ Run self-test on BMS with can-id. Returns the following list on success, otherwi
 )
 ```
 
+
+---
+
+#### debug-sample
+
+| Platforms | Firmware |
+|---|---|
+| Express | 8.00+ |
+
+```clj
+(debug-sample can-id index)
+```
+
+Read sample index from the last sampling of the ESC with can-id, started with debug-sample-start or from VESC Tool. The samples can be read once the sampling is done and, in the modes that send them, once the ESC has sent them, which takes a few seconds for 1000 samples on CAN-bus. Returns the following list on success, otherwise timeout:
+
+```clj
+(
+    1.2f32   ; Current 1 (A, or ADC counts for raw samples)
+    -0.6f32  ; Current 2
+    -0.6f32  ; Current 3
+    12.1f32  ; Phase voltage 1 (V, or ADC counts)
+    11.9f32  ; Phase voltage 2
+    12.0f32  ; Phase voltage 3
+    24.0f32  ; Input voltage
+    1.1f32   ; Filtered current
+    30000.0f32 ; Switching frequency (Hz)
+    0        ; Status
+    0        ; Phase
+)
+```
+
+---
+
+#### debug-sample-start
+
+| Platforms | Firmware |
+|---|---|
+| Express | 8.00+ |
+
+```clj
+(debug-sample-start can-id mode len optDecimation optRaw)
+```
+
+Start sampling the current and voltage measurements of the ESC with can-id. Every optDecimation-th measurement is sampled, which is 1 by default. When optRaw is true, the samples are ADC counts. Returns t once the command is sent; the samples are then read with debug-sample. Mode is one of:
+
+| Mode | Samples |
+|---|---|
+| 0 | Stop sampling |
+| 1 | len samples, starting now |
+| 2 | len samples, starting when the motor starts |
+| 3 | 1000 samples, len of them before the motor starts |
+| 4 | 1000 samples, len of them before a fault |
+| 5 | As 3, without sending the samples |
+| 6 | As 4, without sending the samples |
+
+All modes except 5 and 6 send all samples over CAN-bus when the sampling is done, which the Express drops. Modes 5 and 6 leave the CAN-bus free, which makes them the better choice for capturing faults.
+
+Example that samples the 100 measurements before a fault on ESC 10, and the ones after it:
+
+```clj
+(debug-sample-start 10 6 100)
+; ... wait until the fault has happened
+(debug-sample 10 100) ; The sample where the fault happened
+```
 ---
 
 #### get-adc
