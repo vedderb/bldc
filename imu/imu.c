@@ -580,18 +580,29 @@ static void imu_read_callback(float *accel, float *gyro, float *mag, float dt) {
 	mag[1] = m0_old;
 #endif
 
-	// Rotate axes (ZYX)
+	// Rotate axes (ZYX). The mounting angles only change with the configuration and during
+	// calibration, so the matrix is kept until one of them does. Starts as identity (all angles 0).
+	static float yaw = 0.0, pitch = 0.0, roll = 0.0;
+	static float m11 = 1.0, m12 = 0.0, m13 = 0.0;
+	static float m21 = 0.0, m22 = 1.0, m23 = 0.0;
+	static float m31 = 0.0, m32 = 0.0, m33 = 1.0;
 
-	float s1 = sinf(DEG2RAD_f(m_settings.rot_yaw));
-	float c1 = cosf(DEG2RAD_f(m_settings.rot_yaw));
-	float s2 = sinf(DEG2RAD_f(m_settings.rot_pitch));
-	float c2 = cosf(DEG2RAD_f(m_settings.rot_pitch));
-	float s3 = sinf(DEG2RAD_f(m_settings.rot_roll));
-	float c3 = cosf(DEG2RAD_f(m_settings.rot_roll));
+	if (yaw != m_settings.rot_yaw || pitch != m_settings.rot_pitch || roll != m_settings.rot_roll) {
+		yaw = m_settings.rot_yaw;
+		pitch = m_settings.rot_pitch;
+		roll = m_settings.rot_roll;
 
-	float m11 = c1 * c2;	float m12 = c1 * s2 * s3 - c3 * s1;	float m13 = s1 * s3 + c1 * c3 * s2;
-	float m21 = c2 * s1;	float m22 = c1 * c3 + s1 * s2 * s3;	float m23 = c3 * s1 * s2 - c1 * s3;
-	float m31 = -s2; 		float m32 = c2 * s3;				float m33 = c2 * c3;
+		float s1 = sinf(DEG2RAD_f(yaw));
+		float c1 = cosf(DEG2RAD_f(yaw));
+		float s2 = sinf(DEG2RAD_f(pitch));
+		float c2 = cosf(DEG2RAD_f(pitch));
+		float s3 = sinf(DEG2RAD_f(roll));
+		float c3 = cosf(DEG2RAD_f(roll));
+
+		m11 = c1 * c2;	m12 = c1 * s2 * s3 - c3 * s1;	m13 = s1 * s3 + c1 * c3 * s2;
+		m21 = c2 * s1;	m22 = c1 * c3 + s1 * s2 * s3;	m23 = c3 * s1 * s2 - c1 * s3;
+		m31 = -s2;		m32 = c2 * s3;					m33 = c2 * c3;
+	}
 
 	m_accel[0] = accel[0] * m11 + accel[1] * m12 + accel[2] * m13;
 	m_accel[1] = accel[0] * m21 + accel[1] * m22 + accel[2] * m23;
