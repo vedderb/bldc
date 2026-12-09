@@ -53,6 +53,7 @@
 #include "crc.h"
 #ifdef USE_LISPBM
 #include "lispif.h"
+#include "lbm_bc_format.h"
 #endif
 #include "main.h"
 #include "conf_custom.h"
@@ -230,7 +231,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	switch (packet_id) {
 	case COMM_FW_VERSION: {
 		int32_t ind = 0;
-		uint8_t send_buffer[65];
+		uint8_t send_buffer[80];
 		send_buffer[ind++] = COMM_FW_VERSION;
 		send_buffer[ind++] = FW_VERSION_MAJOR;
 		send_buffer[ind++] = FW_VERSION_MINOR;
@@ -289,6 +290,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		ind += strlen(FW_NAME) + 1;
 
 		buffer_append_uint32(send_buffer, main_calc_hw_crc(), &ind);
+		send_buffer[ind++] = LBM_BC_FORMAT_VERSION;
 
 		fw_version_sent_cnt++;
 
