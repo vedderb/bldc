@@ -1,4 +1,5 @@
 #include "batt_esr.h"
+#include "batt_ocv_learn.h"
 #include "batt_soc.h"
 #include "utils_math.h"
 #include <float.h>
@@ -1022,6 +1023,440 @@ static void test_coulomb_rest_dvdt_rebound_immunity(void) {
 	ASSERT_NEAR(soc_st.soc, 0.70f, 1e-4f);
 }
 
+static float synth_curve_q_rem(const float q_true[BATT_OCV_LEARN_BINS], float v_cell) {
+	if (v_cell <= BATT_OCV_LEARN_LIION_VMIN_CELL) {
+		return 0.0f;
+	}
+	if (v_cell >= BATT_OCV_LEARN_LIION_VMAX_CELL) {
+		float tot = 0.0f;
+		for (int i = 0; i < BATT_OCV_LEARN_BINS; i++) {
+			tot += q_true[i];
+		}
+		return tot;
+	}
+	const float dv = (BATT_OCV_LEARN_LIION_VMAX_CELL - BATT_OCV_LEARN_LIION_VMIN_CELL) /
+			(float)BATT_OCV_LEARN_BINS;
+	float q = 0.0f;
+	for (int i = 0; i < BATT_OCV_LEARN_BINS; i++) {
+		const float b0 = BATT_OCV_LEARN_LIION_VMIN_CELL + (float)i * dv;
+		const float b1 = b0 + dv;
+		if (v_cell >= b1) {
+			q += q_true[i];
+		} else if (v_cell > b0) {
+			q += q_true[i] * ((v_cell - b0) / dv);
+			break;
+		}
+	}
+	return q;
+}
+
+static float synth_curve_soc(const float q_true[BATT_OCV_LEARN_BINS], float v_cell) {
+	float tot = 0.0f;
+	for (int i = 0; i < BATT_OCV_LEARN_BINS; i++) {
+		tot += q_true[i];
+	}
+	return (tot > 0.0f) ? (synth_curve_q_rem(q_true, v_cell) / tot) : 0.0f;
+}
+
+static void test_ocv_learn_chemistry_and_prior_day0(void) {
+	ASSERT_TRUE(sizeof(batt_ocv_learn_state_t) <= 240);
+	ASSERT_TRUE(batt_ocv_learn_chemistry_supported(BATTERY_TYPE_LIION_3_0__4_2));
+	ASSERT_TRUE(!batt_ocv_learn_chemistry_supported(BATTERY_TYPE_LIIRON_2_6__3_6));
+	ASSERT_TRUE(!batt_ocv_learn_chemistry_supported(BATTERY_TYPE_LEAD_ACID));
+
+	batt_ocv_learn_state_t st;
+	batt_ocv_learn_init(&st, BATTERY_TYPE_LIIRON_2_6__3_6, 16, 20.0f);
+	ASSERT_TRUE(!st.initialized);
+	ASSERT_TRUE(!batt_ocv_learn_observe(&st, 3.5f, 3.3f, 1.0f));
+
+	batt_ocv_learn_init(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 0.0f);
+	ASSERT_TRUE(!st.initialized);
+	batt_ocv_learn_init(&st, BATTERY_TYPE_LIION_3_0__4_2, 0, 20.0f);
+	ASSERT_TRUE(!st.initialized);
+
+	batt_ocv_learn_init(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f);
+	ASSERT_TRUE(st.initialized);
+
+	batt_ocv_learn_eval_t ev;
+	ASSERT_TRUE(batt_ocv_learn_eval(&st, 3.70f, &ev));
+	ASSERT_NEAR(ev.coverage, 0.0f, 1e-6f);
+	ASSERT_NEAR(ev.alpha, 1.0f, 1e-6f);
+	ASSERT_TRUE(!ev.pack_mismatch);
+	ASSERT_NEAR(ev.q_total_ah, 17.0f, 0.02f);
+
+	// Day-0 curve closely tracks the stock VESC polynomial prior across [3.20, 4.20] V.
+	for (int k = 0; k <= 20; k++) {
+		const float v_cell = 3.20f + 0.05f * (float)k;
+		const float learned_soc = batt_ocv_learn_ah_soc(&st, v_cell);
+		const float stock_soc = batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, v_cell);
+		ASSERT_NEAR(learned_soc, stock_soc, 0.005f);
+	}
+	float wh_l = -1.0f;
+	const float lvl = batt_ocv_learn_wh_level(&st, 3.70f, &wh_l);
+	ASSERT_NEAR(lvl, ev.wh_level, 1e-6f);
+	ASSERT_NEAR(wh_l, ev.wh_rem, 1e-5f);
+}
+
+static void test_ocv_learn_partial_rides_convergence(void) {
+	// Unknown nonlinear 20 Ah usable curve (strong mid-plateau vs stock polynomial).
+	const float q_true[BATT_OCV_LEARN_BINS] = {
+		0.25f, 0.35f, 0.55f, 0.85f, 1.35f,
+		1.75f, 2.10f, 2.05f, 1.65f, 1.25f,
+		1.15f, 1.15f, 1.10f, 0.95f, 0.85f,
+		0.75f, 0.65f, 0.55f, 0.40f, 0.30f
+	}; // sum = 20.00 Ah
+
+	batt_ocv_learn_state_t st;
+	// Configured 20 Ah usable (~23.53 Ah nominal -> 20.0 Ah usable).
+	batt_ocv_learn_init(&st, BATTERY_TYPE_LIION_3_0__4_2, 14, 20.0f / 0.85f);
+	ASSERT_TRUE(st.initialized);
+
+	float rmse_before = 0.0f;
+	for (int k = 0; k <= 100; k++) {
+		const float v = 3.20f + 0.01f * (float)k;
+		const float err = batt_ocv_learn_ah_soc(&st, v) - synth_curve_soc(q_true, v);
+		rmse_before += err * err;
+	}
+	rmse_before = sqrtf(rmse_before / 101.0f) * 100.0f;
+	ASSERT_TRUE(rmse_before > 5.0f);
+
+	// Replay random partial discharge sessions with +/-0.03 Ah zero-mean noise and no SoC labels.
+	uint32_t rng = 0x13572468U;
+	for (int ride = 0; ride < 300; ride++) {
+		rng = rng * 1664525U + 1013904223U;
+		const float u0 = (float)(rng >> 16) / 65536.0f;
+		rng = rng * 1664525U + 1013904223U;
+		const float u1 = (float)(rng >> 16) / 65536.0f;
+		float v_start = 3.35f + 0.85f * u0;
+		float v_span = 0.12f + 0.38f * u1;
+		float v_end = v_start - v_span;
+		if (v_end < 3.20f) {
+			v_end = 3.20f;
+		}
+		if (v_start - v_end < 0.10f) {
+			continue;
+		}
+		const float dq_true = synth_curve_q_rem(q_true, v_start) - synth_curve_q_rem(q_true, v_end);
+		rng = rng * 1664525U + 1013904223U;
+		const float noise = (((float)(rng >> 16) / 65536.0f) - 0.5f) * 0.06f;
+		const float dq_meas = (dq_true + noise > 0.05f) ? (dq_true + noise) : dq_true;
+		ASSERT_TRUE(batt_ocv_learn_observe(&st, v_start, v_end, dq_meas));
+	}
+
+	float rmse_after = 0.0f;
+	for (int k = 0; k <= 100; k++) {
+		const float v = 3.20f + 0.01f * (float)k;
+		const float err = batt_ocv_learn_ah_soc(&st, v) - synth_curve_soc(q_true, v);
+		rmse_after += err * err;
+	}
+	rmse_after = sqrtf(rmse_after / 101.0f) * 100.0f;
+	ASSERT_TRUE(rmse_after < 1.5f);
+	ASSERT_TRUE(!st.pack_mismatch);
+}
+
+static void test_ocv_learn_unobserved_bins_and_wrong_qusable(void) {
+	// Test both +25% over-configured and -25% under-configured Q_usable while riding ONLY 40-80%.
+	float q_true[BATT_OCV_LEARN_BINS];
+	for (int i = 0; i < BATT_OCV_LEARN_BINS; i++) {
+		const float v0 = BATT_OCV_LEARN_LIION_VMIN_CELL + 0.05f * (float)i;
+		const float v1 = v0 + 0.05f;
+		q_true[i] = 20.0f * (batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, v1) -
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, v0));
+	} // sum ~ 20.00 Ah
+
+	const float scales[2] = { 1.25f, 0.75f };
+	for (int sc = 0; sc < 2; sc++) {
+		const float cfg_usable = 20.0f * scales[sc];
+		batt_ocv_learn_state_t st;
+		batt_ocv_learn_init(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, cfg_usable / 0.85f);
+
+		float q_prior_orig[BATT_OCV_LEARN_BINS];
+		memcpy(q_prior_orig, st.q, sizeof(q_prior_orig));
+
+		// Restricted riding strictly inside bins 9..15 ([3.65, 4.00] V/cell).
+		for (int ride = 0; ride < 60; ride++) {
+			const float v_hi = 3.85f + 0.05f * (float)(ride % 4); // 3.85..4.00 V
+			const float v_lo = 3.65f + 0.05f * (float)(ride % 3); // 3.65..3.75 V
+			const float dq = synth_curve_q_rem(q_true, v_hi) - synth_curve_q_rem(q_true, v_lo);
+			ASSERT_TRUE(batt_ocv_learn_observe(&st, v_hi, v_lo, dq));
+		}
+
+		// Bins 0..8 (< 3.65 V) were never traversed: raw q_i and confidence must be untouched.
+		for (int i = 0; i < 9; i++) {
+			ASSERT_NEAR(st.q[i], q_prior_orig[i], 1e-7f);
+			ASSERT_NEAR(batt_ocv_learn_bin_confidence(&st, i), 0.0f, 1e-7f);
+		}
+		for (int i = 9; i < 16; i++) {
+			ASSERT_TRUE(batt_ocv_learn_bin_confidence(&st, i) > 0.50f);
+		}
+
+		batt_ocv_learn_eval_t ev;
+		ASSERT_TRUE(batt_ocv_learn_eval(&st, 3.80f, &ev));
+		if (sc == 0) {
+			ASSERT_TRUE(ev.alpha < 0.88f); // over-configured 1.25x -> alpha ~ 0.80
+		} else {
+			ASSERT_TRUE(ev.alpha > 1.12f); // under-configured 0.75x -> alpha ~ 1.33
+		}
+		float low_rmse_after = 0.0f;
+		for (int k = 0; k <= 40; k++) {
+			const float v = 3.20f + 0.01f * (float)k;
+			const float err = batt_ocv_learn_ah_soc(&st, v) - synth_curve_soc(q_true, v);
+			low_rmse_after += err * err;
+		}
+		low_rmse_after = sqrtf(low_rmse_after / 41.0f);
+		ASSERT_TRUE(low_rmse_after < 0.005f);
+		ASSERT_NEAR(ev.q_total_ah, 20.0f, 0.8f);
+		ASSERT_TRUE(!ev.pack_mismatch);
+	}
+}
+
+static void test_ocv_learn_monotonicity_nan_huber_and_mismatch(void) {
+	batt_ocv_learn_state_t st;
+	batt_ocv_learn_init(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f); // 8.5 Ah usable
+
+	// Invalid / non-finite observations rejected cleanly without altering update_count.
+	ASSERT_TRUE(!batt_ocv_learn_observe(&st, NAN, 3.5f, 1.0f));
+	ASSERT_TRUE(!batt_ocv_learn_observe(&st, 4.0f, INFINITY, 1.0f));
+	ASSERT_TRUE(!batt_ocv_learn_observe(&st, 4.0f, 3.5f, -0.5f));
+	ASSERT_TRUE(!batt_ocv_learn_observe(&st, 4.0f, 3.5f, 0.0f));
+	ASSERT_TRUE(!batt_ocv_learn_observe(&st, 3.5f, 4.0f, 1.0f));
+	ASSERT_TRUE(!batt_ocv_learn_observe(&st, 3.10f, 3.00f, 1.0f));
+	// Sub-minimum voltage spans (< 0.05 V, including 49.5 mV) and crossing intervals rejected;
+	// 1-bin float32 endpoints (e.g. 3.25 -> 3.20 V) still clear the rounding-adjusted 50 mV gate.
+	ASSERT_TRUE(!batt_ocv_learn_observe(&st, 3.702f, 3.699f, 0.05f));
+	ASSERT_TRUE(!batt_ocv_learn_observe(&st, 3.7495f, 3.7000f, 0.20f));
+	ASSERT_TRUE(!batt_ocv_learn_observe(&st, 4.25f, 4.10f, 1.0f));
+	ASSERT_TRUE(!batt_ocv_learn_observe(&st, 3.25f, 3.15f, 1.0f));
+	ASSERT_TRUE(st.update_count == 0U);
+
+	// Out-of-range and NaN evaluation checks.
+	batt_ocv_learn_eval_t ev_rng;
+	ASSERT_TRUE(!batt_ocv_learn_eval(&st, NAN, &ev_rng));
+	ASSERT_TRUE(batt_ocv_learn_eval(&st, 3.10f, &ev_rng));
+	ASSERT_NEAR(ev_rng.ah_soc, 0.0f, 1e-6f);
+	ASSERT_NEAR(ev_rng.wh_level, 0.0f, 1e-6f);
+	ASSERT_TRUE(batt_ocv_learn_eval(&st, 4.30f, &ev_rng));
+	ASSERT_NEAR(ev_rng.ah_soc, 1.0f, 1e-6f);
+	ASSERT_NEAR(ev_rng.wh_level, 1.0f, 1e-6f);
+
+	// Huber clipping bounds a moderate outlier (< mismatch_hi) while freezing p[i],
+	// and gross outliers / repeated 5x faults leave both st->q and st->p uncontaminated.
+	const float span_37_39 = 8.5f * (
+			batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.90f) -
+			batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.70f));
+	batt_ocv_learn_state_t st_out = st;
+	const float q_before_11 = st_out.q[11];
+	ASSERT_TRUE(batt_ocv_learn_observe(&st_out, 3.90f, 3.70f, 1.75f * span_37_39));
+	const float delta_11 = st_out.q[11] - q_before_11;
+	ASSERT_TRUE(delta_11 > 0.0f && delta_11 < 0.45f);
+	for (int i = 0; i < BATT_OCV_LEARN_BINS; i++) {
+		ASSERT_TRUE(isfinite(st_out.q[i]) && st_out.q[i] > 0.0f);
+		ASSERT_TRUE(st_out.q[i] <= 2.5f);
+	}
+	ASSERT_NEAR(batt_ocv_learn_bin_confidence(&st_out, 11), 0.0f, 1e-6f);
+	for (int rep = 0; rep < 300; rep++) {
+		ASSERT_TRUE(batt_ocv_learn_observe(&st_out, 3.90f, 3.70f, 5.0f * span_37_39));
+		ASSERT_TRUE(batt_ocv_learn_observe(&st_out, 3.90f, 3.70f, 500.0f));
+	}
+	ASSERT_TRUE(st_out.pack_mismatch);
+	ASSERT_NEAR(batt_ocv_learn_bin_confidence(&st_out, 11), 0.0f, 1e-6f);
+	batt_ocv_learn_eval_t ev_out300;
+	ASSERT_TRUE(batt_ocv_learn_eval(&st_out, 3.70f, &ev_out300));
+	ASSERT_TRUE(ev_out300.q_total_ah < 9.5f);
+
+	// Independent Wh integral check + proof wh_level != ah_soc at mid-SoC.
+	float wh_sum_indep = 0.0f;
+	float wh_mid_indep = 0.0f;
+	const float dv_bin = (BATT_OCV_LEARN_LIION_VMAX_CELL - BATT_OCV_LEARN_LIION_VMIN_CELL) /
+			(float)BATT_OCV_LEARN_BINS;
+	for (int i = 0; i < BATT_OCV_LEARN_BINS; i++) {
+		const float v0 = BATT_OCV_LEARN_LIION_VMIN_CELL + (float)i * dv_bin;
+		const float v1 = (i + 1 >= BATT_OCV_LEARN_BINS) ?
+				BATT_OCV_LEARN_LIION_VMAX_CELL :
+				(BATT_OCV_LEARN_LIION_VMIN_CELL + (float)(i + 1) * dv_bin);
+		const float de = 12.0f * 0.5f * (v0 + v1) * st.q[i];
+		wh_sum_indep += de;
+		if (i < 10) {
+			wh_mid_indep += de; // cumulative through boundary 10 (~3.70 V)
+		}
+	}
+	const float edge_10 = BATT_OCV_LEARN_LIION_VMIN_CELL + 10.0f * dv_bin;
+	batt_ocv_learn_eval_t ev_wh;
+	ASSERT_TRUE(batt_ocv_learn_eval(&st, edge_10, &ev_wh));
+	ASSERT_NEAR(ev_wh.wh_total, wh_sum_indep, 0.05f);
+	ASSERT_NEAR(ev_wh.wh_rem, wh_mid_indep, 0.05f);
+	ASSERT_NEAR(ev_wh.wh_level, wh_mid_indep / wh_sum_indep, 0.002f);
+	ASSERT_TRUE(fabsf(ev_wh.wh_level - ev_wh.ah_soc) > 0.02f);
+
+	// Strict monotonicity across 101 grid points and nondecrease across ACTUAL production edges.
+	float prev_q = -1.0f;
+	float prev_wh_lvl = -1.0f;
+	for (int k = 0; k <= 100; k++) {
+		const float v = 3.20f + 0.01f * (float)k;
+		batt_ocv_learn_eval_t ev;
+		ASSERT_TRUE(batt_ocv_learn_eval(&st_out, v, &ev));
+		ASSERT_TRUE(ev.q_rem_ah > prev_q);
+		ASSERT_TRUE(ev.wh_level > prev_wh_lvl);
+		prev_q = ev.q_rem_ah;
+		prev_wh_lvl = ev.wh_level;
+	}
+	for (int i = 1; i < BATT_OCV_LEARN_BINS; i++) {
+		const float edge = BATT_OCV_LEARN_LIION_VMIN_CELL + (float)i * dv_bin;
+		batt_ocv_learn_eval_t e_lo, e_at, e_hi;
+		ASSERT_TRUE(batt_ocv_learn_eval(&st_out, nextafterf(edge, 0.0f), &e_lo));
+		ASSERT_TRUE(batt_ocv_learn_eval(&st_out, edge, &e_at));
+		ASSERT_TRUE(batt_ocv_learn_eval(&st_out, nextafterf(edge, 5.0f), &e_hi));
+		ASSERT_TRUE(e_lo.wh_level <= e_at.wh_level && e_at.wh_level <= e_hi.wh_level);
+		ASSERT_TRUE(e_lo.q_rem_ah <= e_at.q_rem_ah && e_at.q_rem_ah <= e_hi.q_rem_ah);
+	}
+
+	// Extreme finite capacity whose pack Wh would overflow float must fail eval cleanly.
+	batt_ocv_learn_state_t st_huge;
+	batt_ocv_learn_init(&st_huge, BATTERY_TYPE_LIION_3_0__4_2, 12, 1e37f);
+	batt_ocv_learn_eval_t ev_huge;
+	ASSERT_TRUE(!batt_ocv_learn_eval(&st_huge, 3.70f, &ev_huge));
+
+	// Disjoint 20% SoC spans on a 10 Ah pack configured at 7.5 Ah usable must NOT flag mismatch.
+	batt_ocv_learn_state_t st_cfg;
+	batt_ocv_learn_init(&st_cfg, BATTERY_TYPE_LIION_3_0__4_2, 12, 7.5f / 0.85f);
+	const float spans[6] = { 4.20f, 3.96f, 3.80f, 3.64f, 3.48f, 3.20f };
+	for (int s = 0; s < 5; s++) {
+		const float dq_10ah = 10.0f * (
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, spans[s]) -
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, spans[s + 1]));
+		ASSERT_TRUE(batt_ocv_learn_observe(&st_cfg, spans[s], spans[s + 1], dq_10ah));
+		ASSERT_TRUE(!st_cfg.pack_mismatch);
+	}
+
+	// Repeated 5x readings over 3.40-3.60 V flag PACK_MISMATCH on obs 5 and stay latched through obs 300,
+	// without contaminating q_total_ah or incrementing update_count on rejected outliers.
+	const uint32_t upd_before_mis = st.update_count;
+	const float span_34_36 = 8.5f * (
+			batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.60f) -
+			batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.40f));
+	for (int i = 0; i < 300; i++) {
+		ASSERT_TRUE(batt_ocv_learn_observe(&st, 3.60f, 3.40f, 5.0f * span_34_36));
+		if (i < 4) {
+			ASSERT_TRUE(!st.pack_mismatch);
+		} else {
+			ASSERT_TRUE(st.pack_mismatch);
+		}
+	}
+	ASSERT_TRUE(st.update_count == upd_before_mis);
+
+	// Exact 1.0x on a low-prior span (3.20-3.25 V) cannot clear an active PACK_MISMATCH latch,
+	// nor can a 1.55x reading inside the old padded tolerance; an in-band healthy ride clears it
+	// and exposes the uncontaminated 8.5 Ah curve with healthy single-ride confidence gain.
+	const float span_320_325 = 8.5f * (
+			batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.25f) -
+			batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.20f));
+	ASSERT_TRUE(batt_ocv_learn_observe(&st, 3.25f, 3.20f, span_320_325));
+	ASSERT_TRUE(st.pack_mismatch);
+	ASSERT_TRUE(st.update_count == upd_before_mis);
+	const float span_34_38 = 8.5f * (
+			batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.80f) -
+			batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.40f));
+	ASSERT_TRUE(batt_ocv_learn_observe(&st, 3.80f, 3.40f, 1.55f * span_34_38));
+	ASSERT_TRUE(st.pack_mismatch);
+	ASSERT_NEAR(batt_ocv_learn_bin_confidence(&st, 5), 0.0f, 1e-6f);
+	ASSERT_TRUE(batt_ocv_learn_observe(&st, 3.80f, 3.40f, span_34_38));
+	ASSERT_TRUE(!st.pack_mismatch);
+	ASSERT_TRUE(st.update_count == upd_before_mis + 1U);
+	batt_ocv_learn_eval_t ev_recov;
+	ASSERT_TRUE(batt_ocv_learn_eval(&st, 3.70f, &ev_recov));
+	ASSERT_NEAR(ev_recov.q_total_ah, 8.50f, 0.05f);
+	ASSERT_TRUE(batt_ocv_learn_bin_confidence(&st, 5) > 0.20f &&
+			batt_ocv_learn_bin_confidence(&st, 5) < 0.35f);
+
+	// Negative-sign streak and sign-flip reset: 3 high readings then 4 low readings don't latch; 5th low does.
+	batt_ocv_learn_reset(&st);
+	for (int i = 0; i < 3; i++) {
+		ASSERT_TRUE(batt_ocv_learn_observe(&st, 3.80f, 3.40f, 3.5f * span_34_38));
+		ASSERT_TRUE(!st.pack_mismatch);
+	}
+	for (int i = 0; i < 4; i++) {
+		ASSERT_TRUE(batt_ocv_learn_observe(&st, 3.80f, 3.40f, 0.20f * span_34_38));
+		ASSERT_TRUE(!st.pack_mismatch);
+	}
+	ASSERT_TRUE(batt_ocv_learn_observe(&st, 3.80f, 3.40f, 0.20f * span_34_38));
+	ASSERT_TRUE(st.pack_mismatch);
+
+	// Reset restores stock prior, zero confidence, and clears PACK_MISMATCH.
+	batt_ocv_learn_reset(&st);
+	ASSERT_TRUE(!st.pack_mismatch);
+	ASSERT_TRUE(st.update_count == 0U);
+	ASSERT_NEAR(batt_ocv_learn_bin_confidence(&st, 10), 0.0f, 1e-6f);
+
+	// Failure to update denom (corrupted NaN p[i]) must not mutate mismatch state.
+	batt_ocv_learn_state_t st_nan = st;
+	st_nan.p[10] = NAN;
+	ASSERT_TRUE(!batt_ocv_learn_observe(&st_nan, 3.80f, 3.60f, 20.0f));
+	ASSERT_TRUE(st_nan.consecutive_mismatch == 0U);
+	ASSERT_TRUE(!st_nan.pack_mismatch);
+}
+
+static void test_ocv_learn_proportional_snr_and_aged_mismatch(void) {
+	// Proportional bin weighting preserves dQ/dV shape on uniform capacity fade:
+	// small edge bin 0 (3.20-3.25 V) and large mid bin 8 (3.60-3.65 V) scale identically.
+	{
+		batt_ocv_learn_state_t st;
+		batt_ocv_learn_init(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f); // 8.5 Ah usable
+		const float q0_before = st.q[0];
+		const float q8_before = st.q[8];
+		ASSERT_TRUE(q8_before > 2.5f * q0_before);
+		const float span_full = 8.5f * (
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 4.20f) -
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.20f));
+		ASSERT_TRUE(batt_ocv_learn_observe(&st, 4.20f, 3.20f, 0.85f * span_full));
+		const float ratio0 = st.q[0] / q0_before;
+		const float ratio8 = st.q[8] / q8_before;
+		ASSERT_NEAR(ratio0, ratio8, 1e-4f);
+		ASSERT_TRUE(ratio0 < 0.99f && ratio0 > 0.85f);
+
+		// A single full 20-bin discharge reaches >= 25% coverage instead of ~21 cycles.
+		batt_ocv_learn_eval_t summary;
+		ASSERT_TRUE(batt_ocv_learn_eval(&st, 3.70f, &summary));
+		ASSERT_TRUE(summary.coverage >= 0.25f);
+	}
+
+	// SNR confidence scaling: a clean 0.50 V ride gains strictly more per-bin confidence
+	// than a noisy 0.10 V micro-hop.
+	{
+		batt_ocv_learn_state_t st_short, st_long;
+		batt_ocv_learn_init(&st_short, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f);
+		batt_ocv_learn_init(&st_long, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f);
+		const float dq_short = 8.5f * (
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.30f) -
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.20f));
+		const float dq_long = 8.5f * (
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.70f) -
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.20f));
+		ASSERT_TRUE(batt_ocv_learn_observe(&st_short, 3.30f, 3.20f, dq_short));
+		ASSERT_TRUE(batt_ocv_learn_observe(&st_long, 3.70f, 3.20f, dq_long));
+		ASSERT_TRUE(batt_ocv_learn_bin_confidence(&st_long, 0) >
+				2.0f * batt_ocv_learn_bin_confidence(&st_short, 0));
+	}
+
+	// Converged aged pack (~0.55x) does not falsely latch pack_mismatch on a 0.30x local band,
+	// and a 10% SoC commute clears an active latch.
+	{
+		batt_ocv_learn_state_t st;
+		batt_ocv_learn_init(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f);
+		const float span_full = 8.5f;
+		for (int i = 0; i < 15; i++) {
+			ASSERT_TRUE(batt_ocv_learn_observe(&st, 4.20f, 3.20f, 0.55f * span_full));
+		}
+		ASSERT_TRUE(!st.pack_mismatch);
+		const float span_34_38 = 8.5f * (
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.80f) -
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.40f));
+		for (int i = 0; i < 6; i++) {
+			ASSERT_TRUE(batt_ocv_learn_observe(&st, 3.80f, 3.40f, 0.30f * span_34_38));
+		}
+		ASSERT_TRUE(!st.pack_mismatch);
+	}
+}
+
 int main(void) {
 	test_liion_ocv_curve_and_bounds();
 	test_lifepo4_ocv_curve_and_plateau();
@@ -1045,6 +1480,11 @@ int main(void) {
 	test_coulomb_rest_dwell_and_liion_drift();
 	test_coulomb_lifepo4_plateau_and_ext_charger();
 	test_coulomb_rest_dvdt_rebound_immunity();
+	test_ocv_learn_chemistry_and_prior_day0();
+	test_ocv_learn_partial_rides_convergence();
+	test_ocv_learn_unobserved_bins_and_wrong_qusable();
+	test_ocv_learn_monotonicity_nan_huber_and_mismatch();
+	test_ocv_learn_proportional_snr_and_aged_mismatch();
 	if (g_failures > 0) {
 		fprintf(stderr, "batt_soc tests FAILED (%d failures)\n", g_failures);
 		return 1;
