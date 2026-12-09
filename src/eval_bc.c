@@ -156,22 +156,22 @@ static inline bool decode_chunk(lbm_value v, bc_chunk_t *c) {
   }
 
   if ((lbm_type_of(code) & LBM_PTR_TO_CONSTANT_MASK) != LBM_TYPE_ARRAY) return false;
-  lbm_array_header_t *ch = (lbm_array_header_t*)lbm_ref_cell(code)->car;
-  if (!ch) return false;
+  lbm_array_header_t *hdr = (lbm_array_header_t*)lbm_ref_cell(code)->car;
+  if (!hdr) return false;
   lbm_uint off = 0;
   if (!lbm_is_symbol_nil(offset)) {
     // Chunk is a slice of a larger bytearray (e.g. an imported .lbc file).
     if (lbm_type_of(offset) != LBM_TYPE_I || lbm_dec_i(offset) < 0) return false;
     off = (lbm_uint)lbm_dec_i(offset);
   }
-  if (off > ch->size || ch->size - off < LBM_BC_HDR_SIZE) return false;
-  const uint8_t *bytes = (const uint8_t*)ch->data + off;
+  if (off > hdr->size || hdr->size - off < LBM_BC_HDR_SIZE) return false;
+  const uint8_t *bytes = (const uint8_t*)hdr->data + off;
   if (bytes[LBM_BC_HDR_VERSION] != LBM_BC_FORMAT_VERSION) return false;
   c->nparams  = bytes[LBM_BC_HDR_NPARAMS];
   c->nlocals  = bytes[LBM_BC_HDR_NLOCALS];
   if (c->nlocals < c->nparams) return false;
   c->code     = bytes + LBM_BC_HDR_SIZE;
-  lbm_uint avail = ch->size - off - LBM_BC_HDR_SIZE;
+  lbm_uint avail = hdr->size - off - LBM_BC_HDR_SIZE;
   if (lbm_is_symbol_nil(offset)) {
     c->code_len = avail;  // whole array is the chunk
   } else {
