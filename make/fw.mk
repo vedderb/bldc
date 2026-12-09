@@ -113,7 +113,6 @@ include hwconf/hwconf.mk
 include applications/applications.mk
 include libcanard/canard.mk
 include imu/imu.mk
-include blackmagic/blackmagic.mk
 include encoder/encoder.mk
 
 ifeq ($(USE_LISPBM),1)
@@ -147,7 +146,6 @@ CSRC = $(STARTUPSRC) \
        $(APPSRC) \
        $(CANARDSRC) \
        $(IMUSRC) \
-       $(BLACKMAGICSRC) \
        qmlui/qmlui.c \
        $(ENCSRC) \
        conf_custom.c
@@ -191,7 +189,6 @@ INCDIR = $(STARTUPINC) $(KERNINC) $(PORTINC) $(OSALINC) \
          $(APPINC) \
          $(CANARDINC) \
          $(IMUINC) \
-         $(BLACKMAGICINC) \
          qmlui \
          qmlui/hw \
          qmlui/app \

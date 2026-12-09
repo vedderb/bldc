@@ -55,9 +55,6 @@
 #include "qmlui.h"
 #include "confgenerator.h"
 
-#if HAS_BLACKMAGIC
-#include "bm_if.h"
-#endif
 #include "shutdown.h"
 #include "mempools.h"
 #include "events.h"
@@ -414,10 +411,6 @@ int main(void) {
 
 	timeout_init();
 	timeout_configure(appconf->timeout_msec, appconf->timeout_brake_current, appconf->kill_sw_mode);
-
-#if HAS_BLACKMAGIC
-	bm_init();
-#endif
 
 	shutdown_init();
 
