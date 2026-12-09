@@ -18,7 +18,8 @@ LBMFLAGS = -DFULL_RTS_LIB \
            -DLBM_USE_TIME_QUOTA \
            -DLBM_USE_ERROR_LINENO \
            -DLBM_USE_MACRO_REST_ARGS \
-           -DLBM_USE_SHEBANG_COMMENTS
+           -DLBM_USE_SHEBANG_COMMENTS \
+           -DLBM_USE_BYTECODE
 
 LDFLAGS = -lpng
 
@@ -77,6 +78,12 @@ REPL_SRC = $(LISPBM_SRC)\
 ## pkg-config searches for .pc files unrelated to compile flags such as -m32.
 ## Using just -lasound (for example) means that the linker will look for
 ## the alsa libraries while taking flags such as -m32 into consideration.
+
+# On-device bytecode compiler: bc-compile, bc-compile-reason, bc-disasm
+ifneq (,$(filter compiler,$(FEATURES)))
+	LBMFLAGS += -DLBM_USE_BC_COMPILER
+	REPL_SRC += $(LISPBM_BC_COMPILER_SRC)
+endif
 
 # Coverage build or regular
 ifneq (,$(filter coverage,$(FEATURES)))
@@ -139,6 +146,12 @@ endif
 ifneq (,$(filter curl, $(FEATURES)))
 	CCFLAGS += -DWITH_CURL
 	LDFLAGS += -lcurl
+endif
+
+# SocketCAN (Linux only, no external library needed)
+ifneq (,$(filter socketcan, $(FEATURES)))
+	CCFLAGS  += -DWITH_SOCKETCAN
+	REPL_SRC += lbm_socketcan.c
 endif
 
 # VESC platform extension stubs
@@ -247,6 +260,7 @@ help:
 	@echo "Add a 'FEATURES' list to select REPL features:"
 	@echo "64       - Build 64Bit LispBM REPL"
 	@echo "alsa     - Sound and midi, builds the LispBM soft synth."
+	@echo "socketcan - Linux SocketCAN: can-open, can-send-sid/eid, CAN rx events."
 	@echo "sdl      - Adds SDL support for graphics."
 	@echo "freetype - Use libfreetype for font preprocessing."
 	@echo "coverage  - Build with coverage information collection."
@@ -254,6 +268,7 @@ help:
 	@echo "qt        - Adds Qt Quick UI widgets (qt-button, qt-slider, qt-plot …)."
 	@echo "            Requires qmake on PATH (source ~/.bash_profile)."
 	@echo "debug     - Build with debug symbols."
+	@echo "compiler  - Add the on-device bytecode compiler (bc-compile, bc-compile-reason, bc-disasm)."
 	@echo "test_nand - Build FT4232H + W25N01GVZEIG NAND driver test (requires libftdi1-dev)."
 	@echo ""
 	@echo "Example: 'make FEATURES=\"alsa sdl\"' to build with sound and graphics support."

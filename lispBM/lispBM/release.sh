@@ -22,7 +22,8 @@ print_elapsed () {
 
 directories=("tests"
              "tests/c_unit"
-             "repl")
+             "repl"
+             "utils/lbmc")
 
 for d in "${directories[@]}"; do
     echo "Running clean in: "$d""
@@ -199,6 +200,90 @@ image_tests_log_file="image_tests_log_${release}.txt"
 echo "" >> ../$reportdir/$release_readme
 echo "## IMAGE TESTS" >> ../$reportdir/$release_readme
 tail -n 4 ../$reportdir/$image_tests_log_file >> ../$reportdir/$release_readme
+
+print_elapsed ../$reportdir/$release_readme
+
+############################################################
+#
+
+echo "Running compiled repl tests (inline bytecode)"
+
+failing_compiled_tests_log_file="failing_compiled_tests_log_${release}.txt"
+compiled_tests_log_file="compiled_tests_log_${release}.txt"
+./run_compiled_tests.sh ../$reportdir/$failing_compiled_tests_log_file >> ../$reportdir/$compiled_tests_log_file 2> /dev/null
+echo "" >> ../$reportdir/$release_readme
+echo "## COMPILED REPL TESTS (INLINE BYTECODE)" >> ../$reportdir/$release_readme
+sed -n '/^Compiled functions:/,$p' ../$reportdir/$compiled_tests_log_file >> ../$reportdir/$release_readme
+
+print_elapsed ../$reportdir/$release_readme
+
+############################################################
+#
+
+echo "Running compiled repl tests (split .lisp + .lbc)"
+
+failing_compiled_tests_split_log_file="failing_compiled_tests_split_log_${release}.txt"
+compiled_tests_split_log_file="compiled_tests_split_log_${release}.txt"
+./run_compiled_tests.sh --split ../$reportdir/$failing_compiled_tests_split_log_file >> ../$reportdir/$compiled_tests_split_log_file 2> /dev/null
+echo "" >> ../$reportdir/$release_readme
+echo "## COMPILED REPL TESTS (SPLIT .lisp + .lbc)" >> ../$reportdir/$release_readme
+sed -n '/^Compiled functions:/,$p' ../$reportdir/$compiled_tests_split_log_file >> ../$reportdir/$release_readme
+
+print_elapsed ../$reportdir/$release_readme
+
+############################################################
+#
+
+echo "Running compiled repl tests (bytecode in constant heap)"
+
+failing_compiled_tests_const_log_file="failing_compiled_tests_const_log_${release}.txt"
+compiled_tests_const_log_file="compiled_tests_const_log_${release}.txt"
+./run_compiled_tests.sh --const ../$reportdir/$failing_compiled_tests_const_log_file >> ../$reportdir/$compiled_tests_const_log_file 2> /dev/null
+echo "" >> ../$reportdir/$release_readme
+echo "## COMPILED REPL TESTS (BYTECODE IN CONSTANT HEAP)" >> ../$reportdir/$release_readme
+sed -n '/^Compiled functions:/,$p' ../$reportdir/$compiled_tests_const_log_file >> ../$reportdir/$release_readme
+
+print_elapsed ../$reportdir/$release_readme
+
+############################################################
+#
+
+echo "Running compiled image tests (inline bytecode)"
+
+failing_compiled_image_tests_log_file="failing_compiled_image_tests_log_${release}.txt"
+compiled_image_tests_log_file="compiled_image_tests_log_${release}.txt"
+./run_compiled_image_tests.sh ../$reportdir/$failing_compiled_image_tests_log_file >> ../$reportdir/$compiled_image_tests_log_file 2> /dev/null
+echo "" >> ../$reportdir/$release_readme
+echo "## COMPILED IMAGE TESTS (INLINE BYTECODE)" >> ../$reportdir/$release_readme
+sed -n '/^Compiled functions:/,$p' ../$reportdir/$compiled_image_tests_log_file >> ../$reportdir/$release_readme
+
+print_elapsed ../$reportdir/$release_readme
+
+############################################################
+#
+
+echo "Running compiled image tests (split .lisp + .lbc)"
+
+failing_compiled_image_tests_split_log_file="failing_compiled_image_tests_split_log_${release}.txt"
+compiled_image_tests_split_log_file="compiled_image_tests_split_log_${release}.txt"
+./run_compiled_image_tests.sh --split ../$reportdir/$failing_compiled_image_tests_split_log_file >> ../$reportdir/$compiled_image_tests_split_log_file 2> /dev/null
+echo "" >> ../$reportdir/$release_readme
+echo "## COMPILED IMAGE TESTS (SPLIT .lisp + .lbc)" >> ../$reportdir/$release_readme
+sed -n '/^Compiled functions:/,$p' ../$reportdir/$compiled_image_tests_split_log_file >> ../$reportdir/$release_readme
+
+print_elapsed ../$reportdir/$release_readme
+
+############################################################
+#
+
+echo "Running compiled image tests (bytecode in constant heap)"
+
+failing_compiled_image_tests_const_log_file="failing_compiled_image_tests_const_log_${release}.txt"
+compiled_image_tests_const_log_file="compiled_image_tests_const_log_${release}.txt"
+./run_compiled_image_tests.sh --const ../$reportdir/$failing_compiled_image_tests_const_log_file >> ../$reportdir/$compiled_image_tests_const_log_file 2> /dev/null
+echo "" >> ../$reportdir/$release_readme
+echo "## COMPILED IMAGE TESTS (BYTECODE IN CONSTANT HEAP)" >> ../$reportdir/$release_readme
+sed -n '/^Compiled functions:/,$p' ../$reportdir/$compiled_image_tests_const_log_file >> ../$reportdir/$release_readme
 
 print_elapsed ../$reportdir/$release_readme
 

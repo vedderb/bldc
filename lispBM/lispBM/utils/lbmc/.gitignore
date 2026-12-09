@@ -1,0 +1,2 @@
+# Built command line tool (objects and liblbmc.a are ignored by the top-level .gitignore)
+/lbmc

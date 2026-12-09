@@ -86,7 +86,7 @@ bool lbm_clr_extension(lbm_uint sym_id) {
 }
 
 bool lbm_lookup_extension_id(char *sym_str, lbm_uint *ix) {
-  for (lbm_uint i = 0; i < ext_max; i ++) {
+  for (lbm_uint i = 0; i < next_extension_ix; i ++) {
     if(extension_table[i].name) {
       if (str_eq(extension_table[i].name, sym_str)) {
         *ix = i + EXTENSION_SYMBOLS_START;

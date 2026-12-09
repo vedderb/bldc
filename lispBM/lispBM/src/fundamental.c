@@ -1401,3 +1401,6 @@ const fundamental_fun fundamental_table[] =
    fundamental_is_constant,
    fundamental_member
   };
+
+const lbm_uint lbm_num_fundamentals =
+  sizeof(fundamental_table) / sizeof(fundamental_table[0]);

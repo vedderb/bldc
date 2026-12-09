@@ -8,7 +8,13 @@ cov_files=("tests_cov_32.json"
            "../repl/image_tests_cov.json"
            "../repl/persist_tests_cov.json"
            "./c_unit/c_unit_tests_cov.json"
-           "../repl/sdl_tests_cov.json")
+           "../repl/sdl_tests_cov.json"
+           "../repl/compiled_tests_inline_cov.json"
+           "../repl/compiled_tests_split_cov.json"
+           "../repl/compiled_tests_const_cov.json"
+           "../repl/compiled_image_tests_inline_cov.json"
+           "../repl/compiled_image_tests_split_cov.json"
+           "../repl/compiled_image_tests_const_cov.json")
 
 echo "Checking if cov files exist:"
 for c in "${cov_files[@]}" ; do

@@ -1,0 +1,196 @@
+/*
+    Copyright 2026 Joel Svensson        svenssonjoel@yahoo.se
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+#include <stdio.h>
+#include <stdarg.h>
+#include "lbmc.h"
+#include "lbm_bc_format.h"
+
+static const char *op_name(uint8_t op) {
+  switch (op) {
+  case LBM_BC_PUSH_NIL: return "PUSH_NIL";
+  case LBM_BC_PUSH_T: return "PUSH_T";
+  case LBM_BC_PUSH_I8: return "PUSH_I8";
+  case LBM_BC_PUSH_CONST: return "PUSH_CONST";
+  case LBM_BC_PUSH_CONST_W: return "PUSH_CONST_W";
+  case LBM_BC_POP: return "POP";
+  case LBM_BC_DUP: return "DUP";
+  case LBM_BC_SLIDE: return "SLIDE";
+  case LBM_BC_GET_LOCAL: return "GET_LOCAL";
+  case LBM_BC_SET_LOCAL: return "SET_LOCAL";
+  case LBM_BC_GET_GLOBAL: return "GET_GLOBAL";
+  case LBM_BC_SETQ_GLOBAL: return "SETQ_GLOBAL";
+  case LBM_BC_DEFINE_GLOBAL: return "DEFINE_GLOBAL";
+  case LBM_BC_JMP: return "JMP";
+  case LBM_BC_JMP_NIL: return "JMP_NIL";
+  case LBM_BC_JMP_NIL_KEEP: return "JMP_NIL_KEEP";
+  case LBM_BC_JMP_NNIL_KEEP: return "JMP_NNIL_KEEP";
+  case LBM_BC_CALL_FUND: return "CALL_FUND";
+  case LBM_BC_CALL_EXT: return "CALL_EXT";
+  case LBM_BC_CALL_APPFUN: return "CALL_APPFUN";
+  case LBM_BC_CALL_GLOBAL: return "CALL_GLOBAL";
+  case LBM_BC_TAIL_CALL_GLOBAL: return "TAIL_CALL_GLOBAL";
+  case LBM_BC_CALL: return "CALL";
+  case LBM_BC_TAIL_CALL: return "TAIL_CALL";
+  case LBM_BC_RETURN: return "RETURN";
+  case LBM_BC_ADD: return "ADD";
+  case LBM_BC_SUB: return "SUB";
+  case LBM_BC_MUL: return "MUL";
+  case LBM_BC_DIV: return "DIV";
+  case LBM_BC_MOD: return "MOD";
+  case LBM_BC_NUM_EQ: return "NUM_EQ";
+  case LBM_BC_LT: return "LT";
+  case LBM_BC_GT: return "GT";
+  case LBM_BC_LE: return "LE";
+  case LBM_BC_GE: return "GE";
+  case LBM_BC_EQ: return "EQ";
+  case LBM_BC_NOT: return "NOT";
+  case LBM_BC_CAR: return "CAR";
+  case LBM_BC_CDR: return "CDR";
+  case LBM_BC_CONS: return "CONS";
+  case LBM_BC_SHL: return "SHL";
+  case LBM_BC_SHR: return "SHR";
+  case LBM_BC_BAND: return "BAND";
+  case LBM_BC_BOR: return "BOR";
+  case LBM_BC_BXOR: return "BXOR";
+  case LBM_BC_BNOT: return "BNOT";
+  case LBM_BC_BUFGET_U8: return "BUFGET_U8";
+  case LBM_BC_BUFGET_I8: return "BUFGET_I8";
+  case LBM_BC_BUFGET_U16: return "BUFGET_U16";
+  case LBM_BC_BUFGET_I16: return "BUFGET_I16";
+  case LBM_BC_BUFSET_8: return "BUFSET_8";
+  case LBM_BC_BUFSET_16: return "BUFSET_16";
+  case LBM_BC_BUFGET_F32: return "BUFGET_F32";
+  case LBM_BC_BUFSET_F32: return "BUFSET_F32";
+  case LBM_BC_MOV_LOCAL: return "MOV_LOCAL";
+  case LBM_BC_ADDI_LOCAL: return "ADDI_LOCAL";
+  case LBM_BC_SUBI_LOCAL: return "SUBI_LOCAL";
+  case LBM_BC_JNLT_LI: return "JNLT_LI";
+  case LBM_BC_JNGT_LI: return "JNGT_LI";
+  case LBM_BC_JNLE_LI: return "JNLE_LI";
+  case LBM_BC_JNGE_LI: return "JNGE_LI";
+  case LBM_BC_JNEQ_LI: return "JNEQ_LI";
+  case LBM_BC_JNLT_LL: return "JNLT_LL";
+  case LBM_BC_JNGT_LL: return "JNGT_LL";
+  case LBM_BC_JNLE_LL: return "JNLE_LL";
+  case LBM_BC_JNGE_LL: return "JNGE_LL";
+  case LBM_BC_JNEQ_LL: return "JNEQ_LL";
+  default: return NULL;
+  }
+}
+
+typedef struct { char *buf; size_t size; size_t n; } out_t;
+
+static void put(out_t *o, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  size_t room = o->n < o->size ? o->size - o->n : 0;
+  int w = vsnprintf(room ? o->buf + o->n : NULL, room, fmt, ap);
+  va_end(ap);
+  if (w > 0) o->n += (size_t)w;
+}
+
+/* Format one instruction (no newline). c/n: instructions after the
+   chunk header. Returns the instruction length, 0 if it is invalid. */
+static unsigned int fmt_instr(out_t *o, const uint8_t *c, size_t n, size_t pc) {
+  uint8_t op = c[pc];
+  unsigned int il = lbm_bc_instr_len(op);
+  const char *name = op_name(op);
+  if (!name || il == 0 || pc + il > n) {
+    put(o, "%4u: <bad opcode 0x%02x>", (unsigned int)pc, op);
+    return 0;
+  }
+    put(o, "%4u: %-16s", (unsigned int)pc, name);
+    switch (op) {
+    case LBM_BC_JMP: case LBM_BC_JMP_NIL: case LBM_BC_JMP_NIL_KEEP: case LBM_BC_JMP_NNIL_KEEP: {
+      int16_t off = (int16_t)(c[pc + 1] | (c[pc + 2] << 8));
+      put(o, " -> %ld", (long)pc + 3 + off);
+    } break;
+    case LBM_BC_PUSH_I8:
+      put(o, " %d", (int)(int8_t)c[pc + 1]);
+      break;
+    case LBM_BC_PUSH_CONST_W:
+      put(o, " k%u", (unsigned int)(c[pc + 1] | (c[pc + 2] << 8)));
+      break;
+    case LBM_BC_PUSH_CONST: case LBM_BC_GET_GLOBAL: case LBM_BC_SETQ_GLOBAL:
+    case LBM_BC_DEFINE_GLOBAL:
+      put(o, " k%u", c[pc + 1]);
+      break;
+    case LBM_BC_CALL_FUND: case LBM_BC_CALL_EXT: case LBM_BC_CALL_APPFUN:
+    case LBM_BC_CALL_GLOBAL: case LBM_BC_TAIL_CALL_GLOBAL:
+    case LBM_BC_BUFGET_U8: case LBM_BC_BUFGET_I8: case LBM_BC_BUFGET_U16:
+    case LBM_BC_BUFGET_I16: case LBM_BC_BUFSET_8: case LBM_BC_BUFSET_16:
+    case LBM_BC_BUFGET_F32: case LBM_BC_BUFSET_F32:
+      put(o, " k%u %u", c[pc + 1], c[pc + 2]);
+      break;
+    case LBM_BC_MOV_LOCAL:
+      put(o, " %u <- %u", c[pc + 1], c[pc + 2]);
+      break;
+    case LBM_BC_ADDI_LOCAL: case LBM_BC_SUBI_LOCAL:
+      put(o, " %u <- %u %s %d", c[pc + 1], c[pc + 2],
+          op == LBM_BC_ADDI_LOCAL ? "+" : "-", (int)(int8_t)c[pc + 3]);
+      break;
+    case LBM_BC_JNLT_LI: case LBM_BC_JNGT_LI: case LBM_BC_JNLE_LI:
+    case LBM_BC_JNGE_LI: case LBM_BC_JNEQ_LI: {
+      int16_t off = (int16_t)(c[pc + 3] | (c[pc + 4] << 8));
+      put(o, " local %u, %d -> %ld", c[pc + 1], (int)(int8_t)c[pc + 2], (long)pc + 5 + off);
+    } break;
+    case LBM_BC_JNLT_LL: case LBM_BC_JNGT_LL: case LBM_BC_JNLE_LL:
+    case LBM_BC_JNGE_LL: case LBM_BC_JNEQ_LL: {
+      int16_t off = (int16_t)(c[pc + 3] | (c[pc + 4] << 8));
+      put(o, " local %u, local %u -> %ld", c[pc + 1], c[pc + 2], (long)pc + 5 + off);
+    } break;
+    default:
+      if (il == 2) put(o, " %u", c[pc + 1]);
+    }
+  return il;
+}
+
+size_t lbmc_disassemble_header(const uint8_t *code, size_t len, char *buf, size_t buf_size) {
+  out_t o = { buf, buf_size, 0 };
+  if (buf_size) buf[0] = 0;
+  if (len < LBM_BC_HDR_SIZE) { put(&o, "<truncated header>"); return o.n; }
+  put(&o, "; version %u, params %u, locals %u, max_stack %u",
+      code[LBM_BC_HDR_VERSION], code[LBM_BC_HDR_NPARAMS], code[LBM_BC_HDR_NLOCALS],
+      (unsigned int)(code[LBM_BC_HDR_MAX_STACK] | (code[LBM_BC_HDR_MAX_STACK + 1] << 8)));
+  return o.n;
+}
+
+size_t lbmc_disassemble_instr(const uint8_t *code, size_t len, size_t pc,
+                              char *buf, size_t buf_size, size_t *next) {
+  out_t o = { buf, buf_size, 0 };
+  if (buf_size) buf[0] = 0;
+  if (len < LBM_BC_HDR_SIZE || pc >= len - LBM_BC_HDR_SIZE) { *next = pc; return 0; }
+  size_t n = len - LBM_BC_HDR_SIZE;
+  unsigned int il = fmt_instr(&o, code + LBM_BC_HDR_SIZE, n, pc);
+  *next = il ? pc + il : n;   /* stop after a bad opcode */
+  return o.n;
+}
+
+size_t lbmc_disassemble(const uint8_t *code, size_t len, char *buf, size_t buf_size) {
+  out_t o = { buf, buf_size, 0 };
+  if (buf_size) buf[0] = 0;
+  char line[160];
+  lbmc_disassemble_header(code, len, line, sizeof(line));
+  put(&o, "%s\n", line);
+  size_t pc = 0, next;
+  while (lbmc_disassemble_instr(code, len, pc, line, sizeof(line), &next)) {
+    put(&o, "%s\n", line);
+    pc = next;
+  }
+  return o.n;
+}
