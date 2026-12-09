@@ -23,6 +23,9 @@
 #include "conf_general.h"
 #include "hw.h"
 #include "datatypes.h"
+#if BATT_OCV_LEARN_ENABLE
+#include "batt_ocv_learn.h"
+#endif
 
 // Functions
 void mc_interface_init(bool reset_conf);
@@ -127,6 +130,19 @@ typedef struct {
 	// Wh-weighted remaining energy fraction matching mc_interface_get_battery_level().
 	float coulomb_level;
 	float coulomb_wh_left;
+#if BATT_OCV_LEARN_ENABLE
+	bool ocv_enabled;
+	bool ocv_active;
+	bool ocv_pack_mismatch;
+	bool ocv_collecting;
+	bool ocv_rest_qualified;
+	float ocv_coverage;
+	float ocv_alpha;
+	float ocv_q_total_ah;
+	float ocv_q_usable_config_ah;
+	uint32_t ocv_updates;
+	uint32_t ocv_aborts;
+#endif
 } mc_batt_soc_status_t;
 
 // Returns Wh-weighted remaining energy fraction in [0, 1] across all modes.
@@ -141,6 +157,12 @@ mc_batt_soc_mode_t mc_interface_batt_soc_get_mode(void);
 void mc_interface_batt_soc_reset(void);
 // Override Coulomb Ah charge fraction (in [0, 1]).
 bool mc_interface_batt_soc_set_soc(float soc);
+#if BATT_OCV_LEARN_ENABLE
+void mc_interface_batt_ocv_set_enabled(bool enable);
+bool mc_interface_batt_ocv_get_enabled(void);
+void mc_interface_batt_ocv_reset(void);
+bool mc_interface_batt_ocv_get_curve_snapshot(batt_ocv_curve_t *out);
+#endif
 float mc_interface_get_speed(void);
 float mc_interface_get_distance(void);
 float mc_interface_get_distance_abs(void);

@@ -109,6 +109,13 @@
 #endif
 
 /*
+ * Enable opt-in adaptive OCV curve learning
+ */
+#ifndef BATT_OCV_LEARN_ENABLE
+#define BATT_OCV_LEARN_ENABLE		1
+#endif
+
+/*
  * Servo output driver
  */
 #define SERVO_OUT_PULSE_MIN_US		1000	// Minimum pulse length in microseconds

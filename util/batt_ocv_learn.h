@@ -30,6 +30,18 @@
 #define BATT_OCV_LEARN_P0				1.0f
 #define BATT_OCV_LEARN_PMIN				0.05f
 #define BATT_OCV_LEARN_MISMATCH_STREAK	5U
+#define BATT_OCV_LEARN_ACTIVE_MIN_COV	0.25f
+
+typedef struct {
+	float q_eff[BATT_OCV_LEARN_BINS];
+	float q_total_ah;
+	float ah_config;
+	float v_min_cell;
+	float v_max_cell;
+	BATTERY_TYPE type;
+	int16_t cells;
+	bool valid;
+} batt_ocv_curve_t;
 
 typedef struct {
 	float q[BATT_OCV_LEARN_BINS];
@@ -80,5 +92,21 @@ float batt_ocv_learn_wh_level(const batt_ocv_learn_state_t *st, float v_cell,
 // Per-bin confidence (P0 - p_i) / P0 in [0, 0.95] (floored by PMIN = 0.05 for
 // ongoing aging adaptation), matching the weighting used for coverage and alpha.
 float batt_ocv_learn_bin_confidence(const batt_ocv_learn_state_t *st, int bin);
+
+// Export immutable empirical-Bayes curve snapshot; marks `out->valid` true only when
+// initialized, `!pack_mismatch`, and (if `min_cov_gate`) coverage >= BATT_OCV_LEARN_ACTIVE_MIN_COV.
+// Always populates `summary_out` (if non-NULL) when `st` is initialized.
+bool batt_ocv_learn_export_curve(const batt_ocv_learn_state_t *st, bool min_cov_gate,
+		batt_ocv_curve_t *out, batt_ocv_learn_eval_t *summary_out);
+
+// Evaluate remaining Ah fraction (`ah_soc_out`), Wh fraction (`wh_level_out`),
+// and Wh (`wh_rem_out`) at cell OCV `v_cell` against an exported curve snapshot.
+bool batt_ocv_curve_eval_v(const batt_ocv_curve_t *curve, BATTERY_TYPE type, int cells,
+		float v_cell, float *ah_soc_out, float *wh_level_out, float *wh_rem_out);
+
+// Inverse-lookup Wh fraction (`wh_level_out`) and remaining Wh (`wh_rem_out`) for a
+// Coulomb charge fraction `ah_soc` in [0, 1] and physical remaining `ah_left` (Ah).
+bool batt_ocv_curve_eval_soc(const batt_ocv_curve_t *curve, BATTERY_TYPE type, int cells,
+		float ah_soc, float ah_left, float *wh_level_out, float *wh_rem_out);
 
 #endif /* BATT_OCV_LEARN_H_ */

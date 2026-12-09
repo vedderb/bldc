@@ -20,6 +20,7 @@
 #ifndef BATT_SOC_H_
 #define BATT_SOC_H_
 
+#include "batt_ocv_learn.h"
 #include "datatypes.h"
 #include <stdbool.h>
 
@@ -69,9 +70,13 @@ typedef struct {
 
 batt_soc_policy_t batt_soc_chemistry_policy(BATTERY_TYPE type);
 float batt_soc_ocv_to_soc(BATTERY_TYPE type, float v_cell);
+float batt_soc_ocv_to_soc_curve(const batt_ocv_curve_t *curve, BATTERY_TYPE type,
+		int cells, float v_cell);
 float batt_soc_usable_ah(BATTERY_TYPE type, float si_battery_ah);
 float batt_soc_voltage_level(BATTERY_TYPE type, int cells, float si_battery_ah,
 		float v_in, float *wh_left);
+float batt_soc_voltage_level_curve(const batt_ocv_curve_t *curve, BATTERY_TYPE type,
+		int cells, float si_battery_ah, float v_in, float *wh_left);
 
 void batt_soc_init(batt_soc_state_t *st);
 void batt_soc_reset(batt_soc_state_t *st);
@@ -82,9 +87,17 @@ void batt_soc_set_soc(batt_soc_state_t *st, float soc);
 void batt_soc_step(batt_soc_state_t *st, BATTERY_TYPE type, int cells,
 		float si_battery_ah, float v_in, float i_batt_tot, float delta_ah_net,
 		float dt, int batt_filter_const);
+void batt_soc_step_curve(batt_soc_state_t *st, const batt_ocv_curve_t *curve,
+		BATTERY_TYPE type, int cells, float si_battery_ah, float v_in,
+		float i_batt_tot, float delta_ah_net, float dt, int batt_filter_const);
 // Returns Wh-weighted energy fraction in [0, 1] matching batt_soc_voltage_level(),
 // converting st->soc (Ah SoC) via the inverse OCV curve when initialized.
 float batt_soc_get_level(const batt_soc_state_t *st, BATTERY_TYPE type, int cells,
 		float si_battery_ah, float v_in, float *wh_left);
+float batt_soc_get_level_curve(const batt_ocv_curve_t *curve, const batt_soc_state_t *st,
+		BATTERY_TYPE type, int cells, float si_battery_ah, float v_in, float *wh_left);
+// Convert an arbitrary Coulomb Ah SoC fraction [0, 1] and remaining Ah into Wh level/Wh.
+float batt_soc_level_from_soc(const batt_ocv_curve_t *curve, BATTERY_TYPE type,
+		int cells, float si_battery_ah, float soc, float ah_left, float *wh_left);
 
 #endif /* BATT_SOC_H_ */

@@ -347,6 +347,11 @@
 #define HW_LIM_DUTY_MAX			0.0, 0.95
 #define HW_LIM_TEMP_FET			-40.0, 120.0
 
+// Unity dual-motor flash2 has ~4.7 KB spare; disable opt-in OCV learner by default.
+#ifndef BATT_OCV_LEARN_ENABLE
+#define BATT_OCV_LEARN_ENABLE		0
+#endif
+
 // Functions
 void smart_switch_thread_start(void);
 void smart_switch_pin_init(void);

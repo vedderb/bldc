@@ -5,6 +5,8 @@
 #include "utils_math.h"
 #include <float.h>
 #include <math.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2122,6 +2124,584 @@ static void test_ocv_collect_rebound_slow_charger_and_unplug(void) {
 	}
 }
 
+static void test_ocv_curve_export_and_batt_soc_substitution(void) {
+	ASSERT_TRUE(sizeof(batt_ocv_curve_t) <= 108U);
+
+	// 1. Minimum coverage gate: 1 small observation (< 25% coverage) keeps curve.valid = false
+	//    while summary coverage/q_total_ah are still reported cleanly.
+	batt_ocv_learn_state_t lrn;
+	batt_ocv_learn_init(&lrn, BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f); // 17.0 Ah usable
+	batt_ocv_curve_t curve;
+	batt_ocv_learn_eval_t summary;
+	ASSERT_TRUE(!batt_ocv_learn_export_curve(&lrn, true, &curve, &summary));
+	ASSERT_TRUE(!curve.valid);
+	ASSERT_NEAR(summary.coverage, 0.0f, 1e-6f);
+
+	ASSERT_TRUE(batt_ocv_learn_observe(&lrn, 3.85f, 3.70f, 3.5f));
+	ASSERT_TRUE(!batt_ocv_learn_export_curve(&lrn, true, &curve, &summary));
+	ASSERT_TRUE(!curve.valid);
+	ASSERT_TRUE(summary.coverage > 0.0f && summary.coverage < BATT_OCV_LEARN_ACTIVE_MIN_COV);
+
+	// 2. Train an aged 75%-SOH nonlinear pack above 25% coverage -> curve becomes active.
+	const float q_true[BATT_OCV_LEARN_BINS] = {
+		0.19f, 0.26f, 0.41f, 0.64f, 1.01f,
+		1.31f, 1.58f, 1.54f, 1.24f, 0.94f,
+		0.86f, 0.86f, 0.83f, 0.71f, 0.64f,
+		0.56f, 0.49f, 0.41f, 0.30f, 0.23f
+	};
+	batt_ocv_learn_init(&lrn, BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f);
+	for (int round = 0; round < 12; round++) {
+		const float spans[][2] = {
+			{4.18f, 3.92f}, {3.92f, 3.68f}, {3.68f, 3.40f}
+		};
+		for (int s = 0; s < 3; s++) {
+			const float dq = synth_curve_q_rem(q_true, spans[s][0]) -
+					synth_curve_q_rem(q_true, spans[s][1]);
+			ASSERT_TRUE(batt_ocv_learn_observe(&lrn, spans[s][0], spans[s][1], dq));
+		}
+	}
+	ASSERT_TRUE(batt_ocv_learn_export_curve(&lrn, true, &curve, &summary));
+	ASSERT_TRUE(curve.valid);
+	ASSERT_TRUE(summary.coverage >= BATT_OCV_LEARN_ACTIVE_MIN_COV);
+
+	// 3. Forward V -> (ah_soc, wh_level) and inverse ah_soc -> wh_level agree closely.
+	for (int p = 0; p <= 8; p++) {
+		const float v = 3.25f + 0.11f * (float)p;
+		float ah_soc = 0.0f, wh_lvl_v = 0.0f, wh_rem_v = 0.0f;
+		ASSERT_TRUE(batt_ocv_curve_eval_v(&curve, BATTERY_TYPE_LIION_3_0__4_2, 12,
+				v, &ah_soc, &wh_lvl_v, &wh_rem_v));
+		float wh_lvl_s = 0.0f, wh_rem_s = 0.0f;
+		ASSERT_TRUE(batt_ocv_curve_eval_soc(&curve, BATTERY_TYPE_LIION_3_0__4_2, 12,
+				ah_soc, ah_soc * curve.q_total_ah, &wh_lvl_s, &wh_rem_s));
+		ASSERT_NEAR(wh_lvl_v, wh_lvl_s, 1e-4f);
+		ASSERT_NEAR(wh_rem_v, wh_rem_s, 1e-2f);
+	}
+
+	// 4. batt_soc substitution vs stock fallback on mismatch / invalid curve.
+	const float v_pack = 12.0f * 3.70f;
+	float wh_stock = 0.0f, wh_curve = 0.0f;
+	const float lvl_stock = batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			v_pack, &wh_stock);
+	const float lvl_curve = batt_soc_voltage_level_curve(&curve, BATTERY_TYPE_LIION_3_0__4_2, 12,
+			20.0f, v_pack, &wh_curve);
+	float wh_full_stock = 0.0f, wh_full_curve = 0.0f;
+	(void)batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			12.0f * 4.18f, &wh_full_stock);
+	(void)batt_soc_voltage_level_curve(&curve, BATTERY_TYPE_LIION_3_0__4_2, 12,
+			20.0f, 12.0f * 4.18f, &wh_full_curve);
+	ASSERT_TRUE(wh_full_curve < wh_full_stock - 20.0f); // aged curve reports fewer Wh than stock 17 Ah
+	ASSERT_NEAR(lvl_curve, batt_ocv_learn_wh_level(&lrn, 3.70f, NULL), 1e-5f);
+	ASSERT_TRUE(wh_curve > 0.0f);
+
+	// Chemistry / cell / capacity mismatch falls back cleanly to stock prior.
+	float wh_mis = 0.0f;
+	ASSERT_NEAR(batt_soc_voltage_level_curve(&curve, BATTERY_TYPE_LIION_3_0__4_2, 10, 20.0f,
+			10.0f * 3.70f, &wh_mis),
+			batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 10, 20.0f, 10.0f * 3.70f, NULL),
+			1e-5f);
+	ASSERT_NEAR(batt_soc_voltage_level_curve(&curve, BATTERY_TYPE_LIION_3_0__4_2, 12, 15.0f,
+			v_pack, &wh_mis),
+			batt_soc_voltage_level(BATTERY_TYPE_LIION_3_0__4_2, 12, 15.0f, v_pack, NULL),
+			1e-5f);
+	curve.valid = false;
+	ASSERT_NEAR(batt_soc_voltage_level_curve(&curve, BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			v_pack, &wh_mis), lvl_stock, 1e-5f);
+	curve.valid = true;
+
+	// Track B rest anchoring & Coulomb Wh level use learned curve when active.
+	batt_soc_state_t soc_st;
+	batt_soc_init(&soc_st);
+	for (int s = 0; s < 50; s++) {
+		batt_soc_step_curve(&soc_st, &curve, BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+				v_pack, 0.0f, 0.0f, 0.5f, 15);
+	}
+	ASSERT_TRUE(soc_st.initialized);
+	ASSERT_NEAR(soc_st.soc, batt_soc_ocv_to_soc_curve(&curve, BATTERY_TYPE_LIION_3_0__4_2,
+			12, 3.70f), 1e-4f);
+	float wh_get = 0.0f;
+	const float lvl_get = batt_soc_get_level_curve(&curve, &soc_st,
+			BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f, v_pack, &wh_get);
+	ASSERT_NEAR(lvl_get, lvl_curve, 1e-4f);
+	ASSERT_NEAR(wh_get, wh_curve, 0.5f);
+	ASSERT_NEAR(soc_st.ah_usable, curve.q_total_ah, 1e-3f);
+
+	// Coulomb discharge integrates against curve.q_total_ah (aged basis), then reverts on disable.
+	const float soc_pre_dis = soc_st.soc;
+	const float ah_step = 1.5f;
+	batt_soc_step_curve(&soc_st, &curve, BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			v_pack, 15.0f, ah_step, 1.0f, 15);
+	ASSERT_NEAR(soc_st.soc, soc_pre_dis - ah_step / curve.q_total_ah, 1e-4f);
+	float wh_dis_get = 0.0f;
+	const float lvl_dis_get = batt_soc_get_level_curve(&curve, &soc_st,
+			BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f, v_pack, &wh_dis_get);
+	ASSERT_NEAR(lvl_dis_get, batt_soc_level_from_soc(&curve, BATTERY_TYPE_LIION_3_0__4_2,
+			12, 20.0f, soc_st.soc, soc_st.ah_left, NULL), 1e-5f);
+	ASSERT_TRUE(wh_dis_get > 0.0f && wh_dis_get < wh_get);
+
+	batt_soc_step_curve(&soc_st, NULL, BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			v_pack, 15.0f, 0.0f, 0.1f, 15);
+	ASSERT_NEAR(soc_st.ah_usable, 17.0f, 1e-3f);
+
+	// 5. Pack mismatch forces curve.valid=false even with >=25% coverage; out==NULL parity;
+	//    LiFePO4 fallback & zero-Ah non-matching guard.
+	batt_ocv_learn_state_t lrn_mis = lrn;
+	lrn_mis.pack_mismatch = true;
+	batt_ocv_curve_t curve_mis;
+	batt_ocv_learn_eval_t ev_mis;
+	ASSERT_TRUE(!batt_ocv_learn_export_curve(&lrn_mis, true, &curve_mis, &ev_mis));
+	ASSERT_TRUE(!curve_mis.valid);
+	ASSERT_TRUE(ev_mis.pack_mismatch);
+	ASSERT_TRUE(!batt_ocv_learn_export_curve(&lrn_mis, true, NULL, NULL));
+	ASSERT_TRUE(batt_ocv_learn_export_curve(&lrn, true, NULL, NULL));
+
+	float wh_lifepo = 0.0f;
+	ASSERT_NEAR(batt_soc_voltage_level_curve(&curve, BATTERY_TYPE_LIIRON_2_6__3_6, 12,
+			20.0f, 12.0f * 3.30f, &wh_lifepo),
+			batt_soc_voltage_level(BATTERY_TYPE_LIIRON_2_6__3_6, 12, 20.0f,
+			12.0f * 3.30f, NULL),
+			1e-5f);
+
+	batt_ocv_learn_state_t lrn_micro;
+	batt_ocv_learn_init(&lrn_micro, BATTERY_TYPE_LIION_3_0__4_2, 12, 5e-7f);
+	batt_ocv_curve_t curve_micro;
+	ASSERT_TRUE(batt_ocv_learn_export_curve(&lrn_micro, false, &curve_micro, NULL));
+	float wh_zero = 123.0f;
+	ASSERT_NEAR(batt_soc_voltage_level_curve(&curve_micro, BATTERY_TYPE_LIION_3_0__4_2, 12,
+			0.0f, 50.4f, &wh_zero), 1.0f, 1e-5f);
+	ASSERT_NEAR(wh_zero, 0.0f, 1e-6f);
+
+	// 6. Numeric limits parity: 255-cell 1e36 Ah energy overflow cannot export valid curve;
+	//    tiny positive charge (> 0, <= 1e-6 Ah) reports positive Wh cleanly.
+	batt_ocv_learn_state_t lrn_huge;
+	batt_ocv_learn_init(&lrn_huge, BATTERY_TYPE_LIION_3_0__4_2, 255, 1e36f);
+	batt_ocv_curve_t curve_huge;
+	ASSERT_TRUE(!batt_ocv_learn_export_curve(&lrn_huge, false, &curve_huge, NULL));
+	ASSERT_TRUE(!curve_huge.valid);
+
+	float lvl_tiny = 0.0f, wh_tiny = 0.0f;
+	ASSERT_TRUE(batt_ocv_curve_eval_soc(&curve, BATTERY_TYPE_LIION_3_0__4_2, 12,
+			1e-8f, 1e-7f, &lvl_tiny, &wh_tiny));
+	ASSERT_TRUE(wh_tiny > 0.0f);
+}
+
+typedef struct {
+	pthread_mutex_t ctrl_mtx;
+	pthread_mutex_t sys_lock;
+	BATTERY_TYPE batt_type;
+	int cells;
+	float batt_ah;
+	uint32_t meta_gen;
+	uint32_t allowlist_epoch;
+	uint32_t ocv_reset_gen;
+	uint32_t ocv_epoch;
+	bool ocv_enabled;
+	// Published snapshots protected by sys_lock
+	BATTERY_TYPE tel_type;
+	int tel_cells;
+	float tel_ah;
+	batt_ocv_curve_t pub_curve;
+	uint32_t phase;
+	uint32_t valid_curve_reads;
+	uint32_t disabled_fallbacks_phase2;
+	uint32_t allowlist_acks;
+	uint32_t reset_acks;
+	uint32_t epoch_resets;
+	uint32_t learner_observations;
+	uint32_t post_reset_observations;
+	bool stop;
+	int anomalies;
+} ocv_conc_harness_t;
+
+static void *ocv_conc_timer_thread(void *arg) {
+	ocv_conc_harness_t *h = (ocv_conc_harness_t *)arg;
+	batt_ocv_learn_state_t lrn;
+	batt_ocv_collect_state_t col;
+	batt_ocv_curve_t curve;
+	memset(&lrn, 0, sizeof(lrn));
+	batt_ocv_collect_init(&col, 30.0f);
+	memset(&curve, 0, sizeof(curve));
+
+	BATTERY_TYPE cur_type = BATTERY_TYPE_LIION_3_0__4_2;
+	int cur_cells = 12;
+	float cur_ah = 20.0f;
+	uint32_t cur_reset_gen = 0U;
+	uint32_t cur_ocv_epoch = 1U;
+	uint32_t cur_allowlist = 1U;
+	uint32_t eff_allowlist = 1U;
+	bool cur_enabled = false;
+	int phase_tick = 0;
+
+	for (;;) {
+		pthread_mutex_lock(&h->sys_lock);
+		const bool stop = h->stop;
+		const BATTERY_TYPE nt = h->batt_type;
+		const int nc = h->cells;
+		const float nah = h->batt_ah;
+		const uint32_t ng = h->meta_gen;
+		const uint32_t na = h->allowlist_epoch;
+		const uint32_t nrg = h->ocv_reset_gen;
+		const uint32_t noe = h->ocv_epoch;
+		const bool nen = h->ocv_enabled;
+		pthread_mutex_unlock(&h->sys_lock);
+		if (stop) {
+			break;
+		}
+
+		if (na != cur_allowlist) {
+			cur_allowlist = na;
+			eff_allowlist++;
+			pthread_mutex_lock(&h->ctrl_mtx);
+			h->allowlist_acks++;
+			pthread_mutex_unlock(&h->ctrl_mtx);
+		}
+		if (nt != cur_type || nc != cur_cells || fabsf(nah - cur_ah) > 1e-6f ||
+				nrg != cur_reset_gen) {
+			const bool reset_seen = (nrg != cur_reset_gen);
+			cur_type = nt;
+			cur_cells = nc;
+			cur_ah = nah;
+			cur_reset_gen = nrg;
+			batt_ocv_learn_init(&lrn, cur_type, cur_cells, cur_ah);
+			batt_ocv_collect_reset(&col);
+			memset(&curve, 0, sizeof(curve));
+			phase_tick = 0;
+			if (reset_seen) {
+				pthread_mutex_lock(&h->ctrl_mtx);
+				h->reset_acks++;
+				if (cur_reset_gen == 1U) {
+					h->post_reset_observations = 0U;
+				}
+				pthread_mutex_unlock(&h->ctrl_mtx);
+			}
+		}
+		const bool epoch_changed = (noe != cur_ocv_epoch);
+		cur_ocv_epoch = noe;
+		if (nen) {
+			if (!cur_enabled || epoch_changed) {
+				if (!lrn.initialized) {
+					batt_ocv_learn_init(&lrn, cur_type, cur_cells, cur_ah);
+				}
+				batt_ocv_collect_reset(&col);
+				phase_tick = 0;
+				if (epoch_changed) {
+					pthread_mutex_lock(&h->ctrl_mtx);
+					h->epoch_resets++;
+					pthread_mutex_unlock(&h->ctrl_mtx);
+				}
+			}
+			// Drive full rest -> discharge -> rest episodes through batt_ocv_collect_step().
+			float v_cell = 4.10f;
+			float i_tot = 0.0f;
+			float dq = 0.0f;
+			if (phase_tick < 60) {
+				v_cell = 4.10f;
+			} else if (phase_tick < 80) {
+				v_cell = 4.10f - 0.55f * ((float)(phase_tick - 59) / 20.0f);
+				i_tot = 80.0f;
+				dq = 0.42f;
+			} else if (phase_tick < 140) {
+				v_cell = 3.55f;
+			} else {
+				v_cell = 3.55f + 0.55f * ((float)(phase_tick - 139) / 15.0f);
+				i_tot = -60.0f;
+				dq = -0.56f;
+			}
+			phase_tick = (phase_tick + 1) % 155;
+
+			const batt_ocv_collect_input_t in = {
+				.type = cur_type,
+				.cells = cur_cells,
+				.si_battery_ah = cur_ah,
+				.can_allowlist_epoch = eff_allowlist,
+				.v_in = (float)cur_cells * v_cell,
+				.i_batt_tot = i_tot,
+				.delta_ah_net = dq,
+				.dt = 1.0f,
+				.meas_valid = true,
+				.pack_complete = true,
+			};
+			if (batt_ocv_collect_step(&col, &in, &lrn)) {
+				pthread_mutex_lock(&h->ctrl_mtx);
+				pthread_mutex_lock(&h->sys_lock);
+				const bool same_reset_gen = (h->ocv_reset_gen == cur_reset_gen);
+				pthread_mutex_unlock(&h->sys_lock);
+				h->learner_observations++;
+				if (cur_reset_gen >= 1U && same_reset_gen) {
+					h->post_reset_observations++;
+				}
+				pthread_mutex_unlock(&h->ctrl_mtx);
+			}
+			(void)batt_ocv_learn_export_curve(&lrn, true, &curve, NULL);
+		} else {
+			if (cur_enabled) {
+				batt_ocv_collect_reset(&col);
+				phase_tick = 0;
+			}
+			curve.valid = false;
+		}
+		cur_enabled = nen;
+
+		pthread_mutex_lock(&h->sys_lock);
+		if (ng == h->meta_gen) {
+			h->tel_type = cur_type;
+			h->tel_cells = cur_cells;
+			h->tel_ah = cur_ah;
+			h->pub_curve = curve;
+		}
+		pthread_mutex_unlock(&h->sys_lock);
+	}
+	return NULL;
+}
+
+static void *ocv_conc_ctrl_thread(void *arg) {
+	ocv_conc_harness_t *h = (ocv_conc_harness_t *)arg;
+	// Phase 1: wait until readers observe >= 20 valid curve snapshots emitted by collector.
+	for (;;) {
+		pthread_mutex_lock(&h->sys_lock);
+		const uint32_t vr = h->valid_curve_reads;
+		pthread_mutex_unlock(&h->sys_lock);
+		if (vr >= 20U) {
+			break;
+		}
+		sched_yield();
+	}
+
+	pthread_mutex_lock(&h->sys_lock);
+	h->phase = 2U;
+	pthread_mutex_unlock(&h->sys_lock);
+
+	// Phase 2a: trigger allowlist edit and verify timer acknowledges it.
+	pthread_mutex_lock(&h->ctrl_mtx);
+	pthread_mutex_lock(&h->sys_lock);
+	h->meta_gen++;
+	h->allowlist_epoch++;
+	pthread_mutex_unlock(&h->sys_lock);
+	pthread_mutex_unlock(&h->ctrl_mtx);
+	for (;;) {
+		pthread_mutex_lock(&h->ctrl_mtx);
+		const uint32_t aa = h->allowlist_acks;
+		pthread_mutex_unlock(&h->ctrl_mtx);
+		if (aa >= 1U) {
+			break;
+		}
+		sched_yield();
+	}
+
+	// Phase 2b: disable OCV and verify readers observe >= 5 disabled fallbacks during Phase 2.
+	pthread_mutex_lock(&h->ctrl_mtx);
+	pthread_mutex_lock(&h->sys_lock);
+	h->meta_gen++;
+	h->ocv_enabled = false;
+	h->ocv_epoch++;
+	h->pub_curve.valid = false;
+	pthread_mutex_unlock(&h->sys_lock);
+	pthread_mutex_unlock(&h->ctrl_mtx);
+	for (;;) {
+		pthread_mutex_lock(&h->sys_lock);
+		const uint32_t df = h->disabled_fallbacks_phase2;
+		pthread_mutex_unlock(&h->sys_lock);
+		if (df >= 5U) {
+			break;
+		}
+		sched_yield();
+	}
+
+	// Phase 2c: re-enable OCV and verify timer processes ocv_epoch reset.
+	pthread_mutex_lock(&h->ctrl_mtx);
+	pthread_mutex_lock(&h->sys_lock);
+	h->meta_gen++;
+	h->ocv_enabled = true;
+	h->ocv_epoch++;
+	pthread_mutex_unlock(&h->sys_lock);
+	pthread_mutex_unlock(&h->ctrl_mtx);
+	for (;;) {
+		pthread_mutex_lock(&h->ctrl_mtx);
+		const uint32_t er = h->epoch_resets;
+		pthread_mutex_unlock(&h->ctrl_mtx);
+		if (er >= 1U) {
+			break;
+		}
+		sched_yield();
+	}
+
+	// Phase 2d: reset OCV model and verify timer acknowledges reset and completes a post-reset episode.
+	pthread_mutex_lock(&h->ctrl_mtx);
+	pthread_mutex_lock(&h->sys_lock);
+	h->meta_gen++;
+	h->ocv_reset_gen++;
+	h->pub_curve.valid = false;
+	pthread_mutex_unlock(&h->sys_lock);
+	pthread_mutex_unlock(&h->ctrl_mtx);
+	for (;;) {
+		pthread_mutex_lock(&h->ctrl_mtx);
+		const uint32_t ra = h->reset_acks;
+		const uint32_t post_obs = h->post_reset_observations;
+		pthread_mutex_unlock(&h->ctrl_mtx);
+		if (ra >= 1U && post_obs >= 1U) {
+			break;
+		}
+		sched_yield();
+	}
+
+	// Phase 2e: stress rapid disable->enable toggles, allowlist edits, resets, and config switches.
+	for (int iter = 0; iter < 500; iter++) {
+		pthread_mutex_lock(&h->ctrl_mtx);
+		pthread_mutex_lock(&h->sys_lock);
+		h->meta_gen++;
+		if ((iter % 5) == 0) {
+			h->ocv_enabled = false;
+			h->ocv_epoch++;
+			h->pub_curve.valid = false;
+		} else if ((iter % 5) == 1) {
+			h->ocv_enabled = true;
+			h->ocv_epoch++;
+		} else if ((iter % 5) == 2) {
+			h->allowlist_epoch++;
+		} else if ((iter % 7) == 0) {
+			h->ocv_reset_gen++;
+			h->pub_curve.valid = false;
+		} else {
+			h->cells = (h->cells == 12) ? 14 : 12;
+			h->batt_ah = (h->cells == 12) ? 20.0f : 15.0f;
+			h->tel_type = h->batt_type;
+			h->tel_cells = h->cells;
+			h->tel_ah = h->batt_ah;
+			h->pub_curve.valid = false;
+		}
+		pthread_mutex_unlock(&h->sys_lock);
+		pthread_mutex_unlock(&h->ctrl_mtx);
+		if ((iter % 5) == 0 || (iter % 5) == 1) {
+			sched_yield();
+		}
+	}
+
+	pthread_mutex_lock(&h->sys_lock);
+	h->stop = true;
+	pthread_mutex_unlock(&h->sys_lock);
+	return NULL;
+}
+
+static void *ocv_conc_reader_thread(void *arg) {
+	ocv_conc_harness_t *h = (ocv_conc_harness_t *)arg;
+	for (;;) {
+		pthread_mutex_lock(&h->sys_lock);
+		const bool stop = h->stop;
+		const uint32_t phase = h->phase;
+		const BATTERY_TYPE t = h->tel_type;
+		const int c = h->tel_cells;
+		const float ah = h->tel_ah;
+		const batt_ocv_curve_t snap = h->pub_curve;
+		if (snap.valid) {
+			h->valid_curve_reads++;
+		} else if (phase >= 2U) {
+			h->disabled_fallbacks_phase2++;
+		}
+		pthread_mutex_unlock(&h->sys_lock);
+		if (stop) {
+			break;
+		}
+
+		if (snap.valid && ((int)snap.cells != c || snap.type != t ||
+				fabsf(snap.ah_config - ah) > 1e-6f)) {
+			pthread_mutex_lock(&h->ctrl_mtx);
+			h->anomalies++;
+			pthread_mutex_unlock(&h->ctrl_mtx);
+		}
+		float wh = -1.0f;
+		const float lvl = batt_soc_voltage_level_curve(&snap, t, c, ah,
+				(float)c * 3.75f, &wh);
+		if (!isfinite(lvl) || lvl < 0.0f || lvl > 1.0f || !isfinite(wh) || wh < 0.0f) {
+			pthread_mutex_lock(&h->ctrl_mtx);
+			h->anomalies++;
+			pthread_mutex_unlock(&h->ctrl_mtx);
+		}
+	}
+	return NULL;
+}
+
+static void test_ocv_curve_snapshot_concurrency_tsan(void) {
+	ocv_conc_harness_t h;
+	memset(&h, 0, sizeof(h));
+	pthread_mutex_init(&h.ctrl_mtx, NULL);
+	pthread_mutex_init(&h.sys_lock, NULL);
+	h.batt_type = BATTERY_TYPE_LIION_3_0__4_2;
+	h.cells = 12;
+	h.batt_ah = 20.0f;
+	h.tel_type = h.batt_type;
+	h.tel_cells = h.cells;
+	h.tel_ah = h.batt_ah;
+	h.allowlist_epoch = 1U;
+	h.ocv_epoch = 1U;
+	h.ocv_enabled = true;
+	h.phase = 1U;
+
+	pthread_t th_timer, th_ctrl, th_r1, th_r2;
+	ASSERT_TRUE(pthread_create(&th_timer, NULL, ocv_conc_timer_thread, &h) == 0);
+	ASSERT_TRUE(pthread_create(&th_ctrl, NULL, ocv_conc_ctrl_thread, &h) == 0);
+	ASSERT_TRUE(pthread_create(&th_r1, NULL, ocv_conc_reader_thread, &h) == 0);
+	ASSERT_TRUE(pthread_create(&th_r2, NULL, ocv_conc_reader_thread, &h) == 0);
+
+	pthread_join(th_ctrl, NULL);
+	pthread_join(th_timer, NULL);
+	pthread_join(th_r1, NULL);
+	pthread_join(th_r2, NULL);
+
+	ASSERT_TRUE(h.anomalies == 0);
+	ASSERT_TRUE(h.valid_curve_reads >= 20U);
+	ASSERT_TRUE(h.disabled_fallbacks_phase2 >= 5U);
+	ASSERT_TRUE(h.allowlist_acks >= 1U);
+	ASSERT_TRUE(h.reset_acks >= 1U);
+	ASSERT_TRUE(h.epoch_resets >= 1U);
+	ASSERT_TRUE(h.learner_observations >= 2U);
+	ASSERT_TRUE(h.post_reset_observations >= 1U);
+	pthread_mutex_destroy(&h.ctrl_mtx);
+	pthread_mutex_destroy(&h.sys_lock);
+}
+
+static void test_ocv_fw_audit_fixes(void) {
+	// Single full 20-bin discharge reaches >= BATT_OCV_LEARN_ACTIVE_MIN_COV and exports a valid curve.
+	{
+		batt_ocv_learn_state_t st;
+		batt_ocv_learn_init(&st, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f);
+		const float span_full = 8.5f * (
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 4.20f) -
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.20f));
+		ASSERT_TRUE(batt_ocv_learn_observe(&st, 4.20f, 3.20f, 0.85f * span_full));
+		batt_ocv_curve_t curve;
+		batt_ocv_learn_eval_t summary;
+		ASSERT_TRUE(batt_ocv_learn_export_curve(&st, true, &curve, &summary));
+		ASSERT_TRUE(curve.valid);
+		ASSERT_TRUE(summary.coverage >= BATT_OCV_LEARN_ACTIVE_MIN_COV);
+	}
+
+	// Curve activation mid-ride preserves discharged Ah instead of rescaling remaining Ah by stale SoC.
+	{
+		batt_ocv_learn_state_t lrn;
+		batt_ocv_learn_init(&lrn, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f); // 8.5 Ah usable prior
+		for (int i = 0; i < 12; i++) {
+			ASSERT_TRUE(batt_ocv_learn_observe(&lrn, 4.20f, 3.20f, 6.80f)); // 80% SOH -> ~6.8 Ah
+		}
+		batt_ocv_curve_t curve;
+		ASSERT_TRUE(batt_ocv_learn_export_curve(&lrn, true, &curve, NULL));
+		ASSERT_NEAR(curve.q_total_ah, 6.80f, 0.25f);
+
+		batt_soc_state_t soc_st;
+		batt_soc_init(&soc_st);
+		batt_soc_step_curve(&soc_st, NULL, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f,
+				12.0f * 4.20f, 0.0f, 0.0f, 2.0f, 45);
+		ASSERT_NEAR(soc_st.ah_left, 8.50f, 1e-3f);
+		// Discharge 3.40 Ah (40% of 8.50 Ah prior -> 5.10 Ah left, soc = 0.60).
+		batt_soc_step_curve(&soc_st, NULL, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f,
+				12.0f * 3.70f, 15.0f, 3.40f, 1.0f, 45);
+		ASSERT_NEAR(soc_st.ah_left, 5.10f, 1e-3f);
+		// Now learned curve activates with q_total_ah ~ 6.80 Ah: discharged 3.40 Ah -> ~3.40 Ah left (~50% SoC).
+		batt_soc_step_curve(&soc_st, &curve, BATTERY_TYPE_LIION_3_0__4_2, 12, 10.0f,
+				12.0f * 3.70f, 15.0f, 0.0f, 0.1f, 45);
+		ASSERT_NEAR(soc_st.ah_left, curve.q_total_ah - 3.40f, 1e-3f);
+		ASSERT_NEAR(soc_st.soc, (curve.q_total_ah - 3.40f) / curve.q_total_ah, 1e-3f);
+	}
+}
+
 int main(void) {
 	test_liion_ocv_curve_and_bounds();
 	test_lifepo4_ocv_curve_and_plateau();
@@ -2154,6 +2734,9 @@ int main(void) {
 	test_ocv_collect_aborts_and_interval_gates();
 	test_ocv_collect_kahan_100hz_multi_ride();
 	test_ocv_collect_rebound_slow_charger_and_unplug();
+	test_ocv_curve_export_and_batt_soc_substitution();
+	test_ocv_curve_snapshot_concurrency_tsan();
+	test_ocv_fw_audit_fixes();
 	if (g_failures > 0) {
 		fprintf(stderr, "batt_soc tests FAILED (%d failures)\n", g_failures);
 		return 1;
