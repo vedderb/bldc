@@ -709,6 +709,11 @@ void mcpwm_foc_stop_pwm(bool is_second_motor) {
 	stop_pwm_hw(motor);
 }
 
+bool mcpwm_foc_is_pwm_disabled(bool is_second_motor) {
+	const volatile motor_all_state_t *motor = M_MOTOR(is_second_motor);
+	return motor->m_pwm_mode == FOC_PWM_DISABLED;
+}
+
 /**
  * Use duty cycle control. Absolute values less than MCPWM_MIN_DUTY_CYCLE will
  * stop the motor.

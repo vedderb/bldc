@@ -81,10 +81,20 @@ static const char *batt_soc_mode_name(mc_batt_soc_mode_t mode) {
 	}
 }
 
+#if BATT_OCV_LEARN_ENABLE
+static const char *batt_ee_save_note(int res) {
+	if (res == MC_BATT_OCV_SAVE_OK) {
+		return "saved";
+	}
+	return (res == MC_BATT_OCV_SAVE_MOTOR_ACTIVE) ?
+			"RAM only - stop motor and save" :
+			"RAM only - EEPROM write failed";
+}
+#endif
 static __attribute__((noinline)) void cmd_batt_soc_help(void) {
 	commands_printf("batt_soc [mode <voltage|esr|coulomb>|reset|set <0..100>|esr reset|auto|set <mohm>"
 #if BATT_OCV_LEARN_ENABLE
-			"|ocv status|enable|disable|reset"
+			"|ocv status|enable|disable|reset|save"
 #endif
 			"]");
 	commands_printf("  Battery SoC/ESR status, mode, and overrides.");
@@ -125,14 +135,15 @@ static __attribute__((noinline)) void cmd_batt_soc(int argc, char **argv) {
 		commands_printf("Level      : %.1f %% (%.1f Wh left)",
 				(double)(st.level * 100.0f), (double)st.wh_left);
 #if BATT_OCV_LEARN_ENABLE
-		commands_printf("OCV learn  : %s (%s, cov %.0f%%, %lu upd, %.2f / %.2f Ah%s)",
+		commands_printf("OCV learn  : %s (%s, cov %.0f%%, %lu upd, %.2f / %.2f Ah%s%s)",
 				st.ocv_enabled ? "enabled" : "disabled",
 				st.ocv_pack_mismatch ? "PACK_MISMATCH" : (st.ocv_active ? "active" : "prior"),
 				(double)(st.ocv_coverage * 100.0f),
 				(unsigned long)st.ocv_updates,
 				(double)st.ocv_q_total_ah,
 				(double)st.ocv_q_usable_config_ah,
-				st.ocv_rest_qualified ? ", rest OK" : (st.ocv_collecting ? ", collecting" : ""));
+				st.ocv_rest_qualified ? ", rest OK" : (st.ocv_collecting ? ", collecting" : ""),
+				st.ocv_unsaved ? ", unsaved" : "");
 #endif
 		commands_printf("CAN peers  : %d active", st.can_active_peers);
 		for (int i = 0; i < st.can_active_peers && i < (int)sizeof(st.can_peer_ids); i++) {
@@ -203,17 +214,24 @@ static __attribute__((noinline)) void cmd_batt_soc(int argc, char **argv) {
 					(unsigned long)st.ocv_aborts,
 					st.ocv_rest_qualified ? "rest qualified" :
 					(st.ocv_collecting ? "in trip" : "idle"));
-			commands_printf("Capacity   : %.3f Ah learned vs %.3f Ah configured (alpha %.3f)%s\n",
+			commands_printf("Capacity   : %.3f Ah learned vs %.3f Ah configured (alpha %.3f)",
 					(double)st.ocv_q_total_ah,
 					(double)st.ocv_q_usable_config_ah,
-					(double)st.ocv_alpha,
+					(double)st.ocv_alpha);
+			commands_printf("EEPROM     : %s%s\n",
+					st.ocv_unsaved ? "unsaved" : "saved",
 					st.ocv_pack_mismatch ? " (PACK_MISMATCH: run 'batt_soc ocv reset')" : "");
 		} else if (strcmp(argv[2], "enable") == 0 || strcmp(argv[2], "disable") == 0) {
 			mc_interface_batt_ocv_set_enabled(argv[2][0] == 'e');
-			commands_printf("OCV %s\n", argv[2]);
+			commands_printf("OCV %s (%s)\n", argv[2],
+					batt_ee_save_note((int)mc_interface_batt_ocv_save()));
 		} else if (strcmp(argv[2], "reset") == 0) {
 			mc_interface_batt_ocv_reset();
-			commands_printf("OCV reset\n");
+			commands_printf("OCV reset (%s)\n",
+					batt_ee_save_note((int)mc_interface_batt_ocv_save()));
+		} else if (strcmp(argv[2], "save") == 0) {
+			commands_printf("OCV EEPROM: %s\n",
+					batt_ee_save_note((int)mc_interface_batt_ocv_save()));
 		} else {
 			cmd_batt_soc_help();
 		}

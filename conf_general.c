@@ -17,7 +17,12 @@
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
     */
 
+#if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC optimize ("Os")
+#define CONF_NOINLINE __attribute__((noinline))
+#else
+#define CONF_NOINLINE
+#endif
 
 #include "conf_general.h"
 #include "ch.h"
@@ -39,6 +44,18 @@
 #include "crc.h"
 #include "terminal.h"
 #include "firmware_metadata.h"
+#ifdef NO_STM32
+#define CONF_TEXT2
+#define CONF_RAM4
+#define SHUTDOWN_SET_SAMPLING_DISABLED(d) (void)(d)
+#define CONF_MAIN_INIT_DONE() true
+#else
+#include "main.h"
+#include "shutdown.h"
+#define CONF_TEXT2 __attribute__((section(".text2")))
+#define CONF_RAM4 __attribute__((section(".ram4")))
+#define CONF_MAIN_INIT_DONE() main_init_done()
+#endif
 
 #include <string.h>
 #include <math.h>
@@ -53,17 +70,52 @@
 #define EEPROM_BASE_CUSTOM		4000
 #define EEPROM_BASE_MCCONF_2	5000
 #define EEPROM_BASE_BACKUP		6000
+#define EEPROM_BASE_BATT_OCV	7000
 
 // Global variables
 uint16_t VirtAddVarTab[NB_OF_VAR];
 bool conf_general_permanent_nrf_found = false;
-__attribute__((section(".ram4"))) volatile backup_data g_backup;
+CONF_RAM4 volatile backup_data g_backup;
+// EEPROM maintenance window (covers up to 3.0 s per motor on dual-motor hardware)
+#define EEPROM_IGNORE_INPUT_MS	7000
+static MUTEX_DECL(eeprom_mtx);
+static bool m_dcache_was_enabled = false;
+
+static CONF_NOINLINE void eeprom_dcache_reset(void) {
+	FLASH_DataCacheReset();
+	// ST StdPeriph FLASH_DataCacheReset() sets FLASH_ACR_DCRST without
+	// clearing it; clear DCRST while DCEN is 0 before re-enabling D-cache.
+	FLASH->ACR &= ~FLASH_ACR_DCRST;
+}
+
+static CONF_NOINLINE void eeprom_dcache_suspend(void) {
+	m_dcache_was_enabled = (FLASH->ACR & FLASH_ACR_DCEN) != 0U;
+	if (m_dcache_was_enabled) {
+		FLASH_DataCacheCmd(DISABLE);
+		eeprom_dcache_reset();
+	}
+}
+
+static CONF_NOINLINE void eeprom_dcache_resume(void) {
+	const bool cur_dcen = (FLASH->ACR & FLASH_ACR_DCEN) != 0U;
+	const bool reenable = m_dcache_was_enabled || cur_dcen;
+	m_dcache_was_enabled = false;
+	if (cur_dcen) {
+		FLASH_DataCacheCmd(DISABLE);
+	}
+	eeprom_dcache_reset();
+	if (reenable) {
+		FLASH_DataCacheCmd(ENABLE);
+	}
+}
 
 // Private functions
+static bool eeprom_maintenance_begin(void);
+static void eeprom_maintenance_end(void);
 static bool read_eeprom_var(eeprom_var *v, int address, uint16_t base);
 static bool store_eeprom_var(eeprom_var *v, int address, uint16_t base);
 
-__attribute__((section(".text2"))) void conf_general_init(void) {
+CONF_TEXT2 void conf_general_init(void) {
 	// First, make sure that all relevant virtual addresses are assigned for page swapping.
 	memset(VirtAddVarTab, 0, sizeof(VirtAddVarTab));
 
@@ -88,10 +140,18 @@ __attribute__((section(".text2"))) void conf_general_init(void) {
 		VirtAddVarTab[ind++] = EEPROM_BASE_BACKUP + i;
 	}
 
+#if BATT_OCV_LEARN_ENABLE
+	for (unsigned int i = 0;i < (EEPROM_VARS_BATT_OCV * 2);i++) {
+		VirtAddVarTab[ind++] = EEPROM_BASE_BATT_OCV + i;
+	}
+#endif
+
 	FLASH_Unlock();
 	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
 			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
+	eeprom_dcache_suspend();
 	EE_Init();
+	eeprom_dcache_resume();
 	FLASH_Lock();
 
 	// Read backup data
@@ -159,24 +219,14 @@ __attribute__((section(".text2"))) void conf_general_init(void) {
  * a page swap might longer than the capacitors have voltage left, which could make cause the motor and
  * app config to get lost.
  */
-__attribute__((section(".text2"))) bool conf_general_store_backup_data(void) {
-	mc_interface_ignore_input_both(5000);
-	mc_interface_release_motor_override_both();
-
-	if (!mc_interface_wait_for_motor_release_both(3.0)) {
+CONF_TEXT2 bool conf_general_store_backup_data(void) {
+	if (!eeprom_maintenance_begin()) {
 		return false;
 	}
-
-	utils_sys_lock_cnt();
-	timeout_configure_IWDT_slowest();
 
 	bool is_ok = true;
 	uint8_t *data_addr = (uint8_t*)&g_backup;
 	uint16_t var;
-
-	FLASH_Unlock();
-	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
 	for (unsigned int i = 0;i < (sizeof(backup_data) / 2);i++) {
 		var = (data_addr[2 * i] << 8) & 0xFF00;
@@ -188,10 +238,7 @@ __attribute__((section(".text2"))) bool conf_general_store_backup_data(void) {
 		}
 	}
 
-	FLASH_Lock();
-	timeout_configure_IWDT();
-	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	eeprom_maintenance_end();
 
 	return is_ok;
 }
@@ -287,26 +334,59 @@ __attribute__((section(".text2"))) static bool read_eeprom_var(eeprom_var *v, in
 	return is_ok;
 }
 
-__attribute__((section(".text2"))) static bool store_eeprom_var(eeprom_var *v, int address, uint16_t base) {
-	bool is_ok = true;
-	uint16_t var0, var1;
-
-	var0 = v->as_u32 >> 16;
-	var1 = v->as_u32 & 0xFFFF;
-
-	mc_interface_ignore_input_both(5000);
+/*
+ * Serialize all conf_general EEPROM store callers across the full motor-release
+ * and flash-maintenance window so competing callers cannot interleave or
+ * shorten an active inhibition countdown to 100 ms.
+ *
+ * Dual-motor wait (mc_interface_wait_for_motor_release_both(3.0)) can take up to
+ * 6.0 s total (3.0 s per motor), so inhibition starts at 7000 ms and is
+ * re-asserted before entering utils_sys_lock_cnt().
+ */
+static CONF_NOINLINE bool eeprom_maintenance_begin(void) {
+	chMtxLock(&eeprom_mtx);
+	mc_interface_ignore_input_both(EEPROM_IGNORE_INPUT_MS);
 	mc_interface_release_motor_override_both();
 
 	if (!mc_interface_wait_for_motor_release_both(3.0)) {
-		return 100;
+		mc_interface_ignore_input_both(100);
+		chMtxUnlock(&eeprom_mtx);
+		return false;
 	}
 
+	mc_interface_ignore_input_both(EEPROM_IGNORE_INPUT_MS);
+	SHUTDOWN_SET_SAMPLING_DISABLED(true);
 	utils_sys_lock_cnt();
 	timeout_configure_IWDT_slowest();
 
 	FLASH_Unlock();
 	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
 			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
+	eeprom_dcache_suspend();
+
+	return true;
+}
+
+static CONF_NOINLINE void eeprom_maintenance_end(void) {
+	eeprom_dcache_resume();
+	FLASH_Lock();
+	timeout_configure_IWDT();
+	mc_interface_ignore_input_both(100);
+	utils_sys_unlock_cnt();
+	SHUTDOWN_SET_SAMPLING_DISABLED(false);
+	chMtxUnlock(&eeprom_mtx);
+}
+
+CONF_TEXT2 static bool store_eeprom_var(eeprom_var *v, int address, uint16_t base) {
+	if (!eeprom_maintenance_begin()) {
+		return false;
+	}
+
+	bool is_ok = true;
+	uint16_t var0, var1;
+
+	var0 = v->as_u32 >> 16;
+	var1 = v->as_u32 & 0xFFFF;
 
 	if (EE_WriteVariable(base + address * 2, var0) != FLASH_COMPLETE) {
 		is_ok = false;
@@ -318,10 +398,7 @@ __attribute__((section(".text2"))) static bool store_eeprom_var(eeprom_var *v, i
 		}
 	}
 
-	FLASH_Lock();
-	timeout_configure_IWDT();
-	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	eeprom_maintenance_end();
 
 	return is_ok;
 }
@@ -373,16 +450,10 @@ __attribute__((section(".text2"))) void conf_general_read_app_configuration(app_
  * @param conf
  * A pointer to the configuration that should be stored.
  */
-__attribute__((section(".text2"))) bool conf_general_store_app_configuration(app_configuration *conf) {
-	mc_interface_ignore_input_both(5000);
-	mc_interface_release_motor_override_both();
-
-	if (!mc_interface_wait_for_motor_release_both(3.0)) {
+CONF_TEXT2 bool conf_general_store_app_configuration(app_configuration *conf) {
+	if (!eeprom_maintenance_begin()) {
 		return false;
 	}
-
-	utils_sys_lock_cnt();
-	timeout_configure_IWDT_slowest();
 
 	bool is_ok = true;
 	uint8_t *conf_addr = (uint8_t*)conf;
@@ -396,10 +467,6 @@ __attribute__((section(".text2"))) bool conf_general_store_app_configuration(app
 #endif
 
 	conf->crc = app_calc_crc(conf);
-
-	FLASH_Unlock();
-	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
 	for (unsigned int i = 0;i < (sizeof(app_configuration) / 2);i++) {
 		var = (conf_addr[2 * i] << 8) & 0xFF00;
@@ -415,10 +482,8 @@ __attribute__((section(".text2"))) bool conf_general_store_app_configuration(app
 	conf->can_mode = can_mode_before;
 #endif
 
-	FLASH_Lock();
-	timeout_configure_IWDT();
-	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	// eeprom_mtx is released before conf_general_store_backup_data() acquires it.
+	eeprom_maintenance_end();
 
 	g_backup.can_id = conf->controller_id;
 	g_backup.can_baud = conf->can_baud_rate;
@@ -472,26 +537,16 @@ __attribute__((section(".text2"))) void conf_general_read_mc_configuration(mc_co
  * @param conf
  * A pointer to the configuration that should be stored.
  */
-__attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_configuration *conf, bool is_motor_2) {
-	mc_interface_ignore_input_both(5000);
-	mc_interface_release_motor_override_both();
-
-	if (!mc_interface_wait_for_motor_release_both(3.0)) {
+CONF_TEXT2 bool conf_general_store_mc_configuration(mc_configuration *conf, bool is_motor_2) {
+	if (!eeprom_maintenance_begin()) {
 		return false;
 	}
-
-	utils_sys_lock_cnt();
-	timeout_configure_IWDT_slowest();
 
 	bool is_ok = true;
 	uint8_t *conf_addr = (uint8_t*)conf;
 	unsigned int base = is_motor_2 ? EEPROM_BASE_MCCONF_2 : EEPROM_BASE_MCCONF;
 
 	conf->crc = mc_interface_calc_crc(conf, is_motor_2);
-
-	FLASH_Unlock();
-	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
 	for (unsigned int i = 0;i < (sizeof(mc_configuration) / 2);i++) {
 		uint16_t var = (conf_addr[2 * i] << 8) & 0xFF00;
@@ -503,13 +558,101 @@ __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_c
 		}
 	}
 
-	FLASH_Lock();
-	timeout_configure_IWDT();
-	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	eeprom_maintenance_end();
 
 	return is_ok;
 }
+
+#if BATT_OCV_LEARN_ENABLE
+batt_ocv_ee_read_res_t conf_general_read_eeprom_var_batt_ocv(uint32_t *out, int slot) {
+	if (!out || slot < 0 || slot >= EEPROM_VARS_BATT_OCV) {
+		return BATT_OCV_EE_READ_ERR;
+	}
+	const uint16_t addr = (uint16_t)(EEPROM_BASE_BATT_OCV + slot * 2);
+	// Verify sector page-status stability across the unlocked EE_ReadVariable scans so
+	// a concurrent EE_PageTransfer cannot return 0xFFFF from an erased old page.
+	for (int attempt = 0; attempt < 3; attempt++) {
+		const uint16_t p0_a = *(__IO uint16_t *)PAGE0_BASE_ADDRESS;
+		const uint16_t p1_a = *(__IO uint16_t *)PAGE1_BASE_ADDRESS;
+		__DMB();
+		uint16_t v0 = 0;
+		uint16_t v1 = 0;
+		const uint16_t s0 = EE_ReadVariable(addr, &v0);
+		const uint16_t s1 = EE_ReadVariable((uint16_t)(addr + 1U), &v1);
+		__DMB();
+		const uint16_t p0_b = *(__IO uint16_t *)PAGE0_BASE_ADDRESS;
+		const uint16_t p1_b = *(__IO uint16_t *)PAGE1_BASE_ADDRESS;
+		if (p0_a == p0_b && p1_a == p1_b &&
+				p0_a != RECEIVE_DATA && p1_a != RECEIVE_DATA &&
+				(p0_a == VALID_PAGE || p1_a == VALID_PAGE) &&
+				s0 != NO_VALID_PAGE && s1 != NO_VALID_PAGE) {
+			if (s0 == 1 && s1 == 1) {
+				*out = 0U;
+				return BATT_OCV_EE_READ_EMPTY;
+			}
+			*out = ((uint32_t)((s0 == 0) ? v0 : 0U) << 16) |
+					(uint32_t)((s1 == 0) ? v1 : 0U);
+			return (s0 == 0 && s1 == 0) ? BATT_OCV_EE_READ_OK : BATT_OCV_EE_READ_PARTIAL;
+		}
+	}
+	return BATT_OCV_EE_READ_ERR;
+}
+
+static bool store_eeprom_ops_raw_locked(uint16_t base,
+		const batt_ocv_ee_op_t *ops, size_t count, bool motors_active_check) {
+	SHUTDOWN_SET_SAMPLING_DISABLED(true);
+	utils_sys_lock_cnt();
+	if (motors_active_check && (!CONF_MAIN_INIT_DONE() || !mc_interface_is_motor_idle_for_flash())) {
+		utils_sys_unlock_cnt();
+		SHUTDOWN_SET_SAMPLING_DISABLED(false);
+		return false;
+	}
+
+	timeout_configure_IWDT_slowest();
+	FLASH_Unlock();
+	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
+			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
+	eeprom_dcache_suspend();
+
+	bool is_ok = true;
+	for (size_t i = 0U; i < count; i++) {
+		const uint16_t slot = ops[i].slot;
+		const uint32_t val = ops[i].val;
+		const uint16_t base_addr = (uint16_t)(base + slot * 2U);
+		if (EE_WriteVariable(base_addr, (uint16_t)(val >> 16)) != FLASH_COMPLETE ||
+				EE_WriteVariable((uint16_t)(base_addr + 1U), (uint16_t)(val & 0xFFFFU)) != FLASH_COMPLETE) {
+			is_ok = false;
+			break;
+		}
+	}
+
+	eeprom_dcache_resume();
+	FLASH_Lock();
+	timeout_configure_IWDT();
+	utils_sys_unlock_cnt();
+	SHUTDOWN_SET_SAMPLING_DISABLED(false);
+
+	return is_ok;
+}
+
+bool conf_general_store_eeprom_ops_batt_ocv(const batt_ocv_ee_op_t *ops,
+		size_t count, bool motors_active_check) {
+	if (!ops || count == 0U) {
+		return false;
+	}
+	for (size_t i = 0U; i < count; i++) {
+		if (ops[i].slot >= EEPROM_VARS_BATT_OCV) {
+			return false;
+		}
+	}
+
+	chMtxLock(&eeprom_mtx);
+	const bool is_ok = store_eeprom_ops_raw_locked(EEPROM_BASE_BATT_OCV,
+			ops, count, motors_active_check);
+	chMtxUnlock(&eeprom_mtx);
+	return is_ok;
+}
+#endif
 
 __attribute__((section(".text2"))) bool conf_general_detect_motor_param(float current, float min_rpm, float low_duty,
 		float *int_limit, float *bemf_coupling_k, int8_t *hall_table, int *hall_res) {

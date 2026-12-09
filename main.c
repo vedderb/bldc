@@ -417,7 +417,16 @@ int main(void) {
 
 	mempools_free_appconf(appconf);
 
+#if BATT_OCV_LEARN_ENABLE
+	uint32_t ocv_persist_div = 0U;
+#endif
 	for(;;) {
+#if BATT_OCV_LEARN_ENABLE
+		if (++ocv_persist_div >= 100U) {
+			ocv_persist_div = 0U;
+			mc_interface_batt_ocv_poll_persist();
+		}
+#endif
 		chThdSleepMilliseconds(10);
 	}
 }

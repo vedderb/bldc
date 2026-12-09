@@ -91,6 +91,7 @@ void crc32_reset(void) {
 	/* Reset CRC generator */
 	CRC->CR |= CRC_CR_RESET;
 }
+#endif
 
 uint32_t crc32_with_init(const uint8_t *buf, uint32_t len, uint32_t cksum) {
 	cksum = ~cksum;
@@ -106,4 +107,3 @@ uint32_t crc32_with_init(const uint8_t *buf, uint32_t len, uint32_t cksum) {
 
 	return ~cksum;
 }
-#endif

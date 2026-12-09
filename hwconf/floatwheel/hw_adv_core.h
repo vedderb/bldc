@@ -284,4 +284,8 @@
 #define HW_LIM_DUTY_MAX         0.0, 0.99
 #define HW_LIM_TEMP_FET         -40.0, 110.0
 
+#ifndef BATT_OCV_LEARN_ENABLE
+#define BATT_OCV_LEARN_ENABLE   1
+#endif
+
 #endif /* HW_ADV_CORE_H_ */

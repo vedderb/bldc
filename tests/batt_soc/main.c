@@ -1,7 +1,9 @@
 #include "batt_esr.h"
 #include "batt_ocv_collect.h"
+#include "batt_ocv_ee.h"
 #include "batt_ocv_learn.h"
 #include "batt_soc.h"
+#include "crc.h"
 #include "utils_math.h"
 #include <float.h>
 #include <math.h>
@@ -2702,6 +2704,465 @@ static void test_ocv_fw_audit_fixes(void) {
 	}
 }
 
+typedef struct {
+	uint16_t hw[BATT_OCV_EE_TOTAL_SLOTS * 2U];
+	bool written[BATT_OCV_EE_TOTAL_SLOTS * 2U];
+	int hw_writes;
+	int fail_after_hw; // < 0 means unlimited
+	int fail_read_slot; // < 0 means disabled
+	int fail_read_nth;  // > 0 means fail only on nth read of fail_read_slot (0 = every read)
+	int slot_reads[BATT_OCV_EE_TOTAL_SLOTS];
+	batt_ocv_ee_op_t last_ops[BATT_OCV_EE_MAX_OPS];
+	size_t last_op_count;
+} mock_ocv_ee_t;
+
+static void mock_ocv_ee_init(mock_ocv_ee_t *ee) {
+	memset(ee, 0, sizeof(*ee));
+	memset(ee->hw, 0xFF, sizeof(ee->hw));
+	ee->fail_after_hw = -1;
+	ee->fail_read_slot = -1;
+}
+
+static batt_ocv_ee_read_res_t mock_ocv_ee_read(void *ctx, int slot, uint32_t *out) {
+	mock_ocv_ee_t *ee = (mock_ocv_ee_t *)ctx;
+	if (!ee || !out || slot < 0 || slot >= (int)BATT_OCV_EE_TOTAL_SLOTS) {
+		return BATT_OCV_EE_READ_ERR;
+	}
+	ee->slot_reads[slot]++;
+	if (slot == ee->fail_read_slot &&
+			(ee->fail_read_nth == 0 || ee->slot_reads[slot] == ee->fail_read_nth)) {
+		return BATT_OCV_EE_READ_ERR;
+	}
+	const int idx0 = slot * 2;
+	if (!ee->written[idx0] && !ee->written[idx0 + 1]) {
+		*out = 0U;
+		return BATT_OCV_EE_READ_EMPTY;
+	}
+	*out = ((uint32_t)(ee->written[idx0] ? ee->hw[idx0] : 0U) << 16) |
+			(uint32_t)(ee->written[idx0 + 1] ? ee->hw[idx0 + 1] : 0U);
+	return (ee->written[idx0] && ee->written[idx0 + 1]) ?
+			BATT_OCV_EE_READ_OK : BATT_OCV_EE_READ_PARTIAL;
+}
+
+static bool mock_ocv_ee_write_hw(mock_ocv_ee_t *ee, int hw_idx, uint16_t val) {
+	if (ee->written[hw_idx] && ee->hw[hw_idx] == val) {
+		return true;
+	}
+	if (ee->fail_after_hw >= 0 && ee->hw_writes >= ee->fail_after_hw) {
+		return false;
+	}
+	ee->hw[hw_idx] = val;
+	ee->written[hw_idx] = true;
+	ee->hw_writes++;
+	return true;
+}
+
+static bool mock_ocv_ee_commit(void *ctx, const batt_ocv_ee_op_t *ops, size_t count) {
+	mock_ocv_ee_t *ee = (mock_ocv_ee_t *)ctx;
+	ee->last_op_count = (count <= BATT_OCV_EE_MAX_OPS) ? count : BATT_OCV_EE_MAX_OPS;
+	for (size_t i = 0U; i < ee->last_op_count; i++) {
+		ee->last_ops[i] = ops[i];
+	}
+	for (size_t i = 0U; i < count; i++) {
+		if (ops[i].slot >= BATT_OCV_EE_TOTAL_SLOTS) {
+			return false;
+		}
+		const int hw_idx = (int)ops[i].slot * 2;
+		const uint16_t hi = (uint16_t)(ops[i].val >> 16);
+		const uint16_t lo = (uint16_t)(ops[i].val & 0xFFFFU);
+		if (!mock_ocv_ee_write_hw(ee, hw_idx, hi) ||
+				!mock_ocv_ee_write_hw(ee, hw_idx + 1, lo)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void test_ocv_ee_serialization_and_halfword_power_loss(void) {
+	mock_ocv_ee_t ee;
+	mock_ocv_ee_init(&ee);
+
+	batt_ocv_learn_state_t loaded;
+	bool loaded_en = true;
+	ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			&loaded, &loaded_en, mock_ocv_ee_read, &ee) == BATT_OCV_EE_LOAD_EMPTY);
+	ASSERT_TRUE(!loaded.initialized);
+	ASSERT_TRUE(!loaded_en);
+
+	// Train an aged 12S Li-Ion 20 Ah learner (82% SOH across multiple voltage windows).
+	batt_ocv_learn_state_t lrn_a;
+	batt_ocv_learn_init(&lrn_a, BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f);
+	for (int rep = 0; rep < 8; rep++) {
+		ASSERT_TRUE(batt_ocv_learn_observe(&lrn_a, 4.15f, 3.85f,
+				0.82f * (batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 4.15f) -
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.85f)) * 17.0f));
+		ASSERT_TRUE(batt_ocv_learn_observe(&lrn_a, 3.85f, 3.55f,
+				0.82f * (batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.85f) -
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.55f)) * 17.0f));
+		ASSERT_TRUE(batt_ocv_learn_observe(&lrn_a, 3.55f, 3.25f,
+				0.82f * (batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.55f) -
+				batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.25f)) * 17.0f));
+	}
+
+	ASSERT_TRUE(batt_ocv_ee_ab_save(&lrn_a, true, mock_ocv_ee_read, mock_ocv_ee_commit, &ee));
+	ASSERT_TRUE(ee.hw_writes > 0);
+	const int writes_after_first = ee.hw_writes;
+
+	// Identical payload save is a zero-write no-op.
+	ASSERT_TRUE(batt_ocv_ee_ab_save(&lrn_a, true, mock_ocv_ee_read, mock_ocv_ee_commit, &ee));
+	ASSERT_TRUE(ee.hw_writes == writes_after_first);
+
+	ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			&loaded, &loaded_en, mock_ocv_ee_read, &ee) == BATT_OCV_EE_LOAD_OK);
+	ASSERT_TRUE(loaded.initialized);
+	ASSERT_TRUE(loaded_en);
+	ASSERT_TRUE(loaded.update_count >= 1U);
+	for (int i = 0; i < BATT_OCV_LEARN_BINS; i++) {
+		ASSERT_NEAR(loaded.q[i], lrn_a.q[i], 1e-3f);
+		ASSERT_NEAR(loaded.p[i], lrn_a.p[i], 5e-3f);
+	}
+	batt_ocv_curve_t curve_orig, curve_loaded;
+	ASSERT_TRUE(batt_ocv_learn_export_curve(&lrn_a, true, &curve_orig, NULL));
+	ASSERT_TRUE(batt_ocv_learn_export_curve(&loaded, true, &curve_loaded, NULL));
+	ASSERT_TRUE(curve_loaded.valid);
+	ASSERT_NEAR(curve_loaded.q_total_ah, curve_orig.q_total_ah, 0.02f);
+
+	// Prepare an updated bank (lrn_b) and simulate power loss after EVERY dirty halfword 1..N-1.
+	batt_ocv_learn_state_t lrn_b = lrn_a;
+	ASSERT_TRUE(batt_ocv_learn_observe(&lrn_b, 3.55f, 3.30f,
+			0.78f * (batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.55f) -
+			batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.30f)) * 17.0f));
+	lrn_b.pack_mismatch = true;
+	lrn_b.mismatch_sign = -1;
+
+	// Count total halfword writes for lrn_b update onto a clean clone first.
+	mock_ocv_ee_t ee_probe = ee;
+	ee_probe.hw_writes = 0;
+	ee_probe.fail_after_hw = -1;
+	ASSERT_TRUE(batt_ocv_ee_ab_save(&lrn_b, false, mock_ocv_ee_read, mock_ocv_ee_commit, &ee_probe));
+	const int total_hw = ee_probe.hw_writes;
+	ASSERT_TRUE(total_hw >= 10);
+
+	for (int cut = 1; cut < total_hw; cut++) {
+		mock_ocv_ee_t ee_cut = ee;
+		ee_cut.hw_writes = 0;
+		ee_cut.fail_after_hw = cut;
+		ASSERT_TRUE(!batt_ocv_ee_ab_save(&lrn_b, false, mock_ocv_ee_read, mock_ocv_ee_commit, &ee_cut));
+
+		batt_ocv_learn_state_t rec;
+		bool rec_en = false;
+		ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+				&rec, &rec_en, mock_ocv_ee_read, &ee_cut) == BATT_OCV_EE_LOAD_OK);
+		ASSERT_TRUE(rec_en);
+		ASSERT_TRUE(!rec.pack_mismatch);
+		for (int i = 0; i < BATT_OCV_LEARN_BINS; i++) {
+			ASSERT_NEAR(rec.q[i], loaded.q[i], 1e-6f);
+			ASSERT_NEAR(rec.p[i], loaded.p[i], 1e-6f);
+		}
+	}
+
+	// Completing the second bank save activates lrn_b cleanly (and preserves negative pack_mismatch).
+	ASSERT_TRUE(batt_ocv_ee_ab_save(&lrn_b, false, mock_ocv_ee_read, mock_ocv_ee_commit, &ee));
+	ASSERT_TRUE(ee.last_op_count >= 2U);
+	// Bank 1 was blank, so payload precedes final non-zero CRC commit.
+	ASSERT_TRUE(ee.last_ops[ee.last_op_count - 1U].slot ==
+			(uint16_t)(BATT_OCV_EE_BANK_WORDS + 19U));
+	ASSERT_TRUE(ee.last_ops[ee.last_op_count - 1U].val != 0U);
+	ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			&loaded, &loaded_en, mock_ocv_ee_read, &ee) == BATT_OCV_EE_LOAD_OK);
+	ASSERT_TRUE(!loaded_en);
+	ASSERT_TRUE(loaded.pack_mismatch);
+	ASSERT_TRUE(loaded.mismatch_sign == -1);
+	for (int i = 0; i < BATT_OCV_LEARN_BINS; i++) {
+		ASSERT_NEAR(loaded.q[i], lrn_b.q[i], 1e-3f);
+		ASSERT_NEAR(loaded.p[i], lrn_b.p[i], 5e-3f);
+	}
+
+	// Overwrite ALREADY-POPULATED bank 0 with lrn_c (enabled): verify tag invalidation comes
+	// first, payload/header precede commit, and every intermediate halfword cut recovers lrn_b.
+	batt_ocv_learn_state_t lrn_c = lrn_b;
+	lrn_c.pack_mismatch = false;
+	lrn_c.mismatch_sign = 0;
+	ASSERT_TRUE(batt_ocv_learn_observe(&lrn_c, 3.90f, 3.60f,
+			0.75f * (batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.90f) -
+			batt_soc_ocv_to_soc(BATTERY_TYPE_LIION_3_0__4_2, 3.60f)) * 17.0f));
+
+	mock_ocv_ee_t ee_probe_c = ee;
+	ee_probe_c.hw_writes = 0;
+	ee_probe_c.fail_after_hw = -1;
+	ASSERT_TRUE(batt_ocv_ee_ab_save(&lrn_c, true, mock_ocv_ee_read, mock_ocv_ee_commit, &ee_probe_c));
+	ASSERT_TRUE(ee_probe_c.last_op_count >= 3U);
+	ASSERT_TRUE(ee_probe_c.last_ops[0].slot == 19U);
+	ASSERT_TRUE(ee_probe_c.last_ops[0].val == 0U);
+	for (size_t i = 1U; i < ee_probe_c.last_op_count - 1U; i++) {
+		ASSERT_TRUE(ee_probe_c.last_ops[i].slot < 19U);
+	}
+	ASSERT_TRUE(ee_probe_c.last_ops[ee_probe_c.last_op_count - 1U].slot == 19U);
+	ASSERT_TRUE(ee_probe_c.last_ops[ee_probe_c.last_op_count - 1U].val != 0U);
+	const int total_hw_c = ee_probe_c.hw_writes;
+	ASSERT_TRUE(total_hw_c >= 4);
+
+	for (int cut = 1; cut < total_hw_c; cut++) {
+		mock_ocv_ee_t ee_cut = ee;
+		ee_cut.hw_writes = 0;
+		ee_cut.fail_after_hw = cut;
+		ASSERT_TRUE(!batt_ocv_ee_ab_save(&lrn_c, true, mock_ocv_ee_read, mock_ocv_ee_commit, &ee_cut));
+
+		batt_ocv_learn_state_t rec;
+		bool rec_en = true;
+		ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+				&rec, &rec_en, mock_ocv_ee_read, &ee_cut) == BATT_OCV_EE_LOAD_OK);
+		ASSERT_TRUE(!rec_en);
+		ASSERT_TRUE(rec.pack_mismatch);
+		ASSERT_TRUE(rec.mismatch_sign == -1);
+		for (int i = 0; i < BATT_OCV_LEARN_BINS; i++) {
+			ASSERT_NEAR(rec.q[i], loaded.q[i], 1e-6f);
+			ASSERT_NEAR(rec.p[i], loaded.p[i], 1e-6f);
+		}
+		if (cut == total_hw_c - 1) {
+			// Retrying ab_save directly on a half-written CRC bank succeeds cleanly.
+			mock_ocv_ee_t ee_retry = ee_cut;
+			ee_retry.fail_after_hw = -1;
+			ASSERT_TRUE(batt_ocv_ee_ab_save(&lrn_c, true, mock_ocv_ee_read,
+					mock_ocv_ee_commit, &ee_retry));
+			ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+					&rec, &rec_en, mock_ocv_ee_read, &ee_retry) == BATT_OCV_EE_LOAD_OK);
+			ASSERT_TRUE(rec_en);
+			ASSERT_TRUE(!rec.pack_mismatch);
+		}
+	}
+
+	// Completing third save activates lrn_c in bank 0 while bank 1 still holds lrn_b.
+	ASSERT_TRUE(batt_ocv_ee_ab_save(&lrn_c, true, mock_ocv_ee_read, mock_ocv_ee_commit, &ee));
+	ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			&loaded, &loaded_en, mock_ocv_ee_read, &ee) == BATT_OCV_EE_LOAD_OK);
+	ASSERT_TRUE(loaded_en);
+	ASSERT_TRUE(!loaded.pack_mismatch);
+
+	// Interrupted ab_erase when older bank (bank 1) is enabled and newer bank (bank 0) is disabled
+	// must invalidate the older bank first so interruption never resurrects enabled state.
+	mock_ocv_ee_t ee_erase;
+	mock_ocv_ee_init(&ee_erase);
+	ASSERT_TRUE(batt_ocv_ee_ab_save(&lrn_a, false, mock_ocv_ee_read, mock_ocv_ee_commit, &ee_erase));
+	ASSERT_TRUE(batt_ocv_ee_ab_save(&lrn_b, true, mock_ocv_ee_read, mock_ocv_ee_commit, &ee_erase));
+	ASSERT_TRUE(batt_ocv_ee_ab_save(&lrn_c, false, mock_ocv_ee_read, mock_ocv_ee_commit, &ee_erase));
+	for (int cut = 1; cut <= 3; cut++) {
+		mock_ocv_ee_t ee_cut = ee_erase;
+		ee_cut.hw_writes = 0;
+		ee_cut.fail_after_hw = cut;
+		ASSERT_TRUE(!batt_ocv_ee_ab_erase(mock_ocv_ee_read, mock_ocv_ee_commit, &ee_cut));
+		batt_ocv_learn_state_t rec;
+		bool rec_en = true;
+		batt_ocv_ee_load_res_t res = batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2,
+				12, 20.0f, &rec, &rec_en, mock_ocv_ee_read, &ee_cut);
+		ASSERT_TRUE(res != BATT_OCV_EE_LOAD_OK || !rec_en);
+	}
+
+	// Verify ab_erase retains scan tag status without re-reading tags (single read per tag slot)
+	// and erases older bank 1 before newer bank 0.
+	mock_ocv_ee_t ee_erase_cnt = ee_erase;
+	memset(ee_erase_cnt.slot_reads, 0, sizeof(ee_erase_cnt.slot_reads));
+	ASSERT_TRUE(batt_ocv_ee_ab_erase(mock_ocv_ee_read, mock_ocv_ee_commit, &ee_erase_cnt));
+	ASSERT_TRUE(ee_erase_cnt.slot_reads[19] == 1);
+	ASSERT_TRUE(ee_erase_cnt.slot_reads[BATT_OCV_EE_BANK_WORDS + 19U] == 1);
+	ASSERT_TRUE(ee_erase_cnt.last_op_count == 2U);
+	ASSERT_TRUE(ee_erase_cnt.last_ops[0].slot == (uint16_t)(BATT_OCV_EE_BANK_WORDS + 19U));
+	ASSERT_TRUE(ee_erase_cnt.last_ops[1].slot == 19U);
+
+	// Single failed payload OR tag read on either bank must abort ab_erase, ab_save, & ab_load
+	// cleanly without clearing newer bank alone or resurrecting an older enabled model.
+	// Here ee_read_fail has bank 0 = newer disabled (seq 3) and bank 1 = older enabled (seq 2).
+	mock_ocv_ee_t ee_read_fail = ee_erase;
+	ee_read_fail.fail_read_slot = 5;
+	ASSERT_TRUE(!batt_ocv_ee_ab_save(&lrn_b, true, mock_ocv_ee_read, mock_ocv_ee_commit, &ee_read_fail));
+	ASSERT_TRUE(!batt_ocv_ee_ab_erase(mock_ocv_ee_read, mock_ocv_ee_commit, &ee_read_fail));
+	ee_read_fail.fail_read_slot = (int)BATT_OCV_EE_BANK_WORDS + 19; // older bank tag slot (slot 39)
+	ASSERT_TRUE(!batt_ocv_ee_ab_save(&lrn_b, true, mock_ocv_ee_read, mock_ocv_ee_commit, &ee_read_fail));
+	ASSERT_TRUE(!batt_ocv_ee_ab_erase(mock_ocv_ee_read, mock_ocv_ee_commit, &ee_read_fail));
+	ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			&loaded, &loaded_en, mock_ocv_ee_read, &ee_read_fail) == BATT_OCV_EE_LOAD_IO_ERR);
+	ASSERT_TRUE(!loaded_en);
+
+	// Make bank 1 newer enabled (seq 4) and bank 0 older enabled (seq 2); READ_ERR on newer bank
+	// tag (slot 39) must return LOAD_IO_ERR with enabled=false, never resurrecting bank 0.
+	mock_ocv_ee_t ee_newer_err;
+	mock_ocv_ee_init(&ee_newer_err);
+	ASSERT_TRUE(batt_ocv_ee_ab_save(&lrn_a, true, mock_ocv_ee_read, mock_ocv_ee_commit, &ee_newer_err));
+	ASSERT_TRUE(batt_ocv_ee_ab_save(&lrn_c, false, mock_ocv_ee_read, mock_ocv_ee_commit, &ee_newer_err));
+	ee_newer_err.fail_read_slot = (int)BATT_OCV_EE_BANK_WORDS + 19; // newer disabled bank (slot 39)
+	loaded_en = true;
+	ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			&loaded, &loaded_en, mock_ocv_ee_read, &ee_newer_err) == BATT_OCV_EE_LOAD_IO_ERR);
+	ASSERT_TRUE(!loaded_en);
+
+	// Identical save deduplicates using the bank words read during discovery (single read
+	// of slot 0, zero writes), and a READ_ERR on slot 0 aborts with zero writes.
+	mock_ocv_ee_t ee_dedup = ee; // bank 0 holds lrn_c (enabled) as latest
+	const int writes_before_dedup = ee_dedup.hw_writes;
+	memset(ee_dedup.slot_reads, 0, sizeof(ee_dedup.slot_reads));
+	ASSERT_TRUE(batt_ocv_ee_ab_save(&lrn_c, true, mock_ocv_ee_read, mock_ocv_ee_commit, &ee_dedup));
+	ASSERT_TRUE(ee_dedup.hw_writes == writes_before_dedup);
+	ASSERT_TRUE(ee_dedup.slot_reads[0] == 1);
+
+	mock_ocv_ee_t ee_cmp_err = ee;
+	const int writes_before_cmp_err = ee_cmp_err.hw_writes;
+	memset(ee_cmp_err.slot_reads, 0, sizeof(ee_cmp_err.slot_reads));
+	ee_cmp_err.fail_read_slot = 0;
+	ee_cmp_err.fail_read_nth = 1;
+	ASSERT_TRUE(!batt_ocv_ee_ab_save(&lrn_c, true, mock_ocv_ee_read, mock_ocv_ee_commit, &ee_cmp_err));
+	ASSERT_TRUE(ee_cmp_err.hw_writes == writes_before_cmp_err);
+
+	ee_read_fail.fail_read_slot = -1;
+	ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			&loaded, &loaded_en, mock_ocv_ee_read, &ee_read_fail) == BATT_OCV_EE_LOAD_OK);
+	ASSERT_TRUE(!loaded_en);
+
+	// 20-bit sequence wrap-around (0xFFFFF -> 1) selects newly saved bank and rejects seq 0.
+	mock_ocv_ee_t ee_wrap;
+	mock_ocv_ee_init(&ee_wrap);
+	uint32_t wrap_words[BATT_OCV_EE_BANK_WORDS];
+	batt_ocv_ee_encode_bank(&lrn_a, false, BATT_OCV_EE_SEQ_MASK, wrap_words);
+	for (uint16_t i = 0U; i < BATT_OCV_EE_BANK_WORDS; i++) {
+		batt_ocv_ee_op_t op = { .slot = i, .val = wrap_words[i] };
+		ASSERT_TRUE(mock_ocv_ee_commit(&ee_wrap, &op, 1U));
+	}
+	ASSERT_TRUE(batt_ocv_ee_ab_save(&lrn_b, true, mock_ocv_ee_read, mock_ocv_ee_commit, &ee_wrap));
+	uint32_t seq_after = 0U;
+	uint32_t bank1_words[BATT_OCV_EE_BANK_WORDS];
+	for (int i = 0; i < (int)BATT_OCV_EE_BANK_WORDS; i++) {
+		ASSERT_TRUE(mock_ocv_ee_read(&ee_wrap, (int)BATT_OCV_EE_BANK_WORDS + i,
+				&bank1_words[i]) == BATT_OCV_EE_READ_OK);
+	}
+	ASSERT_TRUE(batt_ocv_ee_decode_bank(bank1_words, &loaded, &loaded_en, &seq_after));
+	ASSERT_TRUE(seq_after == 1U);
+	ASSERT_TRUE(loaded_en);
+	ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			&loaded, &loaded_en, mock_ocv_ee_read, &ee_wrap) == BATT_OCV_EE_LOAD_OK);
+	ASSERT_TRUE(loaded_en);
+	ASSERT_TRUE(loaded.pack_mismatch);
+
+	// Single bit flip in active bank (bank 0) falls back seamlessly to intact bank 1 (lrn_b).
+	mock_ocv_ee_t ee_corrupt = ee;
+	ee_corrupt.hw[8U] ^= 0x0001U;
+	ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			&loaded, &loaded_en, mock_ocv_ee_read, &ee_corrupt) == BATT_OCV_EE_LOAD_OK);
+	ASSERT_TRUE(!loaded_en);
+	ASSERT_TRUE(loaded.pack_mismatch);
+
+	// Corrupting bank 1 CRC as well forces clean EMPTY fallback.
+	ee_corrupt.hw[(BATT_OCV_EE_BANK_WORDS + 19U) * 2U] ^= 0x8000U;
+	ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			&loaded, &loaded_en, mock_ocv_ee_read, &ee_corrupt) == BATT_OCV_EE_LOAD_EMPTY);
+
+	// Pack fingerprint mismatches (chemistry, cells, ah_config) return MISMATCH cleanly.
+	ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIIRON_2_6__3_6, 12, 20.0f,
+			&loaded, &loaded_en, mock_ocv_ee_read, &ee) == BATT_OCV_EE_LOAD_MISMATCH);
+	ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 14, 20.0f,
+			&loaded, &loaded_en, mock_ocv_ee_read, &ee) == BATT_OCV_EE_LOAD_MISMATCH);
+	ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 15.0f,
+			&loaded, &loaded_en, mock_ocv_ee_read, &ee) == BATT_OCV_EE_LOAD_MISMATCH);
+
+	// Find a sequence whose raw CRC32 has a zero 16-bit halfword and verify non-zero fixing.
+	uint32_t raw_words[BATT_OCV_EE_BANK_WORDS];
+	uint32_t zero_hw_seq = 0U;
+	for (uint32_t s = 1U; s < 300000U; s++) {
+		batt_ocv_ee_encode_bank(&lrn_a, true, s, raw_words);
+		uint8_t buf[76];
+		for (int i = 0; i < 19; i++) {
+			buf[4 * i + 0] = (uint8_t)(raw_words[i] & 0xFFU);
+			buf[4 * i + 1] = (uint8_t)((raw_words[i] >> 8) & 0xFFU);
+			buf[4 * i + 2] = (uint8_t)((raw_words[i] >> 16) & 0xFFU);
+			buf[4 * i + 3] = (uint8_t)((raw_words[i] >> 24) & 0xFFU);
+		}
+		uint32_t raw_crc = crc32_with_init(buf, sizeof(buf), 0x4F435631U);
+		if ((raw_crc & 0xFFFFU) == 0U || (raw_crc >> 16) == 0U) {
+			zero_hw_seq = s;
+			break;
+		}
+	}
+	ASSERT_TRUE(zero_hw_seq > 0U);
+	ASSERT_TRUE((raw_words[19] & 0xFFFFU) != 0U && (raw_words[19] >> 16) != 0U);
+	ASSERT_TRUE(batt_ocv_ee_decode_bank(raw_words, &loaded, &loaded_en, NULL));
+	uint32_t half_tamper[BATT_OCV_EE_BANK_WORDS];
+	memcpy(half_tamper, raw_words, sizeof(raw_words));
+	half_tamper[19] &= 0xFFFF0000U;
+	ASSERT_TRUE(!batt_ocv_ee_decode_bank(half_tamper, &loaded, &loaded_en, NULL));
+	memcpy(half_tamper, raw_words, sizeof(raw_words));
+	half_tamper[19] &= 0x0000FFFFU;
+	ASSERT_TRUE(!batt_ocv_ee_decode_bank(half_tamper, &loaded, &loaded_en, NULL));
+
+	// Encode/decode rejects tampered window voltages even when CRC matches, and rejects seq 0.
+	raw_words[2] ^= 0x00010000U; // tamper v_max_mv
+	{
+		uint8_t buf[76];
+		for (int i = 0; i < 19; i++) {
+			buf[4 * i + 0] = (uint8_t)(raw_words[i] & 0xFFU);
+			buf[4 * i + 1] = (uint8_t)((raw_words[i] >> 8) & 0xFFU);
+			buf[4 * i + 2] = (uint8_t)((raw_words[i] >> 16) & 0xFFU);
+			buf[4 * i + 3] = (uint8_t)((raw_words[i] >> 24) & 0xFFU);
+		}
+		uint32_t rc = crc32_with_init(buf, sizeof(buf), 0x4F435631U);
+		if ((rc & 0xFFFFU) == 0U) rc |= 1U;
+		if ((rc >> 16) == 0U) rc |= 0x10000U;
+		raw_words[19] = rc;
+	}
+	ASSERT_TRUE(!batt_ocv_ee_decode_bank(raw_words, &loaded, &loaded_en, NULL));
+
+	batt_ocv_ee_encode_bank(&lrn_a, true, 1U, raw_words);
+	raw_words[1] &= 0x0FFFU; // force seq = 0 with valid recomputed CRC
+	{
+		uint8_t buf[76];
+		for (int i = 0; i < 19; i++) {
+			buf[4 * i + 0] = (uint8_t)(raw_words[i] & 0xFFU);
+			buf[4 * i + 1] = (uint8_t)((raw_words[i] >> 8) & 0xFFU);
+			buf[4 * i + 2] = (uint8_t)((raw_words[i] >> 16) & 0xFFU);
+			buf[4 * i + 3] = (uint8_t)((raw_words[i] >> 24) & 0xFFU);
+		}
+		uint32_t rc = crc32_with_init(buf, sizeof(buf), 0x4F435631U);
+		if ((rc & 0xFFFFU) == 0U) rc |= 1U;
+		if ((rc >> 16) == 0U) rc |= 0x10000U;
+		raw_words[19] = rc;
+	}
+	ASSERT_TRUE(!batt_ocv_ee_decode_bank(raw_words, &loaded, &loaded_en, NULL));
+
+	// Erase clears both A/B banks and subsequent erases are no-ops.
+	ASSERT_TRUE(batt_ocv_ee_ab_erase(mock_ocv_ee_read, mock_ocv_ee_commit, &ee));
+	ASSERT_TRUE(batt_ocv_ee_ab_load(BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f,
+			&loaded, &loaded_en, mock_ocv_ee_read, &ee) == BATT_OCV_EE_LOAD_EMPTY);
+	const int writes_erased = ee.hw_writes;
+	ASSERT_TRUE(batt_ocv_ee_ab_erase(mock_ocv_ee_read, mock_ocv_ee_commit, &ee));
+	ASSERT_TRUE(ee.hw_writes == writes_erased);
+}
+
+static void test_ocv_ee_wear_delta_hysteresis(void) {
+	batt_ocv_learn_state_t a, b;
+	batt_ocv_learn_init(&a, BATTERY_TYPE_LIION_3_0__4_2, 12, 20.0f);
+	b = a;
+
+	// Prior -> tiny noise below thresholds does not trigger auto-save.
+	ASSERT_TRUE(!batt_ocv_ee_significant_delta(&a, true, &b, true));
+	b.q[10] += 0.005f * a.q_usable;
+	b.p[10] -= 0.005f;
+	ASSERT_TRUE(!batt_ocv_ee_significant_delta(&a, true, &b, true));
+
+	// Enable/disable toggle, pack mismatch, bin shift >= 1%, total shift >= 1.5%, or conf >= 2% trigger.
+	ASSERT_TRUE(batt_ocv_ee_significant_delta(&a, false, &a, true));
+	b = a;
+	b.pack_mismatch = true;
+	ASSERT_TRUE(batt_ocv_ee_significant_delta(&a, true, &b, true));
+	b = a;
+	b.q[10] += 0.011f * a.q_usable;
+	ASSERT_TRUE(batt_ocv_ee_significant_delta(&a, true, &b, true));
+	b = a;
+	for (int i = 0; i < BATT_OCV_LEARN_BINS; i++) {
+		b.q[i] += 0.001f * a.q_usable; // +2.0% sum while each bin < 1%
+	}
+	ASSERT_TRUE(batt_ocv_ee_significant_delta(&a, true, &b, true));
+	b = a;
+	b.p[5] -= 0.025f;
+	ASSERT_TRUE(batt_ocv_ee_significant_delta(&a, true, &b, true));
+}
+
 int main(void) {
 	test_liion_ocv_curve_and_bounds();
 	test_lifepo4_ocv_curve_and_plateau();
@@ -2737,6 +3198,8 @@ int main(void) {
 	test_ocv_curve_export_and_batt_soc_substitution();
 	test_ocv_curve_snapshot_concurrency_tsan();
 	test_ocv_fw_audit_fixes();
+	test_ocv_ee_serialization_and_halfword_power_loss();
+	test_ocv_ee_wear_delta_hysteresis();
 	if (g_failures > 0) {
 		fprintf(stderr, "batt_soc tests FAILED (%d failures)\n", g_failures);
 		return 1;

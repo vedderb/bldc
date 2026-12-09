@@ -26,6 +26,7 @@
 #include "utils_sys.h"
 #include "mc_interface.h"
 #include "timeout.h"
+#include "shutdown.h"
 #include "hw.h"
 #include "crc.h"
 #include "buffer.h"
@@ -134,10 +135,6 @@ uint16_t flash_helper_erase_new_app(uint32_t new_app_size) {
 	lispif_stop();
 #endif
 
-	FLASH_Unlock();
-	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
-
 	new_app_size += flash_addr[NEW_APP_BASE];
 
 	mc_interface_ignore_input_both(5000);
@@ -147,8 +144,12 @@ uint16_t flash_helper_erase_new_app(uint32_t new_app_size) {
 		return 100;
 	}
 
+	SHUTDOWN_SET_SAMPLING_DISABLED(true);
 	utils_sys_lock_cnt();
 	timeout_configure_IWDT_slowest();
+	FLASH_Unlock();
+	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
+			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
 	for (int i = 0;i < NEW_APP_SECTORS;i++) {
 		if (new_app_size > flash_addr[NEW_APP_BASE + i]) {
@@ -158,6 +159,7 @@ uint16_t flash_helper_erase_new_app(uint32_t new_app_size) {
 				timeout_configure_IWDT();
 				mc_interface_ignore_input_both(5000);
 				utils_sys_unlock_cnt();
+				SHUTDOWN_SET_SAMPLING_DISABLED(false);
 				return res;
 			}
 		} else {
@@ -169,6 +171,7 @@ uint16_t flash_helper_erase_new_app(uint32_t new_app_size) {
 	timeout_configure_IWDT();
 	mc_interface_ignore_input_both(100);
 	utils_sys_unlock_cnt();
+	SHUTDOWN_SET_SAMPLING_DISABLED(false);
 
 	return FLASH_COMPLETE;
 }
@@ -266,6 +269,7 @@ void flash_helper_jump_to_bootloader(void) {
 	palSetPadMode(HW_UART_RX_PORT, HW_UART_RX_PIN, PAL_MODE_INPUT);
 
 	// Disable watchdog
+	SHUTDOWN_SET_SAMPLING_DISABLED(true);
 	timeout_configure_IWDT_slowest();
 
 	chSysDisable();
@@ -412,10 +416,6 @@ uint32_t flash_helper_app_crc(void) {
 }
 
 static uint16_t erase_sector(uint32_t sector) {
-	FLASH_Unlock();
-	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
-
 	mc_interface_ignore_input_both(5000);
 	mc_interface_release_motor_override_both();
 
@@ -423,8 +423,12 @@ static uint16_t erase_sector(uint32_t sector) {
 		return 100;
 	}
 
+	SHUTDOWN_SET_SAMPLING_DISABLED(true);
 	utils_sys_lock_cnt();
 	timeout_configure_IWDT_slowest();
+	FLASH_Unlock();
+	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
+			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
 	uint16_t res = FLASH_EraseSector(sector, ERASE_VOLTAGE_RANGE);
 
@@ -432,14 +436,11 @@ static uint16_t erase_sector(uint32_t sector) {
 	timeout_configure_IWDT();
 	mc_interface_ignore_input_both(100);
 	utils_sys_unlock_cnt();
+	SHUTDOWN_SET_SAMPLING_DISABLED(false);
 	return res;
 }
 
 static uint16_t write_data(uint32_t base, uint8_t *data, uint32_t len) {
-	FLASH_Unlock();
-	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
-
 	mc_interface_ignore_input_both(5000);
 	mc_interface_release_motor_override_both();
 
@@ -447,8 +448,12 @@ static uint16_t write_data(uint32_t base, uint8_t *data, uint32_t len) {
 		return 100;
 	}
 
+	SHUTDOWN_SET_SAMPLING_DISABLED(true);
 	utils_sys_lock_cnt();
 	timeout_configure_IWDT_slowest();
+	FLASH_Unlock();
+	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
+			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
 	for (uint32_t i = 0;i < len;i++) {
 		uint16_t res = FLASH_ProgramByte(base + i, data[i]);
@@ -457,6 +462,7 @@ static uint16_t write_data(uint32_t base, uint8_t *data, uint32_t len) {
 			timeout_configure_IWDT();
 			mc_interface_ignore_input_both(5000);
 			utils_sys_unlock_cnt();
+			SHUTDOWN_SET_SAMPLING_DISABLED(false);
 			return res;
 		}
 	}
@@ -465,6 +471,7 @@ static uint16_t write_data(uint32_t base, uint8_t *data, uint32_t len) {
 	timeout_configure_IWDT();
 	mc_interface_ignore_input_both(100);
 	utils_sys_unlock_cnt();
+	SHUTDOWN_SET_SAMPLING_DISABLED(false);
 
 	return FLASH_COMPLETE;
 }
