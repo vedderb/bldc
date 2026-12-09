@@ -70,7 +70,8 @@ static bool write_byte(lbm_flat_value_t *v, uint8_t b) {
 static bool write_bytes(lbm_flat_value_t *v, uint8_t *data,lbm_uint num_bytes) {
   bool res = false;
   if (v->buf_size >= v->buf_pos + num_bytes) {
-    memcpy(v->buf + v->buf_pos, data, num_bytes);
+    // data may be NULL for a zero-length array; memcpy on NULL is UB even for 0 bytes.
+    if (num_bytes > 0) memcpy(v->buf + v->buf_pos, data, num_bytes);
     v->buf_pos += num_bytes;
     res = true;
   }
@@ -256,6 +257,9 @@ int lbm_get_max_flatten_depth(void) {
 }
 
 static void flatten_error(jmp_buf jb, int val) {
+  // Error codes are negative. longjmp(jb, 0) would make setjmp return 1,
+  // which flatten_value_size would report as a valid size of 1 byte.
+  if (val >= 0) val = FLATTEN_VALUE_ERROR_FATAL;
   longjmp(jb, val);
 }
 
@@ -360,9 +364,9 @@ static int flatten_value_size_internal(jmp_buf jb, lbm_value v, int depth, bool 
     // Platform dependent size.
     // TODO: Something needs to be done to these inconsistencies.
     lbm_int s = lbm_heap_array_get_size(v);
-    if (s > 0)
+    if (s >= 0) // zero-length byte arrays are valid
       return 1 + 4 + (int)s;
-    flatten_error(jb, (int)s);
+    flatten_error(jb, FLATTEN_VALUE_ERROR_ARRAY);
   } return 0; // already terminated with error
   default:
     return FLATTEN_VALUE_ERROR_CANNOT_BE_FLATTENED;
@@ -471,12 +475,12 @@ int flatten_value_c(lbm_flat_value_t *fv, lbm_value v) {
   case LBM_TYPE_ARRAY: {
     lbm_int s = lbm_heap_array_get_size(v);
     const uint8_t *d = lbm_heap_array_get_data_ro(v);
-    if (s > 0 && d != NULL) {
-      if (f_lbm_array(fv, (uint32_t)s, (uint8_t*)d)) {
-        return FLATTEN_VALUE_OK;
-      }
-    } else {
+    // Zero-length byte arrays are valid (d == NULL); only broken arrays are errors.
+    if (s < 0 || (s > 0 && d == NULL)) {
       return FLATTEN_VALUE_ERROR_ARRAY;
+    }
+    if (f_lbm_array(fv, (uint32_t)s, (uint8_t*)d)) {
+      return FLATTEN_VALUE_OK;
     }
   }break;
   default:
@@ -528,14 +532,9 @@ lbm_value flatten_value(lbm_value v) {
       return ENC_SYM_MERROR;
     }
 
-    if (flatten_value_c(&fv, v) == FLATTEN_VALUE_OK) {
-      // it would be wasteful to run finish_flatten here.
-      r = true;
-    } else {
-      r = false;
-    }
-
-    if (r)  {
+    // it would be wasteful to run finish_flatten here.
+    int fv_r = flatten_value_c(&fv, v);
+    if (fv_r == FLATTEN_VALUE_OK)  {
       // lift flat_value
       array->data = (lbm_uint*)fv.buf;
       array->size = fv.buf_size;
@@ -543,6 +542,10 @@ lbm_value flatten_value(lbm_value v) {
       array_cell = lbm_set_ptr_type(array_cell, LBM_TYPE_ARRAY);
       return array_cell;
     }
+    // Report the error from the write pass, not the size from the size pass.
+    lbm_free(fv.buf);
+    lbm_free(array);
+    required_mem = fv_r;
   }
   lbm_set_car_and_cdr(array_cell, ENC_SYM_NIL, ENC_SYM_NIL);
   return handle_flatten_error(required_mem);
@@ -773,7 +776,8 @@ static int lbm_unflatten_value_atom(lbm_flat_value_t *v, lbm_value *res) {
       if (lbm_heap_allocate_array(res, num_elt)) {
         lbm_array_header_t *arr = (lbm_array_header_t*)lbm_car(*res);
         lbm_uint num_bytes = num_elt;
-        memcpy(arr->data, v->buf + v->buf_pos, num_bytes);
+        // A zero-length array has data == NULL; memcpy on NULL is UB even for 0 bytes.
+        if (num_bytes > 0) memcpy(arr->data, v->buf + v->buf_pos, num_bytes);
         v->buf_pos += num_bytes;
       } else {
         return UNFLATTEN_GC_RETRY;

@@ -30,6 +30,7 @@ LISPBM_SRC = $(LISPBM)/src/env.c \
              $(LISPBM)/src/extensions.c \
              $(LISPBM)/src/lispbm.c \
              $(LISPBM)/src/eval_cps.c \
+             $(LISPBM)/src/eval_bc.c \
              $(LISPBM)/src/lbm_c_interop.c \
              $(LISPBM)/src/lbm_custom_type.c \
              $(LISPBM)/src/lbm_channel.c \
@@ -59,6 +60,9 @@ LISPBM_SRC = $(LISPBM)/src/env.c \
 
 LISPBM_H = $(LISPBM)/include/env.h \
            $(LISPBM)/include/eval_cps.h \
+           $(LISPBM)/include/eval_cps_internal.h \
+           $(LISPBM)/include/eval_bc.h \
+           $(LISPBM)/include/lbm_bc_format.h \
            $(LISPBM)/include/extensions.h \
            $(LISPBM)/include/fundamental.h \
            $(LISPBM)/include/heap.h \
@@ -98,7 +102,18 @@ LISPBM_H = $(LISPBM)/include/env.h \
            $(LISPBM)/include/extensions/tinyml_extensions.h \
 	   $(LISPBM_UTILS_H)
 
-LISPBM_INC = -I$(LISPBM)/include \
+## On-device bytecode compiler (LBM_USE_BC_COMPILER, needs LBM_USE_BYTECODE).
+## Add these to the build only when the feature is used.
+LISPBM_BC_COMPILER_SRC = $(LISPBM)/utils/lbmc/lbmc.c \
+                         $(LISPBM)/utils/lbmc/lbmc_builtins.c \
+                         $(LISPBM)/utils/lbmc/lbmc_number.c \
+                         $(LISPBM)/utils/lbmc/lbmc_peephole.c \
+                         $(LISPBM)/utils/lbmc/lbmc_rules.c \
+                         $(LISPBM)/utils/lbmc/lbmc_disasm.c \
+                         $(LISPBM)/src/extensions/bc_compile_extensions.c
+
+LISPBM_INC = -I$(LISPBM)/utils/lbmc \
+             -I$(LISPBM)/include \
              -I$(LISPBM)/include/extensions \
              -I$(LISPBM)/src \
              -I$(LISPBM)/utils

@@ -39,6 +39,7 @@
 #endif
 
 #include "extensions/array_extensions.h"
+#include "extensions/bc_compile_extensions.h"
 #include "extensions/string_extensions.h"
 #include "extensions/math_extensions.h"
 #include "extensions/runtime_extensions.h"
@@ -59,6 +60,10 @@ void moons_model_register(void); // tinyml/moons/moons_adapter.c
 
 #ifdef WITH_VESC
 #include "vesc_extension_stubs.h"
+#endif
+
+#ifdef WITH_SOCKETCAN
+#include "lbm_socketcan.h"
 #endif
 
 #ifdef WITH_CURL
@@ -1558,6 +1563,12 @@ lbm_value ext_image_save(lbm_value *args, lbm_uint argn) {
       if (lbm_is_cons(binding) && lbm_car(binding) == ENC_SYM_CLOSURE) {
         goto image_has_main;
       }
+#ifdef LBM_USE_BYTECODE
+      // A compiled main is a function too.
+      if (lbm_is_cons(binding) && lbm_car(binding) == ENC_SYM_BYTECODE) {
+        goto image_has_main;
+      }
+#endif
     }
   }
   lbm_set_error_reason("No main function in image\n");
@@ -1873,6 +1884,9 @@ int init_exts(void) {
   lbm_tiny3d_extensions_init();
   lbm_mutex_extensions_init();
   lbm_dyn_lib_init();
+#ifdef LBM_USE_BC_COMPILER
+  lbm_bc_compile_extensions_init();
+#endif
   lbm_ttf_extensions_init();
   lbm_random_extensions_init();
   lbm_dsp_extensions_init();
@@ -1961,6 +1975,11 @@ int init_exts(void) {
 
 #ifdef WITH_VESC
   load_vesc_extension_stubs();
+#endif
+
+#ifdef WITH_SOCKETCAN
+  // After the VESC stubs so the real CAN functions override them.
+  lbm_socketcan_load_extensions();
 #endif
 
   if (lbm_get_num_extensions() < lbm_get_max_extensions()) {

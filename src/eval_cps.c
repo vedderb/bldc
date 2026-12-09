@@ -41,6 +41,11 @@
   4. The error_ctx/error_at_ctx functions are static.
   5. The ERROR_CTX/ERROR_AT_CTX/READ_ERROR_CTX macros are only called in
      static functions.
+     Exception: with LBM_USE_BYTECODE, eval_bc.c raises errors through
+     lbm_eval_error (eval_cps_internal.h). eval_bc.c is part of the
+     evaluator and its entry points are only reached from
+     continuations and application code in this file, so every
+     call-chain leading to a longjmp still originates in lbm_run_eval().
      TODO Check static functions that call ERROR_CTX are not called by any
       non-static function, The only call-chain that leads to a longjmp must
       originate in lbm_run_eval().
@@ -81,6 +86,10 @@
 #include "platform_mutex.h"
 #include "platform_timestamp.h"
 #include "lbm_flat_value.h"
+#include "eval_cps_internal.h"
+#ifdef LBM_USE_BYTECODE
+#include "eval_bc.h"
+#endif
 
 #include <setjmp.h>
 #include <stdarg.h>
@@ -163,7 +172,12 @@ static jmp_buf error_jmp_buf;
 #define READ_APPEND_ARRAY          CONTINUATION(50)
 #define LOOP_ENV_PREP              CONTINUATION(51)
 #define READ_NEXT_TOKEN_GRAB_ROW   CONTINUATION(52)
+#ifdef LBM_USE_BYTECODE
+// Bytecode continuations (53..55) are defined in eval_cps_internal.h
+#define NUM_CONTINUATIONS          (53 + LBM_BC_NUM_CONTINUATIONS)
+#else
 #define NUM_CONTINUATIONS          53
+#endif
 
 #define FM_NEED_GC       -1
 #define FM_NO_MATCH      -2
@@ -2880,6 +2894,14 @@ static void apply_read(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
   apply_read_base(args,nargs,ctx,false,false);
 }
 
+static inline bool is_spawnable(lbm_value v) {
+#ifdef LBM_USE_BYTECODE
+  return lbm_is_closure(v) || lbm_bc_is_bytecode(v);
+#else
+  return lbm_is_closure(v);
+#endif
+}
+
 static void apply_spawn_base(lbm_value *args, lbm_uint nargs, eval_context_t *ctx, uint32_t context_flags) {
 
   lbm_uint stack_size = EVAL_CPS_DEFAULT_STACK_SIZE;
@@ -2889,22 +2911,22 @@ static void apply_spawn_base(lbm_value *args, lbm_uint nargs, eval_context_t *ct
   // (spawn opt-name opt-stack-size closure arg1 ... argN)
 
   if (nargs >= 1 &&
-      lbm_is_closure(args[0])) {
+      is_spawnable(args[0])) {
     closure_pos = 0;
   } else if (nargs >= 2 &&
       lbm_is_number(args[0]) &&
-      lbm_is_closure(args[1])) {
+      is_spawnable(args[1])) {
     stack_size = lbm_dec_as_u32(args[0]);
     closure_pos = 1;
   } else if (nargs >= 2 &&
              lbm_is_array_r(args[0]) &&
-             lbm_is_closure(args[1])) {
+             is_spawnable(args[1])) {
     name = lbm_dec_str(args[0]);
     closure_pos = 1;
   } else if (nargs >= 3 &&
              lbm_is_array_r(args[0]) &&
              lbm_is_number(args[1]) &&
-             lbm_is_closure(args[2])) {
+             is_spawnable(args[2])) {
     stack_size = lbm_dec_as_u32(args[1]);
     closure_pos = 2;
     name = lbm_dec_str(args[0]);
@@ -2915,6 +2937,28 @@ static void apply_spawn_base(lbm_value *args, lbm_uint nargs, eval_context_t *ct
       ERROR_AT_CTX(ENC_SYM_TERROR,ENC_SYM_SPAWN);
   }
 
+#ifdef LBM_USE_BYTECODE
+  if (lbm_bc_is_bytecode(args[closure_pos])) {
+    // Program: ((bytecode ...) 'a1 ... 'aN). The bytecode object
+    // evaluates to itself and is then applied to the quoted arguments.
+    // Arguments are still on the stack and thus GC roots.
+    lbm_value app = ENC_SYM_NIL;
+    for (lbm_uint i = nargs; i > closure_pos + 1; i --) {
+      lbm_value q = cons_with_gc(args[i - 1], ENC_SYM_NIL, app);
+      q = cons_with_gc(ENC_SYM_QUOTE, q, app);
+      app = cons_with_gc(q, app, ENC_SYM_NIL);
+    }
+    app = cons_with_gc(args[closure_pos], app, ENC_SYM_NIL);
+    stack_drop(ctx, (unsigned int)nargs+1);
+    lbm_value program = cons_with_gc(app, ENC_SYM_NIL, ENC_SYM_NIL);
+    lbm_cid cid = lbm_create_ctx_parent(program, ENC_SYM_NIL, stack_size,
+                                        lbm_get_current_cid(), context_flags, name);
+    ctx->r = lbm_enc_i(cid);
+    ctx->app_cont = true;
+    if (cid == -1) ERROR_CTX(ENC_SYM_MERROR);
+    return;
+  }
+#endif
   lbm_value cl0, cl1, cl2;
   lbm_value cl = get_cdr(args[closure_pos]);
   EXTRACT(cl, cl0); // CLO_PARAMS
@@ -3158,7 +3202,6 @@ static void apply_map(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
     cell->cdr = ENC_SYM_NIL;
 
     appli_cell->car = f;
-
 
     lbm_value elt = cons_with_gc(ctx->r, ENC_SYM_NIL, appli);
     sptr[0] = t;     // reuse stack space
@@ -3570,6 +3613,27 @@ static void call_fptr(lbm_value (*fptr)(lbm_value *, lbm_uint), lbm_value *args,
 /* Application of function that takes arguments    */
 /* passed over the stack.                          */
 
+// If the extension that was just called requested blocking, block the
+// running context and return true.
+static bool handle_blocking_extension(void) {
+  if (!blocking_extension) return false;
+  blocking_extension = false;
+  if (is_atomic) {
+    // Check atomic_error explicitly so that the mutex
+    // can be released if there is an error.
+    lbm_mutex_unlock(&blocking_extension_mutex);
+    atomic_error();
+  }
+  if (blocking_extension_timeout) {
+    blocking_extension_timeout = false;
+    block_current_ctx(LBM_THREAD_STATE_TIMEOUT, blocking_extension_timeout_us,true);
+  } else {
+    block_current_ctx(LBM_THREAD_STATE_BLOCKED, 0,true);
+  }
+  lbm_mutex_unlock(&blocking_extension_mutex);
+  return true;
+}
+
 static void application(eval_context_t *ctx, lbm_value *fun_args, lbm_uint arg_count) {
   /* If arriving here, we know that the fun is a symbol.
    *  and can be a built in operation or an extension.
@@ -3582,22 +3646,7 @@ static void application(eval_context_t *ctx, lbm_value *fun_args, lbm_uint arg_c
   switch (fun_kind) {
   case SYMBOL_KIND_EXTENSION:
     call_fptr(extension_table[SYMBOL_IX(fun_val)].fptr, fun_args, arg_count, ctx);
-    if (blocking_extension) {
-      blocking_extension = false;
-      if (is_atomic) {
-        // Check atomic_error explicitly so that the mutex
-        // can be released if there is an error.
-        lbm_mutex_unlock(&blocking_extension_mutex);
-        atomic_error();
-      }
-      if (blocking_extension_timeout) {
-        blocking_extension_timeout = false;
-        block_current_ctx(LBM_THREAD_STATE_TIMEOUT, blocking_extension_timeout_us,true);
-      } else {
-        block_current_ctx(LBM_THREAD_STATE_BLOCKED, 0,true);
-      }
-      lbm_mutex_unlock(&blocking_extension_mutex);
-    }
+    (void)handle_blocking_extension();
     break;
   case SYMBOL_KIND_FUNDAMENTAL:
     call_fptr(fundamental_table[SYMBOL_IX(fun_val)], fun_args, arg_count, ctx);
@@ -3752,6 +3801,34 @@ static void cont_application_args(eval_context_t *ctx) {
     application(ctx,args, nargs);
   }
 }
+
+#ifdef LBM_USE_BYTECODE
+// Same as cont_application_args, but the function is a bytecode
+// object. Kept separate so that application() (the hot path for
+// fundamentals) does not need a bytecode check.
+static void cont_bc_application_args(eval_context_t *ctx) {
+  lbm_uint *sptr = get_stack_ptr(ctx, 3);
+
+  lbm_value env = sptr[0];
+  lbm_value rest = sptr[1];
+  lbm_value count = sptr[2];
+
+  ctx->curr_env = env;
+  sptr[0] = ctx->r; // Function 1st then Arguments
+  if (lbm_is_cons(rest)) {
+    lbm_cons_t *cell = lbm_ref_cell(rest);
+    sptr[1] = env;
+    sptr[2] = cell->cdr;
+    lbm_value *rptr = stack_reserve(ctx,2);
+    rptr[0] = count + (1 << LBM_VAL_SHIFT); // arithmetic on encoded value
+    rptr[1] = LBM_BC_APPLICATION_ARGS;
+    ctx->curr_exp = cell->car;
+  } else {
+    stack_drop(ctx, 2);
+    lbm_bc_enter(ctx, lbm_dec_u(count));
+  }
+}
+#endif
 
 // cont_and
 //
@@ -4478,7 +4555,7 @@ static void cont_read_next_token(eval_context_t *ctx) {
       WITH_GC(res, lbm_enc_float((float)f_val.value));
       break;
     case TOKTYPEF64:
-      res = lbm_enc_double(f_val.value);
+      WITH_GC(res,lbm_enc_double(f_val.value));
       break;
     default:
       READ_ERROR_CTX(lbm_channel_row(chan), lbm_channel_column(chan));
@@ -4499,9 +4576,26 @@ static void cont_read_next_token(eval_context_t *ctx) {
     case TOKTYPEBYTE:
       res = lbm_enc_char((uint8_t)(int_result.negative ? -int_result.value : int_result.value));
       break;
-    case TOKTYPEI:
-      res = lbm_enc_i((lbm_int)(int_result.negative ? -int_result.value : int_result.value));
-      break;
+    case TOKTYPEI: {
+      // A literal that does not fit an i is read as the smallest boxed
+      // type that holds it, so that it is the same number on 32 and 64-bit.
+      uint64_t v = int_result.value;
+      if (int_result.negative && v > (uint64_t)INT64_MAX + 1) {
+        READ_ERROR_CTX(lbm_channel_row(chan), lbm_channel_column(chan));
+      }
+      int64_t x = (int64_t)(int_result.negative ? 0 - v : v);
+      if (!int_result.negative && v > INT64_MAX) {
+        WITH_GC(res, lbm_enc_u64(v));
+      } else if (lbm_dec_i(lbm_enc_i((lbm_int)x)) == x) {
+        res = lbm_enc_i((lbm_int)x);
+      } else if (x >= INT32_MIN && x <= INT32_MAX) {
+        WITH_GC(res, lbm_enc_i32((int32_t)x));
+      } else if (x >= 0 && x <= UINT32_MAX) {
+        WITH_GC(res, lbm_enc_u32((uint32_t)x));
+      } else {
+        WITH_GC(res, lbm_enc_i64(x));
+      }
+    } break;
     case TOKTYPEU:
       res = lbm_enc_u((lbm_uint)(int_result.negative ? -int_result.value : int_result.value));
       break;
@@ -5006,10 +5100,7 @@ static void cont_wrap_result(eval_context_t *ctx) {
 //
 // ctx->r  = function
 static void cont_application_start(eval_context_t *ctx) {
-  if (lbm_is_symbol(ctx->r)) {
-    stack_reserve(ctx,1)[0] = lbm_enc_u(0);
-    cont_application_args(ctx);
-  } else if (lbm_is_cons(ctx->r)) {
+  if (lbm_is_cons(ctx->r)) { // Check cons case first to give preferable treatment to closures.
     lbm_uint *sptr = get_stack_ptr(ctx, 2);
     lbm_value args = (lbm_value)sptr[1];
     switch (lbm_ref_cell(ctx->r)->car) { // Already checked that is_cons
@@ -5062,6 +5153,13 @@ static void cont_application_start(eval_context_t *ctx) {
       ctx->curr_exp = setup_cont_sp(ctx, args);
       return;
     } break;
+#ifdef LBM_USE_BYTECODE
+    case ENC_SYM_BYTECODE: {
+      // Evaluate the arguments onto the stack, then enter the VM.
+      stack_reserve(ctx,1)[0] = lbm_enc_u(0);
+      cont_bc_application_args(ctx);
+    } break;
+#endif
     case ENC_SYM_MACRO:{
       lbm_value env = (lbm_value)sptr[0];
       pop_stack_ptr(ctx, 2);
@@ -5070,6 +5168,9 @@ static void cont_application_start(eval_context_t *ctx) {
     default:
       ERROR_CTX(ENC_SYM_EERROR);
     }
+  } else if (lbm_is_symbol(ctx->r)) {
+    stack_reserve(ctx,1)[0] = lbm_enc_u(0);
+    cont_application_args(ctx);
   } else {
     lbm_set_error_reason(lbm_error_str_not_applicable);
     ERROR_AT_CTX(ENC_SYM_EERROR, ctx->r);
@@ -5215,6 +5316,11 @@ static void cont_move_val_to_flash_dispatch(eval_context_t *ctx) {
                          false,
                          (char *)flash_addr,
                          arr->size);
+        // An empty array has no data to read a first element from.
+        if (size == 0) {
+          ctx->r = flash_cell;
+          break;
+        }
         // Move array contents to flash recursively
         lbm_value *rptr = stack_reserve(ctx, 5);
         rptr[0] = flash_cell;
@@ -5690,6 +5796,11 @@ static const cont_fun continuations[NUM_CONTINUATIONS] =
     cont_read_append_array,
     cont_loop_env_prep,
     cont_read_next_token_grab_row,
+#ifdef LBM_USE_BYTECODE
+    cont_bc_application_args,  // LBM_BC_APPLICATION_ARGS
+    lbm_bc_cont_continue,      // LBM_BC_CONTINUE
+    lbm_bc_cont_resume,        // LBM_BC_RESUME
+#endif
   };
 
 /*********************************************************/
@@ -5723,6 +5834,7 @@ static const evaluator_fun evaluators[] =
    eval_trap,
    eval_call_cc_unsafe,
    eval_selfevaluating, // cont_sp
+   eval_selfevaluating, // bytecode
   };
 
 
@@ -5751,9 +5863,31 @@ static void evaluation_step(void){
   if (lbm_is_cons(ctx->curr_exp)) {
     lbm_cons_t *cell = lbm_ref_cell(ctx->curr_exp);
     lbm_value h = cell->car;
-    if (lbm_is_symbol(h) && ((h & ENC_SPECIAL_FORMS_MASK) == ENC_SPECIAL_FORMS_BIT)) {
-      lbm_uint eval_index = lbm_dec_sym(h) & SPECIAL_FORMS_INDEX_MASK;
-      evaluators[eval_index](ctx);
+    // Shortcut for fundamental (and self-evaluating) operations.
+    if (lbm_is_symbol(h) && h < ENC_SYM(RUNTIME_SYMBOLS_START)) {
+      if ((h & ENC_SPECIAL_FORMS_MASK) == ENC_SPECIAL_FORMS_BIT) {
+        lbm_uint eval_index = lbm_dec_sym(h) & SPECIAL_FORMS_INDEX_MASK;
+        evaluators[eval_index](ctx);
+        return;
+      }
+      // Here we catch fundamental applications
+      if (lbm_is_cons(cell->cdr)) { // there is an arg list
+        lbm_cons_t *ac = lbm_ref_cell(cell->cdr);
+        lbm_value *reserved = stack_reserve(ctx, 5);
+        reserved[0] = h;
+        reserved[1] = ctx->curr_env;
+        reserved[2] = ac->cdr;      // the rest of the args
+        reserved[3] = lbm_enc_u(1);
+        reserved[4] = APPLICATION_ARGS;
+        ctx->curr_exp = ac->car;    // first arg to evaluate
+      } else {
+        // Drop the previous result: it would otherwise stay a GC root
+        // (ctx->r) while a zero-argument operation such as (gc) runs.
+        ctx->r = h;
+        lbm_value *s = stack_reserve(ctx, 1);
+        s[0] = h;
+        application(ctx, s, 0);
+      }
       return;
     }
     /*
@@ -5820,8 +5954,14 @@ static void apply_apply(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
         EXTRACT(closure, cl1); // CLO_BODY
         EXTRACT_NO_ADVANCE(closure, cl2); // CLO_ENV
 
-        // Only placed here to protect from GC. Will be overriden later.
-        // ctx->r = arg_list; // Should already be placed there.
+        // Protect fun and arg_list from GC while the bindings are
+        // allocated: both were dropped from the stack above, and
+        // allocate_binding only protects the current argument, not
+        // the ones after it. ctx->r cannot be assumed to hold
+        // arg_list: it does not when apply is reached from the
+        // bytecode VM (lbm_eval_apply_stacked). Both are
+        // overwritten later.
+        ctx->r = arg_list;
         ctx->curr_exp = fun;
 
         lbm_value env = cl2;
@@ -5860,6 +6000,20 @@ static void apply_apply(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
         ctx->r = fun;
         setup_macro(ctx, arg_list, ctx->curr_env);
         return;
+#ifdef LBM_USE_BYTECODE
+      case ENC_SYM_BYTECODE: {
+        stack_reserve(ctx, 1)[0] = fun;
+        lbm_uint arg_count = 0;
+        for (lbm_value current = arg_list; lbm_is_cons(current);) {
+          lbm_cons_t *cell = lbm_ref_cell(current);
+          stack_reserve(ctx, 1)[0] = cell->car;
+          arg_count++;
+          current = cell->cdr;
+        }
+        lbm_bc_enter(ctx, arg_count);
+        return;
+      }
+#endif
       default:
         lbm_set_error_reason(lbm_error_str_not_applicable);
         ERROR_AT_CTX(ENC_SYM_EERROR, fun);
@@ -5906,6 +6060,10 @@ void lbm_kill_eval(void) {
 
 uint32_t lbm_get_eval_state(void) {
   return eval_cps_run_state;
+}
+
+uint32_t lbm_get_eval_state_requested(void) {
+  return eval_cps_next_state;
 }
 
 // Only unblocks threads that are unblockable.
@@ -6044,6 +6202,58 @@ bool lbm_eval_init(void) {
    I think it would be better use a mailbox for
    communication between other threads and the run_eval
    but for now a set of variables will be used. */
+#ifdef LBM_USE_BYTECODE
+/****************************************************/
+/* Internal interface for the bytecode VM           */
+/* (eval_cps_internal.h). Only to be called from    */
+/* code running inside the evaluator.               */
+
+int lbm_eval_gc(void) {
+  return gc();
+}
+
+noreturn void lbm_eval_error(lbm_value err_val, lbm_value at) {
+  ERROR_AT_CTX(err_val, at);
+}
+
+bool lbm_eval_handle_blocking_extension(void) {
+  return handle_blocking_extension();
+}
+
+lbm_uint lbm_eval_num_apply_funs(void) {
+  return sizeof(fun_table) / sizeof(fun_table[0]);
+}
+
+void lbm_eval_apply_fun(lbm_uint ix, lbm_value *args, lbm_uint argc, eval_context_t *ctx) {
+  fun_table[ix](args, argc, ctx);
+}
+
+void lbm_eval_apply_stacked(eval_context_t *ctx, lbm_uint argc) {
+  lbm_uint *K = ctx->K.data;
+  lbm_uint base = ctx->K.sp - argc - 1;
+  lbm_value fun = K[base];
+
+  // Built-in function symbols: apply directly from the stack.
+  if (lbm_is_symbol(fun) &&
+      (fun & ENC_SPECIAL_FORMS_MASK) != ENC_SPECIAL_FORMS_BIT) {
+    application(ctx, &K[base], argc);
+    return;
+  }
+  // Everything else goes through apply: build the argument list while
+  // the arguments are still on the stack (and thus GC roots).
+  lbm_value lst = ENC_SYM_NIL;
+  for (lbm_uint i = argc; i > 0; i --) {
+    lst = cons_with_gc(K[base + i], lst, ENC_SYM_NIL);
+  }
+  ctx->K.sp = base;
+  lbm_value *sptr = stack_reserve(ctx, 3);
+  sptr[0] = ENC_SYM_APPLY;
+  sptr[1] = fun;
+  sptr[2] = lst;
+  apply_apply(&sptr[1], 2, ctx);
+}
+#endif
+
 void lbm_run_eval(void){
   setjmp(error_jmp_buf);
 
@@ -6193,6 +6403,7 @@ bool lbm_eval_init(void) {
   ctx_running = NULL;
 
   eval_cps_run_state = EVAL_CPS_STATE_RUNNING;
+  eval_cps_next_state = EVAL_CPS_STATE_RUNNING;
 
   lbm_mutex_unlock(&lbm_events_mutex);
   lbm_mutex_unlock(&qmutex);

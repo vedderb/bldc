@@ -72,7 +72,7 @@ static inline signed char translate_escape_char(char c) {
   }
 }
 
-#define NUM_FIXED_SIZE_TOKENS 18
+#define NUM_FIXED_SIZE_TOKENS 17
 const matcher fixed_size_tokens[NUM_FIXED_SIZE_TOKENS] = {
   {"(", TOKOPENPAR, 1},
   {")", TOKCLOSEPAR, 1},
@@ -107,8 +107,13 @@ const matcher type_qual_table[NUM_TYPE_QUALIFIERS] = {
 };
 
 static int tok_match_fixed_size_tokens(lbm_char_channel_t *chan, const matcher *m, unsigned int start_pos, unsigned int num, uint32_t *res) {
+  char c0;
+  int r0 = lbm_channel_peek(chan, start_pos, &c0);
+  if (r0 == CHANNEL_MORE) return TOKENIZER_NEED_MORE;
+  if (r0 != CHANNEL_SUCCESS) return TOKENIZER_NO_TOKEN;
 
   for (unsigned int i = 0; i < num; i ++) {
+    if (m[i].str[0] != c0) continue;
     uint32_t tok_len = m[i].len;
     const char *match_str = m[i].str;
     char c;
@@ -180,7 +185,6 @@ int tok_symbol(lbm_char_channel_t *chan) {
   if (r == CHANNEL_SUCCESS && !symchar0(c)) {
     return TOKENIZER_NO_TOKEN;
   }
-  memset(tokpar_sym_str,0,TOKENIZER_MAX_SYMBOL_AND_STRING_LENGTH+1);
   tokpar_sym_str[0] = (c >= 'A' && c <= 'Z') ? c + 32 : c; // locale independent ASCII only tolower.
 
   int len = 1;
@@ -216,8 +220,6 @@ int tok_string(lbm_char_channel_t *chan, unsigned int *string_len) {
   if (c != '\"') return TOKENIZER_NO_TOKEN;;
   n++;
 
-  memset(tokpar_sym_str,0,TOKENIZER_MAX_SYMBOL_AND_STRING_LENGTH+1);
-
   // read string into buffer
   r = lbm_channel_peek(chan,n,&c);
   while (r == CHANNEL_SUCCESS && (c != '\"' || encode) &&
@@ -245,6 +247,7 @@ int tok_string(lbm_char_channel_t *chan, unsigned int *string_len) {
   if (r == CHANNEL_MORE) return TOKENIZER_NEED_MORE;
   if (c != '\"') return TOKENIZER_STRING_ERROR;
 
+  tokpar_sym_str[len] = 0;
   *string_len = len;
   n ++;
   return (int)n;
@@ -301,8 +304,6 @@ int tok_double(lbm_char_channel_t *chan, token_float *result) {
   int res;
   int type_len;
   uint32_t tok_res;
-
-  memset(fbuf, 0, TD_BUF_SIZE);
 
   result->type = TOKTYPEF32;
   result->negative = false;
@@ -376,6 +377,8 @@ int tok_double(lbm_char_channel_t *chan, token_float *result) {
       (!result->negative && n > 0)) valid_num = true;
 
   if(valid_num) {
+    if (n >= TD_BUF_SIZE) return TOKENIZER_NO_TOKEN;
+    fbuf[n] = 0;
     result->value = (double)strtod(fbuf,NULL);
     return (int)n + type_len;
   }
@@ -500,6 +503,7 @@ int tok_integer(lbm_char_channel_t *chan, token_int *result) {
       } else {
         val = (uint32_t)c - '0';
       }
+      if (acc > (UINT64_MAX - val) / 0x10) return TOKENIZER_NUMBER_ERROR;
       acc = (acc * 0x10) + val;
       n++;
       res = lbm_channel_peek(chan, n, &c);
@@ -511,6 +515,7 @@ int tok_integer(lbm_char_channel_t *chan, token_int *result) {
     res = lbm_channel_peek(chan, n, &c);
     if (res == CHANNEL_MORE) return TOKENIZER_NEED_MORE;
     while (c >= '0' && c <= '9') {
+      if (acc > (UINT64_MAX - (uint32_t)(c - '0')) / 10) return TOKENIZER_NUMBER_ERROR;
       acc = (acc*10) + (uint32_t)(c - '0');
       n++;
       res = lbm_channel_peek(chan, n, &c);
