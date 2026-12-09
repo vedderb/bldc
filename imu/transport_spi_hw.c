@@ -56,6 +56,13 @@ static bool read_reg(transport_t *t, uint8_t dev_addr, uint8_t reg, uint8_t *rx,
 
 	volatile bool err = false;
 	spiAcquireBus(spid);
+#ifdef IMU_ASYNC_DMA
+	// The async reads own the bus while armed
+	if (t->bus.spi_hw.async_armed) {
+		spiReleaseBus(spid);
+		return false;
+	}
+#endif
 	spid->app_arg = (void *)&err;
 	spiSelect(spid);
 	// One full-duplex exchange (address byte + len bytes read back), not a separate
@@ -86,6 +93,13 @@ static bool write_reg(transport_t *t, uint8_t dev_addr, uint8_t reg, const uint8
 
 	volatile bool err = false;
 	spiAcquireBus(spid);
+#ifdef IMU_ASYNC_DMA
+	// The async reads own the bus while armed
+	if (t->bus.spi_hw.async_armed) {
+		spiReleaseBus(spid);
+		return false;
+	}
+#endif
 	spid->app_arg = (void *)&err;
 	spiSelect(spid);
 	spiSend(spid, 1 + len, txd);
@@ -114,6 +128,112 @@ static const transport_interface_t spi_hw_interface = {
 	.recover = NULL,
 	.deinit = deinit,
 };
+
+#ifdef IMU_ASYNC_DMA
+enum { ASYNC_IDLE = 0, ASYNC_BUSY, ASYNC_DONE };
+
+// The armed transport, for the DMA completion callback
+static transport_t *m_async;
+
+// DMA completion of an async read
+static void async_end_cb(SPIDriver *spip) {
+	chSysLockFromISR();
+	transport_t *t = m_async;
+	// Ignore a completion that was already pending when disarm() aborted its transfer
+	if (t && dev_of(t) == spip && t->bus.spi_hw.async_state == ASYNC_BUSY) {
+		spiUnselectI(spip);
+		t->bus.spi_hw.async_state = ASYNC_DONE;
+		t->bus.spi_hw.async_done_i();
+	}
+	chSysUnlockFromISR();
+}
+
+bool transport_spi_hw_async_supported(transport_t *t) {
+	return t->interface == &spi_hw_interface;
+}
+
+bool transport_spi_hw_async_arm(transport_t *t, uint8_t reg, size_t len, void (*done_i)(void)) {
+	if (t->interface != &spi_hw_interface || len > IMU_MAX_BURST) {
+		return false;
+	}
+
+	SPIDriver *spid = dev_of(t);
+	spiAcquireBus(spid); // wait for a register access from another thread to finish
+	t->bus.spi_hw.async_txd[0] = reg | SPI_READ_BIT;
+	memset(t->bus.spi_hw.async_txd + 1, 0, len);
+	t->bus.spi_hw.async_len = len;
+	t->bus.spi_hw.async_done_i = done_i;
+
+	chSysLock();
+	t->bus.spi_hw.async_state = ASYNC_IDLE;
+	t->bus.spi_hw.cfg.end_cb = async_end_cb;
+	spid->app_arg = (void *)&t->bus.spi_hw.async_err;
+	m_async = t;
+	t->bus.spi_hw.async_armed = true;
+	chSysUnlock();
+	spiReleaseBus(spid);
+	return true;
+}
+
+void transport_spi_hw_async_disarm(transport_t *t) {
+	if (t->interface != &spi_hw_interface || !t->bus.spi_hw.async_armed) {
+		return;
+	}
+
+	SPIDriver *spid = dev_of(t);
+	spiAcquireBus(spid);
+
+	chSysLock();
+	bool in_flight = t->bus.spi_hw.async_state == ASYNC_BUSY;
+	if (in_flight) {
+		dmaStreamDisable(spid->dmatx);
+		dmaStreamDisable(spid->dmarx);
+		spid->state = SPI_READY; // spiStop() only releases the DMA streams in this state
+	}
+	t->bus.spi_hw.async_state = ASYNC_IDLE;
+	m_async = NULL;
+	chSysUnlock();
+
+	if (in_flight) {
+		// Restart the peripheral to drop the half-finished transfer
+		spiUnselect(spid);
+		spiStop(spid);
+		spiStart(spid, &t->bus.spi_hw.cfg);
+	}
+
+	t->bus.spi_hw.cfg.end_cb = NULL;
+	spid->app_arg = NULL;
+	t->bus.spi_hw.async_armed = false;
+	spiReleaseBus(spid);
+}
+
+bool transport_spi_hw_async_start_i(transport_t *t) {
+	SPIDriver *spid = dev_of(t);
+	if (m_async != t || t->bus.spi_hw.async_state != ASYNC_IDLE || spid->state != SPI_READY) {
+		return false;
+	}
+
+	t->bus.spi_hw.async_state = ASYNC_BUSY;
+	t->bus.spi_hw.async_err = false;
+	spiSelectI(spid);
+	spiStartExchangeI(spid, 1 + t->bus.spi_hw.async_len, t->bus.spi_hw.async_txd, t->bus.spi_hw.rxd);
+	return true;
+}
+
+bool transport_spi_hw_async_take(transport_t *t, uint8_t *rx) {
+	if (t->bus.spi_hw.async_state != ASYNC_DONE) {
+		return false;
+	}
+
+	// No new read can start and overwrite the buffer until the state goes back to idle
+	bool ok = !t->bus.spi_hw.async_err;
+	memcpy(rx, t->bus.spi_hw.rxd + 1, t->bus.spi_hw.async_len);
+	chSysLock();
+	t->bus.spi_hw.async_state = ASYNC_IDLE;
+	chSysUnlock();
+	return ok;
+}
+#endif
 
 // CR1.BR field value (0-7) for the fastest prescaler whose SPI clock does not
 // exceed bus_hz (0 = SPI_HW_DEFAULT_HZ). SPI clock = pclk / 2^(br + 1).
@@ -147,6 +267,9 @@ void transport_spi_hw_init(transport_t *t, SPIDriver *spid, uint32_t af,
 		uint32_t bus_hz) {
 	t->interface = &spi_hw_interface;
 	t->bus.spi_hw.spid = spid;
+#ifdef IMU_ASYNC_DMA
+	t->bus.spi_hw.async_armed = false;
+#endif
 
 	palSetPadMode(nss_gpio, nss_pin,
 			PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST);

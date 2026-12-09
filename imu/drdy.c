@@ -37,6 +37,9 @@ void drdy_bind(drdy_t *drdy, stm32_gpio_t *gpio, uint32_t pin) {
 	drdy->timestamp = 0;
 	drdy->int_count = 0;
 	drdy->timeout_count = 0;
+#ifdef IMU_ASYNC_DMA
+	drdy->edge_hook_i = NULL;
+#endif
 }
 
 void drdy_init(drdy_t *drdy) {
@@ -109,6 +112,12 @@ void drdy_exti_dispatch(void) {
 			drdy->timestamp = timer_time_now();
 			drdy->int_count++;
 			chSysLockFromISR();
+#ifdef IMU_ASYNC_DMA
+			if (drdy->edge_hook_i && drdy->edge_hook_i()) {
+				chSysUnlockFromISR();
+				continue;
+			}
+#endif
 			chBSemSignalI(&drdy->sem);
 			chSysUnlockFromISR();
 		}

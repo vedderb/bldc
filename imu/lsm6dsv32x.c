@@ -55,6 +55,7 @@
 #define REG_CTRL8				0x17 // accel LPF2 bandwidth + accel full-scale
 #define REG_CTRL9				0x18 // accel LPF2 enable + fast settling
 #define REG_OUTX_L_G			0x22 // gyro X/Y/Z then accel X/Y/Z (12 bytes)
+#define BURST_LEN				12
 
 #define WHO_AM_I_VAL			0x70
 
@@ -189,23 +190,26 @@ static bool configure(imu_device_t *dev, IMU_FILTER filter, bool use_mag) {
 	return true;
 }
 
-static bool read_sample(imu_device_t *dev, float accel[3], float gyro[3], float mag[3]) {
-	uint8_t rxb[12];
-	if (!transport_read_reg(dev->transport, dev->dev_addr, REG_OUTX_L_G, rxb, 12)) {
-		return false;
-	}
-
-	gyro[0] = (int16_t)(rxb[1] << 8 | rxb[0]) * GYRO_DPS_PER_LSB;
-	gyro[1] = (int16_t)(rxb[3] << 8 | rxb[2]) * GYRO_DPS_PER_LSB;
-	gyro[2] = (int16_t)(rxb[5] << 8 | rxb[4]) * GYRO_DPS_PER_LSB;
-	accel[0] = (int16_t)(rxb[7] << 8 | rxb[6]) * ACCEL_G_PER_LSB;
-	accel[1] = (int16_t)(rxb[9] << 8 | rxb[8]) * ACCEL_G_PER_LSB;
-	accel[2] = (int16_t)(rxb[11] << 8 | rxb[10]) * ACCEL_G_PER_LSB;
+// Always inlined, so read_sample() compiles exactly as before for boards without async reads
+static inline __attribute__((always_inline)) void decode_burst(const uint8_t *raw, float accel[3], float gyro[3], float mag[3]) {
+	gyro[0] = (int16_t)(raw[1] << 8 | raw[0]) * GYRO_DPS_PER_LSB;
+	gyro[1] = (int16_t)(raw[3] << 8 | raw[2]) * GYRO_DPS_PER_LSB;
+	gyro[2] = (int16_t)(raw[5] << 8 | raw[4]) * GYRO_DPS_PER_LSB;
+	accel[0] = (int16_t)(raw[7] << 8 | raw[6]) * ACCEL_G_PER_LSB;
+	accel[1] = (int16_t)(raw[9] << 8 | raw[8]) * ACCEL_G_PER_LSB;
+	accel[2] = (int16_t)(raw[11] << 8 | raw[10]) * ACCEL_G_PER_LSB;
 
 	// 6-axis part: no magnetometer. The AHRS ignores mag unless use_magnetometer is set,
 	// which must not be enabled for this device.
 	mag[0] = 0; mag[1] = 0; mag[2] = 0;
+}
 
+static bool read_sample(imu_device_t *dev, float accel[3], float gyro[3], float mag[3]) {
+	uint8_t rxb[BURST_LEN];
+	if (!transport_read_reg(dev->transport, dev->dev_addr, REG_OUTX_L_G, rxb, BURST_LEN)) {
+		return false;
+	}
+	decode_burst(rxb, accel, gyro, mag);
 	return true;
 }
 
@@ -219,6 +223,11 @@ static const imu_device_interface_t lsm6dsv32x_interface = {
 	.read_sample = read_sample,
 	.on_read_fail = NULL,
 	.enable_drdy_output = enable_drdy_output,
+#ifdef IMU_ASYNC_DMA
+	.decode_burst = decode_burst,
+	.burst_reg = REG_OUTX_L_G,
+	.burst_len = BURST_LEN,
+#endif
 };
 
 imu_device_t lsm6dsv32x_device(transport_t *transport) {

@@ -24,6 +24,7 @@
 #include "hal.h"
 #include "i2c_bb.h"
 #include "spi_bb.h"
+#include "hw.h"
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -71,6 +72,15 @@ struct transport {
 			// can have their stack in CCM ram, which is not supported by DMA).
 			uint8_t txd[1 + IMU_MAX_BURST];
 			uint8_t rxd[1 + IMU_MAX_BURST];
+#ifdef IMU_ASYNC_DMA
+			// Interrupt-started reads, see transport_spi_hw.h
+			uint8_t async_txd[1 + IMU_MAX_BURST]; // own buffer, read_reg() fills txd before taking the bus
+			volatile bool async_armed;
+			volatile uint8_t async_state;
+			volatile bool async_err;
+			size_t async_len;
+			void (*async_done_i)(void);
+#endif
 		} spi_hw;
 	} bus;
 };

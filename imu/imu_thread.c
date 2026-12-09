@@ -19,6 +19,7 @@
 
 #include "imu_thread.h"
 #include "drdy.h"
+#include "transport_spi_hw.h"
 #include "ch.h"
 #include "terminal.h"
 #include "commands.h"
@@ -51,6 +52,95 @@ static float m_prev_sample[6];
 static bool m_drdy_active = false;
 static void (*m_cb)(float *accel, float *gyro, float *mag, float dt);
 static bool m_cmds_registered = false;
+
+#ifdef IMU_ASYNC_DMA
+// Async mode: the DRDY interrupt starts the sample read and the DMA completion wakes the thread
+static bool m_async_active = false;
+static volatile bool m_async_missed; // an edge came while the previous sample was not taken yet
+static volatile uint32_t m_async_ts; // timestamp of the edge the current read belongs to
+static volatile uint32_t m_async_fallbacks;
+
+// DRDY interrupt in async mode, system locked
+static bool async_edge_i(void) {
+	if (transport_spi_hw_async_start_i(m_dev->transport)) {
+		m_async_ts = drdy_timestamp(m_drdy);
+	} else {
+		m_async_missed = true;
+	}
+	return true;
+}
+
+// DMA completion in async mode, system locked
+static void async_done_i(void) {
+	chBSemSignalI(&m_drdy->sem);
+}
+
+// The data-ready line stays high until the sample is read, so a sample that is already waiting
+// gives no new edge and its read has to be started from here.
+static void async_start_waiting_sample(void) {
+	chSysLock();
+	// Only a missed edge has a timestamp. When arming, the line can be high since before the
+	// interrupt was enabled.
+	uint32_t ts = m_async_missed ? drdy_timestamp(m_drdy) : timer_time_now();
+	m_async_missed = false;
+	if (palReadPad(m_drdy->gpio, m_drdy->pin) && transport_spi_hw_async_start_i(m_dev->transport)) {
+		m_async_ts = ts;
+	}
+	chSysUnlock();
+}
+
+static void async_arm(void) {
+	const imu_device_interface_t *iface = m_dev->interface;
+	if (!transport_spi_hw_async_arm(m_dev->transport, iface->burst_reg, iface->burst_len, async_done_i)) {
+		return;
+	}
+	chSysLock();
+	if (!m_drdy->edge_hook_i) {
+		// Drop a wakeup from before the hook, its sample is picked up below if still unread
+		chBSemResetI(&m_drdy->sem, true);
+		m_drdy->edge_hook_i = async_edge_i;
+	}
+	chSysUnlock();
+	async_start_waiting_sample();
+}
+
+static void async_disarm(void) {
+	m_drdy->edge_hook_i = NULL;
+	transport_spi_hw_async_disarm(m_dev->transport);
+}
+
+// Take the sample the DMA has read. On a DRDY timeout, a missed edge or a failed transfer, do a
+// regular read instead and start over.
+static bool async_read(bool drdy, uint32_t *ts, float *accel, float *gyro, float *mag) {
+	uint8_t raw[IMU_MAX_BURST];
+	uint32_t sample_ts = m_async_ts; // before the take, which lets the next read start
+	if (drdy && transport_spi_hw_async_take(m_dev->transport, raw)) {
+		if (m_async_missed) {
+			async_start_waiting_sample();
+		}
+		*ts = sample_ts;
+		m_dev->interface->decode_burst(raw, accel, gyro, mag);
+		return true;
+	}
+
+	m_async_fallbacks++;
+	async_disarm();
+	*ts = timer_time_now();
+	bool ok = m_dev->interface->read_sample(m_dev, accel, gyro, mag);
+	async_arm();
+	return ok;
+}
+#endif
+
+static bool read_sample(bool drdy, uint32_t *ts, float *accel, float *gyro, float *mag) {
+#ifdef IMU_ASYNC_DMA
+	if (m_async_active) {
+		return async_read(drdy, ts, accel, gyro, mag);
+	}
+#endif
+	(void)drdy; (void)ts;
+	return m_dev->interface->read_sample(m_dev, accel, gyro, mag);
+}
 
 static void terminal_read_reg(int argc, const char **argv) {
 	if (argc != 2) {
@@ -108,6 +198,12 @@ static void terminal_status(int argc, const char **argv) {
 			m_dev->sample_rate_hz,
 			m_read_fails);
 
+#ifdef IMU_ASYNC_DMA
+	if (m_async_active) {
+		commands_printf("Async fallback: %u", m_async_fallbacks);
+	}
+#endif
+
 	if (m_drdy_active) {
 		commands_printf(
 				"DRDY ints     : %u\n"
@@ -127,6 +223,9 @@ void imu_thread_set_device(imu_device_t *dev, uint16_t rate_hz, drdy_t *drdy) {
 	m_drdy = drdy;
 	m_read_fails = 0;
 	m_frozen_streak = 0;
+#ifdef IMU_ASYNC_DMA
+	m_async_fallbacks = 0;
+#endif
 
 	// Interrupt mode only when both a DRDY pin is wired to this device and the device can
 	// route its data-ready to it; otherwise the timed loop runs and the pin stays unused.
@@ -161,6 +260,11 @@ void imu_thread_start(void (*cb)(float *accel, float *gyro, float *mag, float dt
 		m_dev->interface->enable_drdy_output(m_dev, true);
 	}
 
+#ifdef IMU_ASYNC_DMA
+	m_async_active = m_drdy_active && m_dev->interface->decode_burst &&
+			transport_spi_hw_async_supported(m_dev->transport);
+#endif
+
 	// Run above NORMALPRIO threads and the CAN read thread (NORMALPRIO + 1) when the
 	// transport allows it (is not CPU-heavy).
 	tprio_t prio = m_dev->transport->interface->cpu_bound ? NORMALPRIO : NORMALPRIO + 2;
@@ -185,6 +289,9 @@ void imu_thread_stop(void) {
 	m_dev = NULL;
 	m_drdy = NULL;
 	m_drdy_active = false;
+#ifdef IMU_ASYNC_DMA
+	m_async_active = false;
+#endif
 }
 
 static THD_FUNCTION(thread_func, arg) {
@@ -198,6 +305,12 @@ static THD_FUNCTION(thread_func, arg) {
 	systime_t deadline = chVTGetSystemTimeX();
 	bool first_sample = true;
 
+#ifdef IMU_ASYNC_DMA
+	if (m_async_active) {
+		async_arm();
+	}
+#endif
+
 	while (!chThdShouldTerminateX()) {
 		bool drdy = false;
 		if (m_drdy_active) {
@@ -210,7 +323,7 @@ static THD_FUNCTION(thread_func, arg) {
 		uint32_t ts = drdy ? drdy_timestamp(m_drdy) : timer_time_now();
 
 		float accel[3], gyro[3], mag[3];
-		if (!m_dev->interface->read_sample(m_dev, accel, gyro, mag)) {
+		if (!read_sample(drdy, &ts, accel, gyro, mag)) {
 			m_read_fails++;
 			if (m_dev->interface->on_read_fail) {
 				m_dev->interface->on_read_fail(m_dev);
@@ -260,4 +373,10 @@ static THD_FUNCTION(thread_func, arg) {
 			chThdSleep(remaining);
 		}
 	}
+
+#ifdef IMU_ASYNC_DMA
+	if (m_async_active) {
+		async_disarm(); // give the bus back for the register access in imu_thread_stop()
+	}
+#endif
 }
