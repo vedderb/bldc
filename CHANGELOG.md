@@ -12,6 +12,7 @@
 * App ADC reduntant dual throttle support.
 * Bug fix on dual hardware where motor2 configuration could be reset.
 * Better UAVCAN support on dual hardware: both motors can be controlled.
+* Native libraries can use the SWD pins of the built-in nRF module as VESC_PIN_NRF_SWDIO and VESC_PIN_NRF_SWCLK.
 
 ### 7.00
 #### 2026-05-15

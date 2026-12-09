@@ -257,6 +257,18 @@ static bool get_gpio(VESC_PIN io, stm32_gpio_t **port, uint32_t *pin, bool *is_a
 		res = true;
 #endif
 		break;
+	case VESC_PIN_NRF_SWDIO:
+#ifdef NRF5x_SWDIO_GPIO
+		*port = NRF5x_SWDIO_GPIO; *pin = NRF5x_SWDIO_PIN;
+		res = true;
+#endif
+		break;
+	case VESC_PIN_NRF_SWCLK:
+#ifdef NRF5x_SWCLK_GPIO
+		*port = NRF5x_SWCLK_GPIO; *pin = NRF5x_SWCLK_PIN;
+		res = true;
+#endif
+		break;
 	}
 
 	return res;
