@@ -6,6 +6,7 @@ CSRC += \
 	util/crc.c \
 	util/digital_filter.c \
 	util/mempools.c \
+	util/batt_ocv_collect.c \
 	util/utils_math.c \
 	util/utils_sys.c \
 	util/worker.c \
