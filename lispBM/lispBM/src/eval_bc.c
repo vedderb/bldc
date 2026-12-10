@@ -750,6 +750,10 @@ static void bc_run(eval_context_t *ctx, lbm_uint fp0, lbm_uint hdr0, lbm_uint pc
       base[EXIT_RECORD_SIZE] = sym;
       sp += shift;
       SYNC();
+      // The env is the caller's when an interpreted function called this
+      // chunk, and set/setvar must not see it: a function body only has
+      // its own locals, which here are frame slots.
+      ctx->curr_env = ENC_SYM_NIL;
       lbm_eval_apply_fun(SYMBOL_IX(s), sp - argc, argc, ctx);
       return;
     }
