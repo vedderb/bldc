@@ -136,6 +136,12 @@ typedef enum {
 	FOC_PWM_FULL_BRAKE
 } foc_pwm_mode;
 
+// Dead time compensation as modulation
+typedef struct {
+	float alpha;
+	float beta;
+} foc_dt_comp_t;
+
 typedef struct {
 	mc_configuration *m_conf;
 	mc_state m_state;
@@ -254,6 +260,7 @@ typedef struct {
 	float p_alpha_mod_q;
 	float p_alpha_speed_fast;
 	float p_alpha_speed_faster;
+	foc_dt_comp_t p_dt_comp[8]; // Indexed with the signs of the phase currents, see foc_precalc_values
 	float p_sl_erpm_span_inv; // 1.0 / (sl_erpm - sl_erpm_start)
 	float p_pid_ang_div_inv; // 1.0 / p_pid_ang_div
 	float p_fw_backoff_gain; // fw_backoff / fw_current_max

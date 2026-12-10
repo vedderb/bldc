@@ -800,6 +800,18 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	// here. Some parameters, such as the l_-limits, can be written directly to the active
 	// configuration (e.g. conf-set in lispBM), which does not update these values.
 	motor->p_inv_ld_lq_inv = 1.0 / motor->p_inv_ld_lq;
+
+	// Dead time compensation, as modulation, for each combination of the signs of the phase
+	// currents. Bit 0, 1 and 2 of the index are set when ia, ib and ic are negative.
+	const float mod_comp_fact = conf_now->foc_dt_us * 1e-6 * conf_now->foc_f_zv;
+	for (int i = 0;i < 8;i++) {
+		const float sign_a = (i & 1) ? -1.0 : 1.0;
+		const float sign_b = (i & 2) ? -1.0 : 1.0;
+		const float sign_c = (i & 4) ? -1.0 : 1.0;
+		motor->p_dt_comp[i].alpha = (1.0 / 3.0) * (2.0 * sign_a - sign_b - sign_c) * mod_comp_fact;
+		motor->p_dt_comp[i].beta = ONE_BY_SQRT3 * (sign_b - sign_c) * mod_comp_fact;
+	}
+
 	motor->p_sl_erpm_span_inv = 1.0 / (conf_now->foc_sl_erpm - conf_now->foc_sl_erpm_start);
 	motor->p_pid_ang_div_active = conf_now->p_pid_ang_div <= 0.98 || conf_now->p_pid_ang_div >= 1.02;
 	motor->p_pid_ang_div_inv = 1.0 / conf_now->p_pid_ang_div;

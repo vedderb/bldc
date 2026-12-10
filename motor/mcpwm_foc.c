@@ -54,7 +54,8 @@ static volatile int m_isr_motor = 0;
 
 // Private functions
 static void control_current(motor_all_state_t *motor, float dt);
-static void update_valpha_vbeta(motor_all_state_t *motor, float mod_alpha, float mod_beta, float voltage_normalize);
+static inline __attribute__((always_inline)) void update_valpha_vbeta(motor_all_state_t *motor,
+		float mod_alpha, float mod_beta, float voltage_normalize, bool is_running);
 static void stop_pwm_hw(motor_all_state_t *motor);
 static void start_pwm_hw(motor_all_state_t *motor);
 static void full_brake_hw(motor_all_state_t *motor);
@@ -665,6 +666,10 @@ void mcpwm_foc_set_configuration(mc_configuration *configuration) {
 		stop_pwm_hw((motor_all_state_t*)&m_motor_2);
 
 		timer_reinit((int)configuration->foc_f_zv);
+
+		// The switching frequency is the same for both motors, see mc_interface_set_configuration
+		foc_precalc_values((motor_all_state_t*)&m_motor_1);
+		foc_precalc_values((motor_all_state_t*)&m_motor_2);
 #else
 		get_motor_now()->m_control_mode = CONTROL_MODE_NONE;
 		get_motor_now()->m_state = MC_STATE_OFF;
@@ -3723,7 +3728,7 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 		state_now->i_abs_filter = 0.0;
 
 		// Track back emf
-		update_valpha_vbeta(motor_now, 0.0, 0.0, 1.5 / state_now->v_bus);
+		update_valpha_vbeta(motor_now, 0.0, 0.0, 1.5 / state_now->v_bus, false);
 
 		// Run observer
 		foc_observer_update(state_now->v_alpha, state_now->v_beta,
@@ -4747,7 +4752,7 @@ static void control_current(motor_all_state_t *motor, float dt) {
 
 	FOC_PROFILE_LINE_FINE();
 
-	update_valpha_vbeta(motor, state_m->mod_alpha_raw, state_m->mod_beta_raw, voltage_normalize);
+	update_valpha_vbeta(motor, state_m->mod_alpha_raw, state_m->mod_beta_raw, voltage_normalize, true);
 
 	FOC_PROFILE_LINE_FINE();
 
@@ -5075,13 +5080,16 @@ static void control_current(motor_all_state_t *motor, float dt) {
 	}
 }
 
-static void update_valpha_vbeta(motor_all_state_t *motor, float mod_alpha, float mod_beta, float voltage_normalize) {
+// Both callers know if the motor is running. With is_running as a constant, each of them
+// gets a copy of this function with only its own case.
+static inline __attribute__((always_inline)) void update_valpha_vbeta(motor_all_state_t *motor,
+		float mod_alpha, float mod_beta, float voltage_normalize, bool is_running) {
 	motor_state_t *state_m = &motor->m_motor_state;
 	mc_configuration *conf_now = motor->m_conf;
 	float Va, Vb, Vc;
 
-	volatile float *ofs_volt = conf_now->foc_offsets_voltage_undriven;
-	if (motor->m_state == MC_STATE_RUNNING) {
+	float *ofs_volt = conf_now->foc_offsets_voltage_undriven;
+	if (is_running) {
 		ofs_volt = conf_now->foc_offsets_voltage;
 	}
 
@@ -5119,26 +5127,25 @@ static void update_valpha_vbeta(motor_all_state_t *motor, float mod_alpha, float
 #endif
 #endif
 
-	// Deadtime compensation
-	float s = state_m->phase_sin;
-	float c = state_m->phase_cos;
-	const float i_alpha_filter = c * state_m->id_filter - s * state_m->iq_filter;
-	const float i_beta_filter = c * state_m->iq_filter + s * state_m->id_filter;
-	const float ia_filter = i_alpha_filter;
-	const float ib_filter = -0.5 * i_alpha_filter + SQRT3_BY_2 * i_beta_filter;
-	const float ic_filter = -0.5 * i_alpha_filter - SQRT3_BY_2 * i_beta_filter;
+	// Deadtime compensation. Not needed when the motor is undriven, as the
+	// measured voltages are used instead of the modulation then.
+	if (UTILS_LIKELY(is_running)) {
+		float s = state_m->phase_sin;
+		float c = state_m->phase_cos;
+		const float i_alpha_filter = c * state_m->id_filter - s * state_m->iq_filter;
+		const float i_beta_filter = c * state_m->iq_filter + s * state_m->id_filter;
+		const float ia_filter = i_alpha_filter;
+		const float ib_filter = -0.5 * i_alpha_filter + SQRT3_BY_2 * i_beta_filter;
+		const float ic_filter = -0.5 * i_alpha_filter - SQRT3_BY_2 * i_beta_filter;
 
-	// mod_alpha_sign = 2/3*sign(ia) - 1/3*sign(ib) - 1/3*sign(ic)
-	// mod_beta_sign  = 1/sqrt(3)*sign(ib) - 1/sqrt(3)*sign(ic)
-	const float mod_alpha_filter_sgn = (1.0 / 3.0) * (2.0 * SIGN(ia_filter) - SIGN(ib_filter) - SIGN(ic_filter));
-	const float mod_beta_filter_sgn = ONE_BY_SQRT3 * (SIGN(ib_filter) - SIGN(ic_filter));
+		// The compensation is precalculated for each combination of current directions.
+		// Bit 0, 1 and 2 are set when ia, ib and ic are negative, see foc_precalc_values.
+		const int dt_comp_ind = (ia_filter < 0.0) | ((ib_filter < 0.0) << 1) | ((ic_filter < 0.0) << 2);
+		const foc_dt_comp_t *dt_comp = &motor->p_dt_comp[dt_comp_ind];
 
-	const float mod_comp_fact = conf_now->foc_dt_us * 1e-6 * conf_now->foc_f_zv;
-	const float mod_alpha_comp = mod_alpha_filter_sgn * mod_comp_fact;
-	const float mod_beta_comp = mod_beta_filter_sgn * mod_comp_fact;
-
-	mod_alpha -= mod_alpha_comp;
-	mod_beta -= mod_beta_comp;
+		mod_alpha -= dt_comp->alpha;
+		mod_beta -= dt_comp->beta;
+	}
 
 	state_m->va = Va;
 	state_m->vb = Vb;
@@ -5153,53 +5160,59 @@ static void update_valpha_vbeta(motor_all_state_t *motor, float mod_alpha, float
 
 	// Keep the modulation updated so that the filter stays updated
 	// even when the motor is undriven.
-	if (motor->m_state != MC_STATE_RUNNING) {
+	if (!is_running) {
 		mod_alpha = v_alpha * voltage_normalize;
 		mod_beta = v_beta * voltage_normalize;
 	}
 
 	float abs_rpm = fabsf(RADPS2RPM_f(motor->m_speed_est_fast));
 
+	// Same as utils_map(abs_rpm, 0.0, 10000.0, 0.01, 1.0) without the division
 	float filter_const = 1.0;
 	if (abs_rpm < 10000.0) {
-		filter_const = utils_map(abs_rpm, 0.0, 10000.0, 0.01, 1.0);
+		filter_const = 0.01 + abs_rpm * (0.99 / 10000.0);
 	}
 
+#ifdef HW_HAS_PHASE_FILTERS
+	// The voltage magnitude is only used with phase filters
 	float v_mag = NORM2_f(v_alpha, v_beta);
 	// The 0.1 * v_mag term below compensates for the filter attenuation as the speed increases.
 	// It is chosen by trial and error, so this can be improved.
 	ema_step(&state_m->v_mag_filter, v_mag + 0.1 * v_mag * filter_const, filter_const);
+	UTILS_NAN_ZERO(state_m->v_mag_filter);
+#endif
 	ema_step(&state_m->mod_alpha_filter, mod_alpha, filter_const);
 	ema_step(&state_m->mod_beta_filter, mod_beta, filter_const);
-	UTILS_NAN_ZERO(state_m->v_mag_filter);
 	UTILS_NAN_ZERO(state_m->mod_alpha_filter);
 	UTILS_NAN_ZERO(state_m->mod_beta_filter);
 
 	mod_alpha = state_m->mod_alpha_filter;
 	mod_beta = state_m->mod_beta_filter;
 
-	if (motor->m_state == MC_STATE_RUNNING) {
+	if (is_running) {
 #ifdef HW_HAS_PHASE_FILTERS
 		if (conf_now->foc_phase_filter_enable && abs_rpm < conf_now->foc_phase_filter_max_erpm) {
 			float mod_mag = NORM2_f(mod_alpha, mod_beta);
 			float v_mag_mod = mod_mag * (2.0 / 3.0) * state_m->v_bus;
 
-			if (!conf_now->foc_phase_filter_disable_fault && fabsf(v_mag_mod - state_m->v_mag_filter) > (conf_now->l_max_vin * 0.05)) {
-				mc_interface_set_fault_info("v_mag_mod: %.2f, v_mag_filter: %.2f", 2, v_mag_mod, state_m->v_mag_filter);
-				mc_interface_fault_stop(FAULT_CODE_PHASE_FILTER, &m_motor_1 != motor, true);
-			}
-
 			// Compensate for the phase delay by using the direction of the modulation
 			// together with the magnitude from the phase filters
 			if (mod_mag > 0.04) {
-				state_m->v_alpha = mod_alpha / mod_mag * state_m->v_mag_filter;
-				state_m->v_beta = mod_beta / mod_mag * state_m->v_mag_filter;
+				const float v_scale = state_m->v_mag_filter / mod_mag;
+				state_m->v_alpha = mod_alpha * v_scale;
+				state_m->v_beta = mod_beta * v_scale;
 			} else {
 				state_m->v_alpha = v_alpha;
 				state_m->v_beta = v_beta;
 			}
 
 			state_m->is_using_phase_filters = true;
+
+			// Checked last, so that no values have to be kept across the function calls
+			if (!conf_now->foc_phase_filter_disable_fault && fabsf(v_mag_mod - state_m->v_mag_filter) > (conf_now->l_max_vin * 0.05)) {
+				mc_interface_set_fault_info("v_mag_mod: %.2f, v_mag_filter: %.2f", 2, v_mag_mod, state_m->v_mag_filter);
+				mc_interface_fault_stop(FAULT_CODE_PHASE_FILTER, &m_motor_1 != motor, true);
+			}
 		} else {
 #endif
 			state_m->v_alpha = mod_alpha * (2.0 / 3.0) * state_m->v_bus;
