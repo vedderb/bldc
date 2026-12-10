@@ -162,17 +162,22 @@ static void pll_run(float phase, float dt, volatile float *phase_var,
 #define IS_DETECTING()			(state == MC_STATE_DETECTING)
 
 // Threads
+enum {
+	WORKER_THD_TIMER = 0,
+	WORKER_THD_RPM,
+	WORKER_THD_NUM,
+};
 static THD_WORKING_AREA(timer_thread_wa, 512);
 static THD_FUNCTION(timer_thread, arg);
 static THD_WORKING_AREA(rpm_thread_wa, 512);
 static THD_FUNCTION(rpm_thread, arg);
-static volatile bool timer_thd_stop;
-static volatile bool rpm_thd_stop;
+static thread_t *worker_thds[WORKER_THD_NUM];
 
 void mcpwm_init(volatile mc_configuration *configuration) {
-	utils_sys_lock_cnt();
+	init_done = false;
+	utils_sys_stop_threads(worker_thds, WORKER_THD_NUM);
 
-	init_done= false;
+	utils_sys_lock_cnt();
 
 	TIM_TimeBaseInitTypeDef  TIM_TimeBaseStructure;
 	TIM_OCInitTypeDef  TIM_OCInitStructure;
@@ -438,10 +443,8 @@ void mcpwm_init(volatile mc_configuration *configuration) {
 	do_dc_cal();
 
 	// Start threads
-	timer_thd_stop = false;
-	rpm_thd_stop = false;
-	chThdCreateStatic(timer_thread_wa, sizeof(timer_thread_wa), NORMALPRIO, timer_thread, NULL);
-	chThdCreateStatic(rpm_thread_wa, sizeof(rpm_thread_wa), NORMALPRIO, rpm_thread, NULL);
+	worker_thds[WORKER_THD_TIMER] = chThdCreateStatic(timer_thread_wa, sizeof(timer_thread_wa), NORMALPRIO, timer_thread, NULL);
+	worker_thds[WORKER_THD_RPM] = chThdCreateStatic(rpm_thread_wa, sizeof(rpm_thread_wa), NORMALPRIO, rpm_thread, NULL);
 
 	// Check if the system has resumed from IWDG reset
 	if (timeout_had_IWDG_reset()) {
@@ -461,12 +464,7 @@ void mcpwm_deinit(void) {
 
 	init_done = false;
 
-	timer_thd_stop = true;
-	rpm_thd_stop = true;
-
-	while (timer_thd_stop || rpm_thd_stop) {
-		chThdSleepMilliseconds(1);
-	}
+	utils_sys_stop_threads(worker_thds, WORKER_THD_NUM);
 
 	TIM_DeInit(TIM1);
 	TIM_DeInit(TIM8);
@@ -1290,11 +1288,7 @@ static THD_FUNCTION(rpm_thread, arg) {
 
 	chRegSetThreadName("rpm timer");
 
-	for (;;) {
-		if (rpm_thd_stop) {
-			rpm_thd_stop = false;
-			return;
-		}
+	while (!chThdShouldTerminateX()) {
 
 		if (rpm_dep.comms != 0) {
 			utils_sys_lock_cnt();
@@ -1356,11 +1350,7 @@ static THD_FUNCTION(timer_thread, arg) {
 	float min_s;
 	float max_s;
 
-	for(;;) {
-		if (timer_thd_stop) {
-			timer_thd_stop = false;
-			return;
-		}
+	while (!chThdShouldTerminateX()) {
 
 		if (state == MC_STATE_OFF) {
 			// Track the motor back-emf and follow it with dutycycle_now. Also track

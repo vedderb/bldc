@@ -63,17 +63,19 @@ static void timer_update(motor_all_state_t *motor, float dt);
 static void hfi_update(volatile motor_all_state_t *motor, float dt);
 
 // Threads
+enum {
+	WORKER_THD_TIMER = 0,
+	WORKER_THD_HFI,
+	WORKER_THD_PID,
+	WORKER_THD_NUM,
+};
 static THD_WORKING_AREA(timer_thread_wa, 512);
 static THD_FUNCTION(timer_thread, arg);
-static volatile bool timer_thd_stop;
-
 static THD_WORKING_AREA(hfi_thread_wa, 512);
 static THD_FUNCTION(hfi_thread, arg);
-static volatile bool hfi_thd_stop;
-
 static THD_WORKING_AREA(pid_thread_wa, 256);
 static THD_FUNCTION(pid_thread, arg);
-static volatile bool pid_thd_stop;
+static thread_t *worker_thds[WORKER_THD_NUM];
 
 // Macros
 #ifdef HW_HAS_3_SHUNTS
@@ -355,13 +357,14 @@ static void init_audio_state(volatile mc_audio_state *s) {
 }
 
 void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
+	m_init_done = false;
+	utils_sys_stop_threads(worker_thds, WORKER_THD_NUM);
+
 	utils_sys_lock_cnt();
 
 #ifndef HW_HAS_DUAL_MOTORS
 	(void)conf_m2;
 #endif
-
-	m_init_done = false;
 
 	memset((void*)&m_motor_1, 0, sizeof(motor_all_state_t));
 	m_isr_motor = 0;
@@ -570,14 +573,9 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	}
 #endif
 	// Start threads
-	timer_thd_stop = false;
-	chThdCreateStatic(timer_thread_wa, sizeof(timer_thread_wa), NORMALPRIO, timer_thread, NULL);
-
-	hfi_thd_stop = false;
-	chThdCreateStatic(hfi_thread_wa, sizeof(hfi_thread_wa), NORMALPRIO, hfi_thread, NULL);
-
-	pid_thd_stop = false;
-	chThdCreateStatic(pid_thread_wa, sizeof(pid_thread_wa), NORMALPRIO, pid_thread, NULL);
+	worker_thds[WORKER_THD_TIMER] = chThdCreateStatic(timer_thread_wa, sizeof(timer_thread_wa), NORMALPRIO, timer_thread, NULL);
+	worker_thds[WORKER_THD_HFI] = chThdCreateStatic(hfi_thread_wa, sizeof(hfi_thread_wa), NORMALPRIO, hfi_thread, NULL);
+	worker_thds[WORKER_THD_PID] = chThdCreateStatic(pid_thread_wa, sizeof(pid_thread_wa), NORMALPRIO, pid_thread, NULL);
 
 	// Check if the system has resumed from IWDG reset and generate fault if it has. This can be used to
 	// tell if some frozen thread caused a watchdog reset. Note that this also will trigger after running
@@ -602,20 +600,7 @@ void mcpwm_foc_deinit(void) {
 
 	m_init_done = false;
 
-	timer_thd_stop = true;
-	while (timer_thd_stop) {
-		chThdSleepMilliseconds(1);
-	}
-
-	hfi_thd_stop = true;
-	while (hfi_thd_stop) {
-		chThdSleepMilliseconds(1);
-	}
-
-	pid_thd_stop = true;
-	while (pid_thd_stop) {
-		chThdSleepMilliseconds(1);
-	}
+	utils_sys_stop_threads(worker_thds, WORKER_THD_NUM);
 
 	TIM_DeInit(TIM1);
 	TIM_DeInit(TIM2);
@@ -4186,13 +4171,8 @@ static THD_FUNCTION(timer_thread, arg) {
 
 	chRegSetThreadName("foc timer");
 
-	for(;;) {
+	while (!chThdShouldTerminateX()) {
 		const float dt = 0.001;
-
-		if (timer_thd_stop) {
-			timer_thd_stop = false;
-			return;
-		}
 
 		timer_update((motor_all_state_t*)&m_motor_1, dt);
 #ifdef HW_HAS_DUAL_MOTORS
@@ -4480,12 +4460,7 @@ static THD_FUNCTION(hfi_thread, arg) {
 
 	uint32_t t_last = timer_time_now();
 
-	for(;;) {
-		if (hfi_thd_stop) {
-			hfi_thd_stop = false;
-			return;
-		}
-
+	while (!chThdShouldTerminateX()) {
 		float dt = timer_seconds_elapsed_since(t_last);
 		t_last = timer_time_now();
 
@@ -4505,12 +4480,7 @@ static THD_FUNCTION(pid_thread, arg) {
 
 	uint32_t last_time = timer_time_now();
 
-	for(;;) {
-		if (pid_thd_stop) {
-			pid_thd_stop = false;
-			return;
-		}
-
+	while (!chThdShouldTerminateX()) {
 		switch (m_motor_1.m_conf->sp_pid_loop_rate) {
 		case PID_RATE_25_HZ: chThdSleepMicroseconds(1000000 / 25); break;
 		case PID_RATE_50_HZ: chThdSleepMicroseconds(1000000 / 50); break;
