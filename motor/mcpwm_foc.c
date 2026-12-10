@@ -54,6 +54,7 @@ static volatile int m_isr_motor = 0;
 
 // Private functions
 static void control_current(motor_all_state_t *motor, float dt);
+static void hfi_inject(motor_all_state_t *motor, float dt, float voltage_normalize);
 static inline __attribute__((always_inline)) void update_valpha_vbeta(motor_all_state_t *motor,
 		float mod_alpha, float mod_beta, float voltage_normalize, bool is_running);
 static void stop_pwm_hw(motor_all_state_t *motor);
@@ -4657,16 +4658,6 @@ static void control_current(motor_all_state_t *motor, float dt) {
 		do_hfi = false;
 	}
 
-	mc_foc_sensor_mode hfi_to_use = conf_now->foc_sensor_mode;
-
-	if (!hfi_est_done) {
-		if (conf_now->foc_hfi_amb_mode == FOC_AMB_MODE_SIX_VECTOR) {
-			hfi_to_use = FOC_SENSOR_MODE_HFI;
-		} else {
-			hfi_to_use = FOC_SENSOR_MODE_HFI_V5;
-		}
-	}
-
 	motor->m_cc_was_hfi = do_hfi;
 
 	float max_duty = fabsf(state_m->max_duty);
@@ -4841,204 +4832,7 @@ static void control_current(motor_all_state_t *motor, float dt) {
 
 	// HFI
 	if (do_hfi) {
-#ifdef HW_HAS_DUAL_MOTORS
-		if (motor == &m_motor_2) {
-			CURRENT_FILTER_OFF_M2();
-		} else {
-			CURRENT_FILTER_OFF();
-		}
-#else
-		CURRENT_FILTER_OFF();
-#endif
-
-		float mod_alpha_v7 = state_m->mod_alpha_raw;
-		float mod_beta_v7 = state_m->mod_beta_raw;
-
-#ifdef HW_HAS_PHASE_SHUNTS
-		float mod_alpha_v0 = state_m->mod_alpha_raw;
-		float mod_beta_v0 = state_m->mod_beta_raw;
-#endif
-
-		float hfi_voltage;
-		if (motor->m_hfi.est_done_cnt < conf_now->foc_hfi_start_samples) {
-			hfi_voltage = conf_now->foc_hfi_voltage_start;
-		} else {
-			hfi_voltage = conf_now->foc_hfi_voltage_run + (fabsf(state_m->iq) + 0.01) * motor->p_hfi_voltage_slope;
-		}
-
-		utils_truncate_number_abs(&hfi_voltage, state_m->v_bus * (1.0 - fabsf(state_m->duty_now)) * SQRT3_BY_2 * (2.0 / 3.0) * 0.95);
-
-		if (hfi_to_use == FOC_SENSOR_MODE_HFI_V4 || hfi_to_use == FOC_SENSOR_MODE_HFI_V5) {
-			if (motor->m_hfi.is_samp_n) {
-				float sample_now = c * motor->m_i_beta_sample_with_offset - s * motor->m_i_alpha_sample_with_offset;
-				float sample_d = s * motor->m_i_beta_sample_with_offset + c * motor->m_i_alpha_sample_with_offset;
-				float di = (motor->m_hfi.prev_sample - sample_now);
-				float di_d = (motor->m_hfi.prev_sample_d - sample_d);
-				motor->m_hfi.buffer[motor->m_hfi.ind] += di_d;
-				motor->m_hfi.buffer[motor->m_hfi.ind + 1] += 1.0;
-				motor->m_hfi.ready = true;
-
-				if (!motor->m_using_encoder) {
-					motor->m_hfi.double_integrator = -motor->m_speed_est_fast;
-					motor->m_hfi.angle = motor->m_phase_now_observer;
-				} else {
-					float hfi_dt = dt * 2.0;
-#ifdef HW_HAS_PHASE_SHUNTS
-					if (conf_now->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0_V7 && hfi_to_use == FOC_SENSOR_MODE_HFI_V4) {
-						hfi_dt = dt;
-					}
-#endif
-					foc_hfi_adjust_angle(
-							(di * conf_now->foc_f_zv) / (hfi_voltage * motor->p_inv_ld_lq),
-							motor, hfi_dt
-					);
-				}
-
-#ifdef HW_HAS_PHASE_SHUNTS
-				if (conf_now->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7 || hfi_to_use == FOC_SENSOR_MODE_HFI_V5) {
-					mod_alpha_v7 -= hfi_voltage * c * voltage_normalize;
-					mod_beta_v7 -= hfi_voltage * s * voltage_normalize;
-				} else {
-					motor->m_hfi.prev_sample = c * motor->m_i_beta_sample_next - s * motor->m_i_alpha_sample_next;
-					motor->m_hfi.prev_sample_d = s * motor->m_i_beta_sample_next + c * motor->m_i_alpha_sample_next;
-
-					mod_alpha_v0 -= hfi_voltage * c * voltage_normalize;
-					mod_beta_v0 -= hfi_voltage * s * voltage_normalize;
-
-					mod_alpha_v7 += hfi_voltage * c * voltage_normalize;
-					mod_beta_v7 += hfi_voltage * s * voltage_normalize;
-
-					motor->m_hfi.is_samp_n = !motor->m_hfi.is_samp_n;
-					motor->m_i_alpha_beta_has_offset = true;
-				}
-#else
-				mod_alpha_v7 -= hfi_voltage * c * voltage_normalize;
-				mod_beta_v7 -= hfi_voltage * s * voltage_normalize;
-#endif
-			} else {
-				motor->m_hfi.prev_sample = c * state_m->i_beta - s * state_m->i_alpha;
-				motor->m_hfi.prev_sample_d = s * state_m->i_beta + c * state_m->i_alpha;
-				mod_alpha_v7 += hfi_voltage * c * voltage_normalize;
-				mod_beta_v7  += hfi_voltage * s * voltage_normalize;
-			}
-		} else if (hfi_to_use == FOC_SENSOR_MODE_HFI_V2 || hfi_to_use == FOC_SENSOR_MODE_HFI_V3) {
-			if (motor->m_hfi.is_samp_n) {
-				if (fabsf(state_m->iq_target) > conf_now->foc_hfi_hyst) {
-					motor->m_hfi.sign_last_sample = SIGN(state_m->iq_target);
-				}
-
-				float sample_now = motor->m_hfi.cos_last * motor->m_i_alpha_sample_with_offset +
-						motor->m_hfi.sin_last * motor->m_i_beta_sample_with_offset;
-				float di = (sample_now - motor->m_hfi.prev_sample);
-				motor->m_hfi.ready = true;
-
-				if (!motor->m_using_encoder) {
-					motor->m_hfi.double_integrator = -motor->m_speed_est_fast;
-					motor->m_hfi.angle = motor->m_phase_now_observer;
-				} else {
-					float hfi_dt = dt * 2.0;
-#ifdef HW_HAS_PHASE_SHUNTS
-					if (conf_now->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0_V7 && hfi_to_use == FOC_SENSOR_MODE_HFI_V2) {
-						hfi_dt = dt;
-					}
-#endif
-					foc_hfi_adjust_angle(
-							motor->m_hfi.sign_last_sample * ((conf_now->foc_f_zv * di) /
-									hfi_voltage - motor->p_v2_v3_inv_avg_half) * motor->p_inv_ld_lq_inv,
-							motor, hfi_dt
-					);
-				}
-
-				// Use precomputed rotation matrix
-				if (motor->m_hfi.sign_last_sample > 0) {
-					// +45 Degrees
-					motor->m_hfi.sin_last = ONE_BY_SQRT2 * (c + s);
-					motor->m_hfi.cos_last = ONE_BY_SQRT2 * (c - s);
-				} else {
-					// -45 Degrees
-					motor->m_hfi.sin_last = ONE_BY_SQRT2 * (-c + s);
-					motor->m_hfi.cos_last = ONE_BY_SQRT2 * (c + s);
-				}
-
-#ifdef HW_HAS_PHASE_SHUNTS
-				if (conf_now->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7 || hfi_to_use == FOC_SENSOR_MODE_HFI_V3) {
-					mod_alpha_v7 += hfi_voltage * motor->m_hfi.cos_last * voltage_normalize;
-					mod_beta_v7 += hfi_voltage * motor->m_hfi.sin_last * voltage_normalize;
-				} else {
-					motor->m_hfi.prev_sample = motor->m_hfi.cos_last * motor->m_i_alpha_sample_next +
-							motor->m_hfi.sin_last * motor->m_i_beta_sample_next;
-
-					mod_alpha_v0 += hfi_voltage * motor->m_hfi.cos_last * voltage_normalize;
-					mod_beta_v0 += hfi_voltage * motor->m_hfi.sin_last * voltage_normalize;
-
-					mod_alpha_v7 -= hfi_voltage * motor->m_hfi.cos_last * voltage_normalize;
-					mod_beta_v7 -= hfi_voltage * motor->m_hfi.sin_last * voltage_normalize;
-
-					motor->m_hfi.is_samp_n = !motor->m_hfi.is_samp_n;
-					motor->m_i_alpha_beta_has_offset = true;
-				}
-#else
-				mod_alpha_v7 += hfi_voltage * motor->m_hfi.cos_last * voltage_normalize;
-				mod_beta_v7 += hfi_voltage * motor->m_hfi.sin_last * voltage_normalize;
-#endif
-			} else {
-				motor->m_hfi.prev_sample = motor->m_hfi.cos_last * state_m->i_alpha + motor->m_hfi.sin_last * state_m->i_beta;
-				mod_alpha_v7 -= hfi_voltage * motor->m_hfi.cos_last * voltage_normalize;
-				mod_beta_v7  -= hfi_voltage * motor->m_hfi.sin_last * voltage_normalize;
-			}
-		} else {
-			if (motor->m_hfi.is_samp_n) {
-				float sample_now = (utils_tab_cos_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * state_m->i_alpha +
-						utils_tab_sin_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * state_m->i_beta);
-				float di = (sample_now - motor->m_hfi.prev_sample);
-
-				motor->m_hfi.buffer_current[motor->m_hfi.ind] = di;
-
-				if (di > 0.01) {
-					motor->m_hfi.buffer[motor->m_hfi.ind] = (conf_now->foc_f_zv * di) / hfi_voltage; //Changed to inverse of inductance. This is what is needed for the FFT, not the inductance itself. This is because the measurement has a dc offset, which will leak into other bins when the inverse is takes first.
-				}
-
-				motor->m_hfi.ind++;
-				if (motor->m_hfi.ind == motor->m_hfi.samples) {
-					motor->m_hfi.ind = 0;
-					motor->m_hfi.ready = true;
-				}
-
-				mod_alpha_v7 += hfi_voltage * utils_tab_cos_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * voltage_normalize;
-				mod_beta_v7  += hfi_voltage * utils_tab_sin_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * voltage_normalize;
-			} else {
-				motor->m_hfi.prev_sample = utils_tab_cos_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * state_m->i_alpha +
-						utils_tab_sin_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * state_m->i_beta;
-
-				mod_alpha_v7 -= hfi_voltage * utils_tab_cos_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * voltage_normalize;
-				mod_beta_v7  -= hfi_voltage * utils_tab_sin_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * voltage_normalize;
-			}
-		}
-
-		utils_saturate_vector_2d(&mod_alpha_v7, &mod_beta_v7, SQRT3_BY_2 * 0.95);
-		motor->m_hfi.is_samp_n = !motor->m_hfi.is_samp_n;
-
-		if (conf_now->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
-			state_m->mod_alpha_raw = mod_alpha_v7;
-			state_m->mod_beta_raw = mod_beta_v7;
-		} else {
-#ifdef HW_HAS_PHASE_SHUNTS
-			if (hfi_to_use == FOC_SENSOR_MODE_HFI_V2 || hfi_to_use == FOC_SENSOR_MODE_HFI_V4) {
-				utils_saturate_vector_2d(&mod_alpha_v0, &mod_beta_v0, SQRT3_BY_2 * 0.95);
-				state_m->mod_alpha_raw = mod_alpha_v0;
-				state_m->mod_beta_raw = mod_beta_v0;
-			}
-#endif
-
-			// Delay adding the HFI voltage when not sampling in both 0 vectors, as it will cancel
-			// itself with the opposite pulse from the previous HFI sample. This makes more sense
-			// when drawing the SVM waveform.
-			foc_svm(mod_alpha_v7, mod_beta_v7, motor,
-					(uint32_t*)&motor->m_duty1_next,
-					(uint32_t*)&motor->m_duty2_next,
-					(uint32_t*)&motor->m_duty3_next);
-			motor->m_duty_next_set = true;
-		}
+		hfi_inject(motor, dt, voltage_normalize);
 	} else {
 #ifdef HW_HAS_DUAL_MOTORS
 		if (motor == &m_motor_2) {
@@ -5096,6 +4890,229 @@ static void control_current(motor_all_state_t *motor, float dt) {
 				start_pwm_hw(motor);
 			}
 		}
+	}
+}
+
+/**
+ * Add the HFI voltage pulse of this sample to the modulation and evaluate the current response
+ * to the previous one. Called from control_current while HFI is active.
+ */
+static void hfi_inject(motor_all_state_t *motor, float dt, float voltage_normalize) {
+	motor_state_t *state_m = &motor->m_motor_state;
+	mc_configuration *conf_now = motor->m_conf;
+
+	float s = state_m->phase_sin;
+	float c = state_m->phase_cos;
+
+	bool hfi_est_done = motor->m_hfi.est_done_cnt >= conf_now->foc_hfi_start_samples;
+
+	mc_foc_sensor_mode hfi_to_use = conf_now->foc_sensor_mode;
+
+	if (!hfi_est_done) {
+		if (conf_now->foc_hfi_amb_mode == FOC_AMB_MODE_SIX_VECTOR) {
+			hfi_to_use = FOC_SENSOR_MODE_HFI;
+		} else {
+			hfi_to_use = FOC_SENSOR_MODE_HFI_V5;
+		}
+	}
+
+#ifdef HW_HAS_DUAL_MOTORS
+	if (motor == &m_motor_2) {
+		CURRENT_FILTER_OFF_M2();
+	} else {
+		CURRENT_FILTER_OFF();
+	}
+#else
+	CURRENT_FILTER_OFF();
+#endif
+
+	float mod_alpha_v7 = state_m->mod_alpha_raw;
+	float mod_beta_v7 = state_m->mod_beta_raw;
+
+#ifdef HW_HAS_PHASE_SHUNTS
+	float mod_alpha_v0 = state_m->mod_alpha_raw;
+	float mod_beta_v0 = state_m->mod_beta_raw;
+#endif
+
+	float hfi_voltage;
+	if (motor->m_hfi.est_done_cnt < conf_now->foc_hfi_start_samples) {
+		hfi_voltage = conf_now->foc_hfi_voltage_start;
+	} else {
+		hfi_voltage = conf_now->foc_hfi_voltage_run + (fabsf(state_m->iq) + 0.01) * motor->p_hfi_voltage_slope;
+	}
+
+	utils_truncate_number_abs(&hfi_voltage, state_m->v_bus * (1.0 - fabsf(state_m->duty_now)) * SQRT3_BY_2 * (2.0 / 3.0) * 0.95);
+
+	if (hfi_to_use == FOC_SENSOR_MODE_HFI_V4 || hfi_to_use == FOC_SENSOR_MODE_HFI_V5) {
+		if (motor->m_hfi.is_samp_n) {
+			float sample_now = c * motor->m_i_beta_sample_with_offset - s * motor->m_i_alpha_sample_with_offset;
+			float sample_d = s * motor->m_i_beta_sample_with_offset + c * motor->m_i_alpha_sample_with_offset;
+			float di = (motor->m_hfi.prev_sample - sample_now);
+			float di_d = (motor->m_hfi.prev_sample_d - sample_d);
+			motor->m_hfi.buffer[motor->m_hfi.ind] += di_d;
+			motor->m_hfi.buffer[motor->m_hfi.ind + 1] += 1.0;
+			motor->m_hfi.ready = true;
+
+			if (!motor->m_using_encoder) {
+				motor->m_hfi.double_integrator = -motor->m_speed_est_fast;
+				motor->m_hfi.angle = motor->m_phase_now_observer;
+			} else {
+				float hfi_dt = dt * 2.0;
+#ifdef HW_HAS_PHASE_SHUNTS
+				if (conf_now->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0_V7 && hfi_to_use == FOC_SENSOR_MODE_HFI_V4) {
+					hfi_dt = dt;
+				}
+#endif
+				foc_hfi_adjust_angle(
+						(di * conf_now->foc_f_zv) / (hfi_voltage * motor->p_inv_ld_lq),
+						motor, hfi_dt
+				);
+			}
+
+#ifdef HW_HAS_PHASE_SHUNTS
+			if (conf_now->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7 || hfi_to_use == FOC_SENSOR_MODE_HFI_V5) {
+				mod_alpha_v7 -= hfi_voltage * c * voltage_normalize;
+				mod_beta_v7 -= hfi_voltage * s * voltage_normalize;
+			} else {
+				motor->m_hfi.prev_sample = c * motor->m_i_beta_sample_next - s * motor->m_i_alpha_sample_next;
+				motor->m_hfi.prev_sample_d = s * motor->m_i_beta_sample_next + c * motor->m_i_alpha_sample_next;
+
+				mod_alpha_v0 -= hfi_voltage * c * voltage_normalize;
+				mod_beta_v0 -= hfi_voltage * s * voltage_normalize;
+
+				mod_alpha_v7 += hfi_voltage * c * voltage_normalize;
+				mod_beta_v7 += hfi_voltage * s * voltage_normalize;
+
+				motor->m_hfi.is_samp_n = !motor->m_hfi.is_samp_n;
+				motor->m_i_alpha_beta_has_offset = true;
+			}
+#else
+			mod_alpha_v7 -= hfi_voltage * c * voltage_normalize;
+			mod_beta_v7 -= hfi_voltage * s * voltage_normalize;
+#endif
+		} else {
+			motor->m_hfi.prev_sample = c * state_m->i_beta - s * state_m->i_alpha;
+			motor->m_hfi.prev_sample_d = s * state_m->i_beta + c * state_m->i_alpha;
+			mod_alpha_v7 += hfi_voltage * c * voltage_normalize;
+			mod_beta_v7  += hfi_voltage * s * voltage_normalize;
+		}
+	} else if (hfi_to_use == FOC_SENSOR_MODE_HFI_V2 || hfi_to_use == FOC_SENSOR_MODE_HFI_V3) {
+		if (motor->m_hfi.is_samp_n) {
+			if (fabsf(state_m->iq_target) > conf_now->foc_hfi_hyst) {
+				motor->m_hfi.sign_last_sample = SIGN(state_m->iq_target);
+			}
+
+			float sample_now = motor->m_hfi.cos_last * motor->m_i_alpha_sample_with_offset +
+					motor->m_hfi.sin_last * motor->m_i_beta_sample_with_offset;
+			float di = (sample_now - motor->m_hfi.prev_sample);
+			motor->m_hfi.ready = true;
+
+			if (!motor->m_using_encoder) {
+				motor->m_hfi.double_integrator = -motor->m_speed_est_fast;
+				motor->m_hfi.angle = motor->m_phase_now_observer;
+			} else {
+				float hfi_dt = dt * 2.0;
+#ifdef HW_HAS_PHASE_SHUNTS
+				if (conf_now->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0_V7 && hfi_to_use == FOC_SENSOR_MODE_HFI_V2) {
+					hfi_dt = dt;
+				}
+#endif
+				foc_hfi_adjust_angle(
+						motor->m_hfi.sign_last_sample * ((conf_now->foc_f_zv * di) /
+								hfi_voltage - motor->p_v2_v3_inv_avg_half) * motor->p_inv_ld_lq_inv,
+						motor, hfi_dt
+				);
+			}
+
+			// Use precomputed rotation matrix
+			if (motor->m_hfi.sign_last_sample > 0) {
+				// +45 Degrees
+				motor->m_hfi.sin_last = ONE_BY_SQRT2 * (c + s);
+				motor->m_hfi.cos_last = ONE_BY_SQRT2 * (c - s);
+			} else {
+				// -45 Degrees
+				motor->m_hfi.sin_last = ONE_BY_SQRT2 * (-c + s);
+				motor->m_hfi.cos_last = ONE_BY_SQRT2 * (c + s);
+			}
+
+#ifdef HW_HAS_PHASE_SHUNTS
+			if (conf_now->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7 || hfi_to_use == FOC_SENSOR_MODE_HFI_V3) {
+				mod_alpha_v7 += hfi_voltage * motor->m_hfi.cos_last * voltage_normalize;
+				mod_beta_v7 += hfi_voltage * motor->m_hfi.sin_last * voltage_normalize;
+			} else {
+				motor->m_hfi.prev_sample = motor->m_hfi.cos_last * motor->m_i_alpha_sample_next +
+						motor->m_hfi.sin_last * motor->m_i_beta_sample_next;
+
+				mod_alpha_v0 += hfi_voltage * motor->m_hfi.cos_last * voltage_normalize;
+				mod_beta_v0 += hfi_voltage * motor->m_hfi.sin_last * voltage_normalize;
+
+				mod_alpha_v7 -= hfi_voltage * motor->m_hfi.cos_last * voltage_normalize;
+				mod_beta_v7 -= hfi_voltage * motor->m_hfi.sin_last * voltage_normalize;
+
+				motor->m_hfi.is_samp_n = !motor->m_hfi.is_samp_n;
+				motor->m_i_alpha_beta_has_offset = true;
+			}
+#else
+			mod_alpha_v7 += hfi_voltage * motor->m_hfi.cos_last * voltage_normalize;
+			mod_beta_v7 += hfi_voltage * motor->m_hfi.sin_last * voltage_normalize;
+#endif
+		} else {
+			motor->m_hfi.prev_sample = motor->m_hfi.cos_last * state_m->i_alpha + motor->m_hfi.sin_last * state_m->i_beta;
+			mod_alpha_v7 -= hfi_voltage * motor->m_hfi.cos_last * voltage_normalize;
+			mod_beta_v7  -= hfi_voltage * motor->m_hfi.sin_last * voltage_normalize;
+		}
+	} else {
+		if (motor->m_hfi.is_samp_n) {
+			float sample_now = (utils_tab_cos_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * state_m->i_alpha +
+					utils_tab_sin_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * state_m->i_beta);
+			float di = (sample_now - motor->m_hfi.prev_sample);
+
+			motor->m_hfi.buffer_current[motor->m_hfi.ind] = di;
+
+			if (di > 0.01) {
+				motor->m_hfi.buffer[motor->m_hfi.ind] = (conf_now->foc_f_zv * di) / hfi_voltage; //Changed to inverse of inductance. This is what is needed for the FFT, not the inductance itself. This is because the measurement has a dc offset, which will leak into other bins when the inverse is takes first.
+			}
+
+			motor->m_hfi.ind++;
+			if (motor->m_hfi.ind == motor->m_hfi.samples) {
+				motor->m_hfi.ind = 0;
+				motor->m_hfi.ready = true;
+			}
+
+			mod_alpha_v7 += hfi_voltage * utils_tab_cos_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * voltage_normalize;
+			mod_beta_v7  += hfi_voltage * utils_tab_sin_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * voltage_normalize;
+		} else {
+			motor->m_hfi.prev_sample = utils_tab_cos_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * state_m->i_alpha +
+					utils_tab_sin_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * state_m->i_beta;
+
+			mod_alpha_v7 -= hfi_voltage * utils_tab_cos_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * voltage_normalize;
+			mod_beta_v7  -= hfi_voltage * utils_tab_sin_32_1[motor->m_hfi.ind * motor->m_hfi.table_fact] * voltage_normalize;
+		}
+	}
+
+	utils_saturate_vector_2d(&mod_alpha_v7, &mod_beta_v7, SQRT3_BY_2 * 0.95);
+	motor->m_hfi.is_samp_n = !motor->m_hfi.is_samp_n;
+
+	if (conf_now->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
+		state_m->mod_alpha_raw = mod_alpha_v7;
+		state_m->mod_beta_raw = mod_beta_v7;
+	} else {
+#ifdef HW_HAS_PHASE_SHUNTS
+		if (hfi_to_use == FOC_SENSOR_MODE_HFI_V2 || hfi_to_use == FOC_SENSOR_MODE_HFI_V4) {
+			utils_saturate_vector_2d(&mod_alpha_v0, &mod_beta_v0, SQRT3_BY_2 * 0.95);
+			state_m->mod_alpha_raw = mod_alpha_v0;
+			state_m->mod_beta_raw = mod_beta_v0;
+		}
+#endif
+
+		// Delay adding the HFI voltage when not sampling in both 0 vectors, as it will cancel
+		// itself with the opposite pulse from the previous HFI sample. This makes more sense
+		// when drawing the SVM waveform.
+		foc_svm(mod_alpha_v7, mod_beta_v7, motor,
+				(uint32_t*)&motor->m_duty1_next,
+				(uint32_t*)&motor->m_duty2_next,
+				(uint32_t*)&motor->m_duty3_next);
+		motor->m_duty_next_set = true;
 	}
 }
 
