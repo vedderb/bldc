@@ -20,6 +20,7 @@
 #include "foc_math.h"
 #include "ema.h"
 #include "utils_math.h"
+#include "utils_sys.h"
 #include "hw.h"
 #include <math.h>
 
@@ -50,12 +51,12 @@ void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_bet
 				conf_now->foc_observer_type >= FOC_OBSERVER_MXLEMMING_LAMBDA_COMP ||
 				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP ||
 				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
-			L = L * (state->lambda_est / lambda);
+			L = L * state->lambda_est * motor->p_flux_linkage_inv;
 		}
 		break;
 
 	case SAT_COMP_FACTOR: {
-		const float comp_fact = conf_now->foc_sat_comp * (motor->m_motor_state.i_abs_filter / conf_now->l_current_max);
+		const float comp_fact = motor->m_motor_state.i_abs_filter * motor->p_sat_comp_gain;
 		L -= L * comp_fact;
 		lambda -= lambda * comp_fact;
 	} break;
@@ -65,9 +66,9 @@ void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_bet
 				conf_now->foc_observer_type >= FOC_OBSERVER_MXLEMMING_LAMBDA_COMP ||
 				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP ||
 				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
-			L = L * (state->lambda_est / lambda);
+			L = L * state->lambda_est * motor->p_flux_linkage_inv;
 		}
-		const float comp_fact = conf_now->foc_sat_comp * (motor->m_motor_state.i_abs_filter / conf_now->l_current_max);
+		const float comp_fact = motor->m_motor_state.i_abs_filter * motor->p_sat_comp_gain;
 		L -= L * comp_fact;
 	} break;
 
@@ -716,7 +717,7 @@ void foc_run_fw(motor_all_state_t *motor, float dt) {
 		float fw_current_now = 0.0;
 		float duty_abs = motor->m_duty_abs_filtered;
 
-		if (conf->foc_fw_duty_start < 0.99 && duty_abs > conf->foc_fw_duty_start * conf->l_max_duty) {
+		if (duty_abs > motor->p_fw_duty_start) {
 
 			float i_fw_max = conf->foc_fw_current_max;
 
@@ -730,10 +731,8 @@ void foc_run_fw(motor_all_state_t *motor, float dt) {
 				i_fw_max *= (1.0 - i_err_backoff);
 			}
 
-			fw_current_now = utils_map(duty_abs,
-					conf->foc_fw_duty_start * conf->l_max_duty,
-					conf->l_max_duty,
-					0.0, i_fw_max);
+			// Map the duty cycle between the start of field weakening and the maximum to 0 to i_fw_max
+			fw_current_now = (duty_abs - motor->p_fw_duty_start) * motor->p_fw_duty_span_inv * i_fw_max;
 
 			// m_current_off_delay is used to not stop the modulation too soon after leaving FW. If axis decoupling
 			// is not working properly an oscillation can occur on the modulation when changing the current
@@ -798,7 +797,8 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	//
 	// NOTE: Only use parameters that are always updated with mc_interface_set_configuration
 	// here. Some parameters, such as the l_-limits, can be written directly to the active
-	// configuration (e.g. conf-set in lispBM), which does not update these values.
+	// configuration (e.g. conf-set in lispBM), which does not update these values. Values
+	// that depend on those parameters belong in foc_precalc_live_values.
 	motor->p_inv_ld_lq_inv = 1.0 / motor->p_inv_ld_lq;
 
 	// Dead time compensation, as modulation, for each combination of the signs of the phase
@@ -822,4 +822,35 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	motor->p_fw_backoff_gain = motor->p_fw_enabled ?
 			conf_now->foc_fw_backoff / conf_now->foc_fw_current_max : 0.0;
 	motor->p_fw_ramp_rate = conf_now->foc_fw_current_max / conf_now->foc_fw_ramp_time;
+
+	foc_precalc_live_values(motor);
+}
+
+/**
+ * Calculate the values that depend on parameters which can be written directly to the active
+ * configuration, such as the limits. Those writes do not go through
+ * mc_interface_set_configuration, so this is called at 1 kHz from the timer thread to follow
+ * them, in the same way as the override limits are updated in mc_interface.
+ */
+void foc_precalc_live_values(motor_all_state_t *motor) {
+	const mc_configuration *conf_now = motor->m_conf;
+
+	// From a start of 0.99 on field weakening is off, which is a start that the duty cycle
+	// does not reach.
+	const bool fw_duty_on = conf_now->foc_fw_duty_start < 0.99;
+	const float fw_duty_start = fw_duty_on ? conf_now->foc_fw_duty_start * conf_now->l_max_duty : 2.0;
+	const float fw_duty_span_inv = fw_duty_on ? 1.0 / (conf_now->l_max_duty - fw_duty_start) : 0.0;
+
+	// These two are used together, so the interrupt must not see one of them updated without
+	// the other.
+	utils_sys_lock_cnt();
+	motor->p_fw_duty_start = fw_duty_start;
+	motor->p_fw_duty_span_inv = fw_duty_span_inv;
+	utils_sys_unlock_cnt();
+
+	// The HFI voltage goes from foc_hfi_voltage_run at -0.01 A to foc_hfi_voltage_max at l_current_max
+	motor->p_hfi_voltage_slope = (conf_now->foc_hfi_voltage_max - conf_now->foc_hfi_voltage_run) /
+			(conf_now->l_current_max + 0.01);
+	motor->p_sat_comp_gain = conf_now->foc_sat_comp / conf_now->l_current_max;
+	motor->p_flux_linkage_inv = 1.0 / conf_now->foc_motor_flux_linkage;
 }

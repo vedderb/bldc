@@ -3966,6 +3966,9 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 static void timer_update(motor_all_state_t *motor, float dt) {
 	const mc_configuration *conf_now = motor->m_conf;
 
+	// Follow parameters that were written directly to the configuration
+	foc_precalc_live_values(motor);
+
 	// Calculate temperature-compensated parameters here
 	if (mc_interface_temp_motor_filtered() > -30.0) {
 		float comp_fact = 1.0 + 0.00386 * (mc_interface_temp_motor_filtered() - conf_now->foc_temp_comp_base_temp);
@@ -4840,8 +4843,7 @@ static void control_current(motor_all_state_t *motor, float dt) {
 		if (motor->m_hfi.est_done_cnt < conf_now->foc_hfi_start_samples) {
 			hfi_voltage = conf_now->foc_hfi_voltage_start;
 		} else {
-			hfi_voltage = utils_map(fabsf(state_m->iq), -0.01, conf_now->l_current_max,
-					conf_now->foc_hfi_voltage_run, conf_now->foc_hfi_voltage_max);
+			hfi_voltage = conf_now->foc_hfi_voltage_run + (fabsf(state_m->iq) + 0.01) * motor->p_hfi_voltage_slope;
 		}
 
 		utils_truncate_number_abs(&hfi_voltage, state_m->v_bus * (1.0 - fabsf(state_m->duty_now)) * SQRT3_BY_2 * (2.0 / 3.0) * 0.95);

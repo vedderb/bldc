@@ -267,6 +267,14 @@ typedef struct {
 	float p_fw_ramp_rate; // Field weakening ramp rate in A/s
 	bool p_fw_enabled; // Field weakening is configured (see foc_run_fw)
 	bool p_pid_ang_div_active; // p_pid_ang_div is not 1.0
+
+	// Values from parameters that can be written directly to the active configuration, such
+	// as the limits. They are updated at 1 kHz, see foc_precalc_live_values.
+	float p_fw_duty_start; // Duty cycle where field weakening starts, 2.0 when foc_fw_duty_start turns it off
+	float p_fw_duty_span_inv; // 1.0 / (l_max_duty - p_fw_duty_start)
+	float p_hfi_voltage_slope; // Increase of the HFI voltage with the q-axis current in V/A
+	float p_sat_comp_gain; // foc_sat_comp / l_current_max
+	float p_flux_linkage_inv; // 1.0 / foc_motor_flux_linkage
 } motor_all_state_t;
 
 // Functions
@@ -280,6 +288,7 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 void foc_run_fw(motor_all_state_t *motor, float dt);
 void foc_hfi_adjust_angle(float ang_err, motor_all_state_t *motor, float dt);
 void foc_precalc_values(motor_all_state_t *motor);
+void foc_precalc_live_values(motor_all_state_t *motor);
 
 // The functions below are inlined as they are small and called from the FOC interrupt
 
