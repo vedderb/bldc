@@ -1,0 +1,40 @@
+; bc-compile: a lambda in a function body becomes a closure as in the interpreter,
+; with copies of the locals it uses. A local that is set anywhere stays shared,
+; so then the function is left to the interpreter.
+
+(defun all-t (l) (map (fn (x) t) l))
+(defun add-off (l off) (map (fn (x) (+ x off)) l))
+(defun mul-var (l) { (var k 10) (map (lambda (x) (* x k)) l) })
+(defun shadow (x l) (map (fn (x) (+ x 1)) l))
+(defun per-iter () { (var fs nil) (looprange i 0 3 (setq fs (cons (fn () i) fs))) (map (fn (f) (f)) fs) })
+(defun adder (n) (fn (x) (+ x n)))
+(defun nested (n) (map (fn (x) (map (fn (y) (+ x y n)) '(1 2))) '(10 20)))
+(defun set-after (n) { (var f (fn () n)) (setq n 5) (f) })
+(defun set-inside (n) { ((fn () (setq n 5))) n })
+
+(defun run () (list (all-t '(1 2 3)) (add-off '(1 2) 10) (mul-var '(1 2)) (shadow 100 '(1 2))
+                    (per-iter) ((adder 5) 1) (nested 100) (set-after 1) (set-inside 1)))
+
+(define interpreted (run))
+
+(define all-t      (bc-compile all-t))
+(define add-off    (bc-compile add-off))
+(define mul-var    (bc-compile mul-var))
+(define shadow     (bc-compile shadow))
+(define per-iter   (bc-compile per-iter))
+(define adder      (bc-compile adder))
+(define nested     (bc-compile nested))
+(define set-after  (bc-compile set-after))
+(define set-inside (bc-compile set-inside))
+
+(define compiled
+  (and (eq (car all-t) 'bytecode) (eq (car add-off) 'bytecode) (eq (car mul-var) 'bytecode)
+       (eq (car shadow) 'bytecode) (eq (car per-iter) 'bytecode) (eq (car adder) 'bytecode)
+       (eq (car nested) 'bytecode)
+       (eq (car set-after) 'closure) (eq (car set-inside) 'closure)))
+
+(if (and compiled
+         (eq interpreted '((t t t) (11 12) (10 20) (2 3) (2 1 0) 6 ((111 112) (121 122)) 5 5))
+         (eq (run) interpreted))
+    (print "SUCCESS")
+    (print "FAILURE"))
