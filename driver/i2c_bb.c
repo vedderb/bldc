@@ -85,6 +85,8 @@ void i2c_bb_restore_bus(i2c_bb_state *s) {
 bool i2c_bb_tx_rx(i2c_bb_state *s, uint16_t addr, uint8_t *txbuf, size_t txbytes, uint8_t *rxbuf, size_t rxbytes) {
 	chMtxLock(&s->mutex);
 
+	s->has_error = false;
+
 	if (txbytes > 0 && txbuf) {
 		i2c_bb_write_byte(s, true, false, addr << 1);
 
@@ -122,9 +124,11 @@ bool i2c_bb_tx_rx(i2c_bb_state *s, uint16_t addr, uint8_t *txbuf, size_t txbytes
 
 	i2c_stop_cond(s);
 
+	bool ok = !s->has_error;
+
 	chMtxUnlock(&s->mutex);
 
-	return !s->has_error;
+	return ok;
 }
 
 bool i2c_bb_write_byte(i2c_bb_state *s, bool send_start, bool send_stop, unsigned char byte) {
