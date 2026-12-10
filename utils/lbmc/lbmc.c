@@ -610,6 +610,48 @@ static void comp_and_or(comp_t *c, lbmc_node *e, unsigned int k, bool tail, bool
   finish(c, tail);
 }
 
+/* A var or let binding can take a list apart, as in (var (w h) e). The
+   evaluator skips nil and _ in the pattern. */
+static bool skip_in_pattern(comp_t *c, lbmc_node n) {
+  return is_sym(c, n, "nil") || is_sym(c, n, "_");
+}
+
+static void bind_pattern(comp_t *c, lbmc_node pat) {
+  if (kind_of(c, pat) == LBMC_NODE_SYMBOL) {
+    if (!skip_in_pattern(c, pat)) bind_local(c, pat);
+    return;
+  }
+  lbmc_node *ps;
+  unsigned int n = list_elems(c, pat, &ps);
+  for (unsigned int i = 0; i < n; i ++) bind_pattern(c, ps[i]);
+}
+
+/* Pops the value into the locals of bind_pattern. */
+static void fill_pattern(comp_t *c, lbmc_node pat) {
+  if (kind_of(c, pat) == LBMC_NODE_SYMBOL) {
+    if (skip_in_pattern(c, pat)) {
+      emit0(c, LBM_BC_POP);
+      adjust(c, -1);
+    } else {
+      size_t len;
+      const char *name = sym_name(c, pat, &len);
+      emit_slot_op(c, LBM_BC_SET_LOCAL, lookup(c, name, len)->slot);
+    }
+    return;
+  }
+  lbmc_node *ps;
+  unsigned int n = list_elems(c, pat, &ps);
+  for (unsigned int i = 0; i < n; i ++) {
+    emit0(c, LBM_BC_DUP);
+    adjust(c, 1);
+    emit0(c, LBM_BC_CAR);
+    fill_pattern(c, ps[i]);
+    emit0(c, LBM_BC_CDR);
+  }
+  emit0(c, LBM_BC_POP);
+  adjust(c, -1);
+}
+
 /* Sequence of expressions, with (var x e) adding bindings for the rest
    of the sequence. */
 static void comp_body(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
@@ -630,10 +672,12 @@ static void comp_body(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
           c->ast->list_next(c->fe, &it, &head) && is_sym(c, head, "var") &&
           !lookup(c, "var", 3)) {
         if (last || list_elems(c, e[i], &ve) != 3) fail(c, LBMC_SYNTAX, e[i]);
-        /* The binding is visible while evaluating the value. */
-        unsigned int slot = bind_local(c, ve[1]);
+        /* The evaluator binds a placeholder that lookups skip, so the value
+           sees the outer binding. It only matters to closures otherwise,
+           which are not compiled. */
         comp(c, ve[2], false);
-        emit_slot_op(c, LBM_BC_SET_LOCAL, slot); /* value of var is discarded */
+        bind_pattern(c, ve[1]);
+        fill_pattern(c, ve[1]); /* value of var is discarded */
         continue;
       }
     }
@@ -643,21 +687,17 @@ static void comp_body(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
   c->nscope = mark;
 }
 
+/* Like var, a value sees the earlier bindings and the outer value of the
+   rest, as the evaluator binds placeholders that lookups skip. */
 static void bind_let_list(comp_t *c, lbmc_node bindings) {
   lbmc_node *bs;
   unsigned int nb = list_elems(c, bindings, &bs);
-  unsigned int first_slot = c->nlocals;
-  /* letrec-like: all names are in scope during the value expressions */
   for (unsigned int i = 0; i < nb; i ++) {
     lbmc_node *b;
     if (list_elems(c, bs[i], &b) != 2) fail(c, LBMC_SYNTAX, bs[i]);
-    bind_local(c, b[0]);
-  }
-  for (unsigned int i = 0; i < nb; i ++) {
-    lbmc_node *b;
-    (void)list_elems(c, bs[i], &b);
     comp(c, b[1], false);
-    emit_slot_op(c, LBM_BC_SET_LOCAL, first_slot + i);
+    bind_pattern(c, b[0]);
+    fill_pattern(c, b[0]);
   }
 }
 
