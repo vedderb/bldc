@@ -300,6 +300,41 @@ static lbm_value bc_enc_f32(float f) {
 /****************************************************/
 /* Frames                                            */
 
+// Out of line, so that calls with exactly nparams arguments only pay for
+// the comparison in push_frame. Like closures: too few arguments is an
+// error, and extra arguments are only kept for a chunk that uses rest-args,
+// as a list in the local after the parameters. Returns the first local
+// that push_frame sets to nil.
+static lbm_uint __attribute__((noinline)) bc_args_mismatch(eval_context_t *ctx, lbm_value fun,
+                                                           const bc_chunk_t *c,
+                                                           lbm_uint base, lbm_uint argc) {
+  ctx->K.sp = base + argc;
+  if (argc < c->nparams) {
+    lbm_set_error_reason((char*)lbm_error_str_num_args);
+    lbm_eval_error(ENC_SYM_EERROR, fun);
+  }
+  bool rest_args = c->code[LBM_BC_HDR_FLAGS - LBM_BC_HDR_SIZE] & LBM_BC_FLAG_REST_ARGS;
+  // A malformed chunk may have the flag but no local for the list
+  if (!rest_args || c->nlocals <= c->nparams) return c->nparams;
+  lbm_uint n = argc - c->nparams;
+  lbm_value rest = lbm_heap_allocate_list(n);
+  if (lbm_is_symbol_merror(rest)) {
+    // The extra arguments are below K.sp, but fun may only be held here
+    ctx->r = fun;
+    lbm_eval_gc();
+    rest = lbm_heap_allocate_list(n);
+    if (lbm_is_symbol_merror(rest)) lbm_eval_error(rest, fun);
+  }
+  lbm_value *K = ctx->K.data;
+  lbm_value curr = rest;
+  for (lbm_uint i = base + c->nparams; i < base + argc; i ++) {
+    lbm_set_car(curr, K[i]);
+    curr = lbm_cdr(curr);
+  }
+  K[base + c->nparams] = rest;
+  return c->nparams + 1;
+}
+
 // Set up a new frame for chunk fun with argc arguments at K[base ..].
 // The arguments become locals 0..argc-1 in place.
 // Returns the new sp. Raises errors on arity mismatch or overflow.
@@ -307,17 +342,11 @@ static inline lbm_uint push_frame(eval_context_t *ctx, lbm_value fun, const bc_c
                            lbm_uint base, lbm_uint argc,
                            lbm_value ret_pc, lbm_value caller_fp, lbm_value caller_hdr) {
   lbm_uint *K = ctx->K.data;
-  // Like closures: too few arguments is an error, extra arguments are
-  // ignored (for closures they are only reachable through rest-args,
-  // which compiled code does not use).
-  if (argc < c->nparams) {
-    ctx->K.sp = base + argc;
-    lbm_set_error_reason((char*)lbm_error_str_num_args);
-    lbm_eval_error(ENC_SYM_EERROR, fun);
-  }
+  lbm_uint first_nil = c->nparams;
+  if (argc != c->nparams) first_nil = bc_args_mismatch(ctx, fun, c, base, argc);
   lbm_uint hdr = base + c->nlocals;
   if (hdr + FRAME_HDR_SIZE >= ctx->K.size) bc_stack_error(ctx, base + argc);
-  for (lbm_uint i = base + c->nparams; i < hdr; i ++) K[i] = ENC_SYM_NIL;
+  for (lbm_uint i = base + first_nil; i < hdr; i ++) K[i] = ENC_SYM_NIL;
   K[hdr + HDR_CHUNK]      = fun;
   K[hdr + HDR_RET_PC]     = ret_pc;
   K[hdr + HDR_CALLER_FP]  = caller_fp;

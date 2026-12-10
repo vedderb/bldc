@@ -52,16 +52,19 @@
 
 #include <stdint.h>
 
-#define LBM_BC_FORMAT_VERSION    3
+#define LBM_BC_FORMAT_VERSION    4
 
 /* Chunk header, at the start of the code bytearray. */
 #define LBM_BC_HDR_VERSION       0  /* u8  */
 #define LBM_BC_HDR_NPARAMS       1  /* u8  */
 #define LBM_BC_HDR_NLOCALS       2  /* u8, includes params */
-#define LBM_BC_HDR_FLAGS         3  /* u8, reserved, 0 */
+#define LBM_BC_HDR_FLAGS         3  /* u8, LBM_BC_FLAG_* */
 #define LBM_BC_HDR_MAX_STACK     4  /* u16 LE, operand stack bound */
 #define LBM_BC_HDR_CODE_LEN      6  /* u16 LE, instruction bytes (used with an offset) */
 #define LBM_BC_HDR_SIZE          8
+
+/* The extra arguments of a call, as a list in local nparams */
+#define LBM_BC_FLAG_REST_ARGS    0x01
 
 /* .lbc files: concatenated chunks preceded by a file header. Offsets
  * in (bytecode code consts offset) objects are relative to the start

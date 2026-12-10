@@ -1,7 +1,7 @@
 ; bc-compile returns its argument unchanged when it cannot compile it,
 ; and bc-compile-reason says why.
 
-(defun with-lambda (lst) (map (lambda (x) (* x x)) lst))
+(defun with-lambda (lst) { (var n 0) (map (lambda (x) { (setq n x) (* x x) }) lst) })
 (define captured (let ((k 10)) (lambda (x) (+ x k))))
 ; Created with eval so that it is an interpreted closure even when this
 ; file is itself compiled with lbmc (run_compiled_tests.sh).
@@ -17,7 +17,7 @@
          (eq r2 captured)
          (eq r3 42)
          (eq r4 okc)
-         (eq (bc-compile-reason with-lambda) "lambda in function body")
+         (eq (bc-compile-reason with-lambda) "lambda that sets or reaches locals")
          (eq (bc-compile-reason captured) "closure captures local variables")
          (eq (bc-compile-reason 42) "not a closure")
          (eq (bc-compile-reason okc) "already bytecode")
