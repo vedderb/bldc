@@ -27,16 +27,11 @@
 float utils_map_angle(float angle, float min, float max);
 void utils_deadband(float *value, float tres, float max);
 float utils_avg_angles_rad_fast(float *angles, float *weights, int angles_num);
-float utils_interpolate_angles_rad(float a1, float a2, float weight_a1);
 float utils_middle_of_3(float a, float b, float c);
 int utils_middle_of_3_int(int a, int b, int c);
-float utils_fast_atan2(float y, float x);
 float utils_fast_sin(float angle);
 float utils_fast_cos(float angle);
 void utils_fast_sincos(float angle, float *sin, float *cos);
-void utils_fast_sincos_better(float angle, float *sin, float *cos);
-float utils_min_abs(float va, float vb);
-float utils_max_abs(float va, float vb);
 void utils_byte_to_binary(int x, char *b);
 float utils_throttle_curve(float val, float curve_acc, float curve_brake, int mode);
 uint32_t utils_crc32c(uint8_t *data, uint32_t len);
@@ -56,6 +51,10 @@ void utils_rotate_vector3(float *input, float *rotation, float *output, bool rev
 
 // Return the sign of the argument. -1.0 if negative, 1.0 if zero or positive.
 #define SIGN(x)				(((x) < 0.0) ? -1.0 : 1.0)
+
+// Branch prediction hints for conditions that are almost always true/false
+#define UTILS_LIKELY(x)		__builtin_expect(!!(x), 1)
+#define UTILS_UNLIKELY(x)	__builtin_expect(!!(x), 0)
 
 // Squared
 #define SQ(x)				((x) * (x))
@@ -118,6 +117,14 @@ static inline void utils_step_towards(float *value, float goal, float step) {
     }
 }
 
+static inline float utils_min_abs(float va, float vb) {
+	return (fabsf(va) < fabsf(vb)) ? va : vb;
+}
+
+static inline float utils_max_abs(float va, float vb) {
+	return (fabsf(va) > fabsf(vb)) ? va : vb;
+}
+
 /**
  * Make sure that 0 <= angle < 360
  *
@@ -125,14 +132,12 @@ static inline void utils_step_towards(float *value, float goal, float step) {
  * The angle to normalize.
  */
 static inline void utils_norm_angle(float *angle) {
-//	*angle = fmodf(*angle, 360.0);
-//	if (*angle < 0.0) {
-//		*angle += 360.0;
-//	}
-
-	// This is much faster than fmodf
-	while (*angle < 0.0) { *angle += 360.0; }
-	while (*angle >= 360.0) { *angle -= 360.0; }
+	// This is much faster than fmodf. The angle is almost always in range
+	// already, so the loops are marked unlikely to keep them out of the hot path.
+	float a = *angle;
+	while (UTILS_UNLIKELY(a < 0.0)) { a += 360.0; }
+	while (UTILS_UNLIKELY(a >= 360.0)) { a -= 360.0; }
+	*angle = a;
 }
 
 /**
@@ -143,40 +148,63 @@ static inline void utils_norm_angle(float *angle) {
  * WARNING: Don't use too large angles.
  */
 static inline void utils_norm_angle_rad(float *angle) {
-	while (*angle < -M_PI) { *angle += 2.0 * M_PI; }
-	while (*angle >=  M_PI) { *angle -= 2.0 * M_PI; }
+	float a = *angle;
+
+	// Most angles are in range already, which a single comparison shows
+	if (UTILS_UNLIKELY(fabsf(a) >= M_PI)) {
+		while (a < -M_PI) { a += 2.0 * M_PI; }
+		while (a >= M_PI) { a -= 2.0 * M_PI; }
+		*angle = a;
+	}
 }
 
+// utils_truncate_number and its int and uint32 versions compare the number with
+// both limits and select the result instead of using else if, as that compiles to
+// code without branches. The result is the same, also with min > max. The number
+// is always written back.
 static inline void utils_truncate_number(float *number, float min, float max) {
-	if (*number > max) {
-		*number = max;
-	} else if (*number < min) {
-		*number = min;
+	float n = *number;
+	float res = n;
+	if (n < min) {
+		res = min;
 	}
+	if (n > max) {
+		res = max;
+	}
+	*number = res;
 }
 
 static inline void utils_truncate_number_int(int *number, int min, int max) {
-	if (*number > max) {
-		*number = max;
-	} else if (*number < min) {
-		*number = min;
+	int n = *number;
+	int res = n;
+	if (n < min) {
+		res = min;
 	}
+	if (n > max) {
+		res = max;
+	}
+	*number = res;
 }
 
 static inline void utils_truncate_number_uint32(uint32_t *number, uint32_t min, uint32_t max) {
-	if (*number > max) {
-		*number = max;
-	} else if (*number < min) {
-		*number = min;
+	uint32_t n = *number;
+	uint32_t res = n;
+	if (n < min) {
+		res = min;
 	}
+	if (n > max) {
+		res = max;
+	}
+	*number = res;
 }
 
+// The number is usually within the limit, which one comparison shows
 static inline void utils_truncate_number_abs(float *number, float max) {
-	if (*number > max) {
-		*number = max;
-	} else if (*number < -max) {
-		*number = -max;
+	float n = *number;
+	if (UTILS_UNLIKELY(fabsf(n) > max)) {
+		n = n > max ? max : -max;
 	}
+	*number = n;
 }
 
 static inline float utils_map(float x, float in_min, float in_max, float out_min, float out_max) {
@@ -203,22 +231,22 @@ static inline int utils_map_int(int x, int in_min, int in_max, int out_min, int 
  * True if saturation happened, false otherwise
  */
 static inline bool utils_saturate_vector_2d(float *x, float *y, float max) {
-	bool retval = false;
-	float mag = NORM2_f(*x, *y);
+	// Compare squared magnitudes so that the square root is only needed when saturating
+	float mag_sq = SQ(*x) + SQ(*y);
 	max = fabsf(max);
 
-	if (mag < 1e-10) {
-		mag = 1e-10;
+	if (mag_sq < 1e-20) {
+		mag_sq = 1e-20;
 	}
 
-	if (mag > max) {
-		const float f = max / mag;
+	if (mag_sq > SQ(max)) {
+		const float f = max / sqrtf(mag_sq);
 		*x *= f;
 		*y *= f;
-		retval = true;
+		return true;
 	}
 
-	return retval;
+	return false;
 }
 
 /**
@@ -248,9 +276,102 @@ static inline float utils_angle_difference(float angle1, float angle2) {
  */
 static inline float utils_angle_difference_rad(float angle1, float angle2) {
 	float difference = angle1 - angle2;
-	while (difference < -M_PI) difference += 2.0 * M_PI;
-	while (difference > M_PI) difference -= 2.0 * M_PI;
+	while (UTILS_UNLIKELY(difference < -M_PI)) { difference += 2.0 * M_PI; }
+	while (UTILS_UNLIKELY(difference > M_PI)) { difference -= 2.0 * M_PI; }
 	return difference;
+}
+
+/**
+ * Interpolate two angles in radians and normalize the result to
+ * -pi to pi.
+ *
+ * @param a1
+ * The first angle
+ *
+ * @param a2
+ * The second angle
+ *
+ * @param weight_a1
+ * The weight of the first angle. If this is 1.0 the result will
+ * be a1 and if it is 0.0 the result will be a2.
+ *
+ */
+static inline float utils_interpolate_angles_rad(float a1, float a2, float weight_a1) {
+	while ((a1 - a2) > M_PI) a2 += 2.0 * M_PI;
+	while ((a2 - a1) > M_PI) a1 += 2.0 * M_PI;
+
+	float res = a1 * weight_a1 + a2 * (1.0 - weight_a1);
+	utils_norm_angle_rad(&res);
+	return res;
+}
+
+/**
+ * Fast atan2
+ *
+ * See http://www.dspguru.com/dsp/tricks/fixed-point-atan2-with-self-normalization
+ *
+ * @param y
+ * y
+ *
+ * @param x
+ * x
+ *
+ * @return
+ * The angle in radians
+ */
+static inline float utils_fast_atan2(float y, float x) {
+	const float abs_y = fabsf(y) + 1e-20; // kludge to prevent 0/0 condition
+
+	// r = (x - |y|) / (x + |y|) for x >= 0 and (x + |y|) / (|y| - x) for x < 0. Both
+	// denominators equal |x| + |y|, so a single division covers both half planes.
+	const float r = ((x >= 0.0) ? (x - abs_y) : (x + abs_y)) / (fabsf(x) + abs_y);
+	const float offset = (x >= 0.0) ? (M_PI / 4.0) : (3.0 * M_PI / 4.0);
+	float angle = (0.1963 * SQ(r) - 0.9817) * r + offset;
+
+	UTILS_NAN_ZERO(angle);
+
+	return (y < 0.0) ? -angle : angle;
+}
+
+/**
+ * Parabolic approximation of sin(angle) for -PI <= angle <= PI:
+ *
+ *   sin(a) ~= 4/PI * a - 4/PI^2 * a * |a|
+ */
+static inline float utils_fast_sin_parabola(float angle) {
+	return angle * (1.27323954 - 0.405284735 * fabsf(angle));
+}
+
+/**
+ * Fast sine and cosine implementation.
+ *
+ * See http://lab.polygonal.de/?p=205
+ *
+ * @param angle
+ * The angle in radians
+ * WARNING: Don't use too large angles.
+ *
+ * @param sin
+ * A pointer to store the sine value.
+ *
+ * @param cos
+ * A pointer to store the cosine value.
+ */
+static inline void utils_fast_sincos_better(float angle, float *sin, float *cos) {
+	//always wrap input angle to -PI..PI
+	while (UTILS_UNLIKELY(angle < -M_PI)) { angle += 2.0 * M_PI; }
+	while (UTILS_UNLIKELY(angle > M_PI)) { angle -= 2.0 * M_PI; }
+
+	// The extra precision step s + 0.225 * (s * |s| - s) is written as s * (0.775 + 0.225 * |s|)
+	float s = utils_fast_sin_parabola(angle);
+	s *= 0.775 + 0.225 * fabsf(s);
+
+	// compute cosine: sin(PI/2 - |x|) = cos(x). That angle is in range without wrapping.
+	float c = utils_fast_sin_parabola(0.5 * M_PI - fabsf(angle));
+	c *= 0.775 + 0.225 * fabsf(c);
+
+	*sin = s;
+	*cos = c;
 }
 
 #endif  /* UTILS_MATH_H_ */
