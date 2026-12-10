@@ -91,35 +91,16 @@ bool i2c_bb_tx_rx(i2c_bb_state *s, uint16_t addr, uint8_t *txbuf, size_t txbytes
 	if (txbytes > 0 && txbuf) {
 		nack |= i2c_bb_write_byte(s, true, false, addr << 1);
 
-		if (s->has_error) {
-			chMtxUnlock(&s->mutex);
-			return false;
-		}
-
-		for (unsigned int i = 0;i < txbytes;i++) {
+		for (unsigned int i = 0;i < txbytes && !s->has_error;i++) {
 			nack |= i2c_bb_write_byte(s, false, false, txbuf[i]);
-
-			if (s->has_error) {
-				chMtxUnlock(&s->mutex);
-				return false;
-			}
 		}
 	}
 
-	if (rxbytes > 0) {
+	if (rxbytes > 0 && !s->has_error) {
 		nack |= i2c_bb_write_byte(s, true, false, addr << 1 | 1);
 
-		if (s->has_error) {
-			chMtxUnlock(&s->mutex);
-			return false;
-		}
-
-		for (unsigned int i = 0;i < rxbytes;i++) {
+		for (unsigned int i = 0;i < rxbytes && !s->has_error;i++) {
 			rxbuf[i] = i2c_bb_read_byte(s, i == (rxbytes - 1), false);
-			if (s->has_error) {
-				chMtxUnlock(&s->mutex);
-				return false;
-			}
 		}
 	}
 
@@ -133,36 +114,40 @@ bool i2c_bb_tx_rx(i2c_bb_state *s, uint16_t addr, uint8_t *txbuf, size_t txbytes
 }
 
 bool i2c_bb_write_byte(i2c_bb_state *s, bool send_start, bool send_stop, unsigned char byte) {
-	unsigned bit;
-	bool nack;
+	bool nack = true;
 
 	if (send_start) {
 		i2c_start_cond(s);
 	}
 
-	for (bit = 0;bit < 8;bit++) {
+	for (unsigned bit = 0;bit < 8 && !s->has_error;bit++) {
 		i2c_write_bit(s, (byte & 0x80) != 0);
 		byte <<= 1;
 	}
 
-	nack = i2c_read_bit(s);
+	if (!s->has_error) {
+		nack = i2c_read_bit(s);
+	}
 
 	if (send_stop) {
 		i2c_stop_cond(s);
 	}
 
-	return nack;
+	return s->has_error ? true : nack;
 }
 
 unsigned char i2c_bb_read_byte(i2c_bb_state *s, bool nack, bool send_stop) {
 	unsigned char byte = 0;
-	unsigned char bit;
 
-	for (bit = 0;bit < 8;bit++) {
+	for (unsigned bit = 0;bit < 8 && !s->has_error;bit++) {
 		byte = (byte << 1) | i2c_read_bit(s);
 	}
 
-	i2c_write_bit(s, nack);
+	if (s->has_error) {
+		byte = 0;
+	} else {
+		i2c_write_bit(s, nack);
+	}
 
 	if (send_stop) {
 		i2c_stop_cond(s);
@@ -178,6 +163,8 @@ static void i2c_start_cond(i2c_bb_state *s) {
 		// if started, do a restart condition
 		SDA_HIGH();
 		i2c_delay(delay);
+	} else {
+		s->has_error = false;
 	}
 
 	// SCL can still be held low after a timed-out STOP.
@@ -190,6 +177,7 @@ static void i2c_start_cond(i2c_bb_state *s) {
 	if (READ_SDA() == 0) {
 //		arbitration_lost();
 		s->has_error = true;
+		return;
 	}
 
 	// SCL is high, set SDA from 1 to 0.
@@ -268,6 +256,7 @@ static void i2c_write_bit(i2c_bb_state *s, bool bit) {
 	i2c_delay(rate2secs(s));
 
 	if (!clock_stretch_timeout(s)) {
+		SDA_HIGH();
 		return;
 	}
 
