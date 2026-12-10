@@ -188,16 +188,18 @@ extern foc_profile g_foc_profile;
 #define FOC_PROFILE_TRIGGER() g_foc_profile.trigger_start = true;
 
 #define FOC_PROFILE_BEGIN() \
-		g_foc_profile.running = false; \
-		if (g_foc_profile.trigger_start && !is_v7) { \
-			g_foc_profile.t_start = timer_time_now(); \
-			g_foc_profile.running = true; \
-			g_foc_profile.trigger_start = false; \
-			g_foc_profile.ind = 0; \
+		if (__builtin_expect(g_foc_profile.running || g_foc_profile.trigger_start, 0)) { \
+			g_foc_profile.running = false; \
+			if (g_foc_profile.trigger_start && !is_v7) { \
+				g_foc_profile.t_start = timer_time_now(); \
+				g_foc_profile.running = true; \
+				g_foc_profile.trigger_start = false; \
+				g_foc_profile.ind = 0; \
+			} \
 		}
 
 #define FOC_PROFILE_LINE() \
-		if (g_foc_profile.running) { \
+		if (__builtin_expect(g_foc_profile.running, 0)) { \
 			g_foc_profile.line[g_foc_profile.ind] = __LINE__; \
 			g_foc_profile.time[g_foc_profile.ind++] = timer_time_now(); \
 		}
