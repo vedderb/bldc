@@ -84,8 +84,9 @@ void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_bet
 	float id = motor->m_motor_state.id;
 	float iq = motor->m_motor_state.iq;
 
-	// Adjust inductance for saliency.
-	if (fabsf(id) > 0.1 || fabsf(iq) > 0.1) {
+	// Adjust inductance for saliency. This has no effect without saliency,
+	// so the division is skipped in that case.
+	if (ld_lq_diff != 0.0 && (fabsf(id) > 0.1 || fabsf(iq) > 0.1)) {
 		L = L - ld_lq_diff / 2.0 + ld_lq_diff * SQ(iq) / (SQ(id) + SQ(iq));
 	}
 
@@ -95,9 +96,13 @@ void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_bet
 	const float R_ib = R * i_beta;
 	const float gamma_half = motor->m_gamma_now * 0.5;
 
+	// Work on local copies of the state so that it can stay in registers
+	float x1 = state->x1;
+	float x2 = state->x2;
+
 	switch (conf_now->foc_observer_type) {
 	case FOC_OBSERVER_ORTEGA_ORIGINAL: {
-		float err = SQ(lambda) - (SQ(state->x1 - L_ia) + SQ(state->x2 - L_ib));
+		float err = SQ(lambda) - (SQ(x1 - L_ia) + SQ(x2 - L_ib));
 
 		// Forcing this term to stay negative helps convergence according to
 		//
@@ -108,11 +113,11 @@ void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_bet
 			err = 0.0;
 		}
 
-		float x1_dot = v_alpha - R_ia + gamma_half * (state->x1 - L_ia) * err;
-		float x2_dot = v_beta - R_ib + gamma_half * (state->x2 - L_ib) * err;
+		float x1_dot = v_alpha - R_ia + gamma_half * (x1 - L_ia) * err;
+		float x2_dot = v_beta - R_ib + gamma_half * (x2 - L_ib) * err;
 
-		state->x1 += x1_dot * dt;
-		state->x2 += x2_dot * dt;
+		x1 += x1_dot * dt;
+		x2 += x2_dot * dt;
 	} break;
 
 	case FOC_OBSERVER_MXLEMMING:
@@ -127,19 +132,19 @@ void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_bet
 		// rearrangements in place of the original names I have chosen, and credit
 		// to David Molony as the original author must be noted.
 
-		state->x1 += (v_alpha - R_ia) * dt - L * (i_alpha - state->i_alpha_last);
-		state->x2 += (v_beta - R_ib) * dt - L * (i_beta - state->i_beta_last);
+		x1 += (v_alpha - R_ia) * dt - L * (i_alpha - state->i_alpha_last);
+		x2 += (v_beta - R_ib) * dt - L * (i_beta - state->i_beta_last);
 
 		if (conf_now->foc_observer_type == FOC_OBSERVER_MXLEMMING_LAMBDA_COMP) {
-			float err = SQ(state->lambda_est) - (SQ(state->x1) + SQ(state->x2));
+			float err = SQ(state->lambda_est) - (SQ(x1) + SQ(x2));
 			state->lambda_est += 0.1 * gamma_half * state->lambda_est * -err * dt;
 			utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
 
-			utils_truncate_number_abs(&(state->x1), state->lambda_est);
-			utils_truncate_number_abs(&(state->x2), state->lambda_est);
+			utils_truncate_number_abs(&x1, state->lambda_est);
+			utils_truncate_number_abs(&x2, state->lambda_est);
 		} else {
-			utils_truncate_number_abs(&(state->x1), lambda);
-			utils_truncate_number_abs(&(state->x2), lambda);
+			utils_truncate_number_abs(&x1, lambda);
+			utils_truncate_number_abs(&x2, lambda);
 		}
 
 		// Set these to 0 to allow using the same atan2-code as for Ortega
@@ -148,7 +153,7 @@ void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_bet
 		break;
 
 	case FOC_OBSERVER_ORTEGA_LAMBDA_COMP: {
-		float err = SQ(state->lambda_est) - (SQ(state->x1 - L_ia) + SQ(state->x2 - L_ib));
+		float err = SQ(state->lambda_est) - (SQ(x1 - L_ia) + SQ(x2 - L_ib));
 
 		// FLux linkage observer. See:
 		// https://cas.mines-paristech.fr/~praly/Telechargement/Conferences/2017_IFAC_Bernard-Praly.pdf
@@ -161,49 +166,41 @@ void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_bet
 			err = 0.0;
 		}
 
-		float x1_dot = v_alpha - R_ia + gamma_half * (state->x1 - L_ia) * err;
-		float x2_dot = v_beta - R_ib + gamma_half * (state->x2 - L_ib) * err;
+		float x1_dot = v_alpha - R_ia + gamma_half * (x1 - L_ia) * err;
+		float x2_dot = v_beta - R_ib + gamma_half * (x2 - L_ib) * err;
 
-		state->x1 += x1_dot * dt;
-		state->x2 += x2_dot * dt;
+		x1 += x1_dot * dt;
+		x2 += x2_dot * dt;
 	} break;
 
 	case FOC_OBSERVER_MXV:
 	case FOC_OBSERVER_MXV_LAMBDA_COMP:
-	case FOC_OBSERVER_MXV_LAMBDA_COMP_LIN:
-		state->x1 += (v_alpha - R_ia) * dt;
-		state->x2 += (v_beta - R_ib) * dt;
+	case FOC_OBSERVER_MXV_LAMBDA_COMP_LIN: {
+		x1 += (v_alpha - R_ia) * dt;
+		x2 += (v_beta - R_ib) * dt;
 
-		if (conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP ||
-				conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
-			if (conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
-				float mag = NORM2_f(state->x1 - L_ia, state->x2 - L_ib);
-				ema_step(&state->lambda_est, mag, 0.1 * gamma_half * dt * SQ(state->lambda_est));
-				utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
+		// The flux magnitude is limited to lambda_limit below. The squared magnitudes are
+		// compared so that the square root and the division are only needed when limiting.
+		const float mag_sq = SQ(x1 - L_ia) + SQ(x2 - L_ib);
+		float lambda_limit = lambda;
 
-				if (mag > state->lambda_est) {
-					state->x1 = (state->x1 / mag) * state->lambda_est;
-					state->x2 = (state->x2 / mag) * state->lambda_est;
-				}
-			} else if (conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP) {
-				float err = SQ(state->lambda_est) - (SQ(state->x1 - L_ia) + SQ(state->x2 - L_ib));
-				state->lambda_est += 0.2 * gamma_half * state->lambda_est * -err * dt;
-				utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
-
-				float mag = NORM2_f(state->x1 - L_ia, state->x2 - L_ib);
-				if (mag > state->lambda_est) {
-					state->x1 = (state->x1 / mag) * state->lambda_est;
-					state->x2 = (state->x2 / mag) * state->lambda_est;
-				}
-			}
-		} else {
-			float mag = NORM2_f(state->x1 - L_ia, state->x2 - L_ib);
-			if (mag > lambda) {
-				state->x1 = (state->x1 / mag) * lambda;
-				state->x2 = (state->x2 / mag) * lambda;
-			}
+		if (conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
+			ema_step(&state->lambda_est, sqrtf(mag_sq), 0.1 * gamma_half * dt * SQ(state->lambda_est));
+			utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
+			lambda_limit = state->lambda_est;
+		} else if (conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP) {
+			float err = SQ(state->lambda_est) - mag_sq;
+			state->lambda_est += 0.2 * gamma_half * state->lambda_est * -err * dt;
+			utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
+			lambda_limit = state->lambda_est;
 		}
-		break;
+
+		if (mag_sq > SQ(lambda_limit)) {
+			const float scale = lambda_limit / sqrtf(mag_sq);
+			x1 *= scale;
+			x2 *= scale;
+		}
+	} break;
 
 	default:
 		break;
@@ -212,34 +209,26 @@ void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_bet
 	state->i_alpha_last = i_alpha;
 	state->i_beta_last = i_beta;
 
-	UTILS_NAN_ZERO(state->x1);
-	UTILS_NAN_ZERO(state->x2);
+	UTILS_NAN_ZERO(x1);
+	UTILS_NAN_ZERO(x2);
 
 	// Prevent the magnitude from getting too low, as that makes the angle very unstable.
-	float mag = NORM2_f(state->x1, state->x2);
-	if (mag < (lambda * 0.5)) {
-		state->x1 *= 1.1;
-		state->x2 *= 1.1;
+	// Comparing the squared magnitude avoids the square root.
+	if ((SQ(x1) + SQ(x2)) < SQ(lambda * 0.5)) {
+		x1 *= 1.1;
+		x2 *= 1.1;
 	}
 
+	state->x1 = x1;
+	state->x2 = x2;
+
 	if (phase) {
-		*phase = utils_fast_atan2(state->x2 - L_ib, state->x1 - L_ia);
+		*phase = utils_fast_atan2(x2 - L_ib, x1 - L_ia);
 	}
 
 	// Can we clamp the flux in dq with q flux = 0 and d flux is lambda
 	// Then the state->x1 and state->x2 (which are the alpha and beta fluxes) are set as lambda*sin and lambda*cos
 	// The d flux each time would have a residual after transform from ab to dq. This can be used as an input to the flux estimator
-}
-
-void foc_pll_run(float phase, float dt, float *phase_var,
-					float *speed_var, mc_configuration *conf) {
-	UTILS_NAN_ZERO(*phase_var);
-	float delta_theta = phase - *phase_var;
-	utils_norm_angle_rad(&delta_theta);
-	UTILS_NAN_ZERO(*speed_var);
-	*phase_var += (*speed_var + conf->foc_pll_kp * delta_theta) * dt;
-	utils_norm_angle_rad((float*)phase_var);
-	*speed_var += conf->foc_pll_ki * delta_theta * dt;
 }
 
 /**
@@ -584,31 +573,12 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 	motor->m_iq_set = output * conf_now->lo_current_max * conf_now->l_current_max_scale;
 }
 
-float foc_correct_encoder(float obs_angle, float enc_angle, float speed,
-							 float sl_erpm, motor_all_state_t *motor) {
-	float rpm_abs = fabsf(RADPS2RPM_f(speed));
-
-	// Hysteresis 5 % of total speed
-	float hyst = sl_erpm * 0.05;
-	if (motor->m_using_encoder) {
-		if (rpm_abs > (sl_erpm + hyst)) {
-			motor->m_using_encoder = false;
-		}
-	} else {
-		if (rpm_abs < (sl_erpm- hyst)) {
-			motor->m_using_encoder = true;
-		}
-	}
-
-	return motor->m_using_encoder ? enc_angle : obs_angle;
-}
-
 float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall_val) {
 	mc_configuration *conf_now = motor->m_conf;
 	motor->m_hall_dt_diff_now += dt;
 
 	float rpm_abs = fabsf(RADPS2RPM_f(motor->m_pll_speed));
-	float rad_per_sec_hall = (M_PI / 3.0) / motor->m_hall_dt_diff_last;
+	float rad_per_sec_hall = motor->m_hall_rad_per_sec;
 	float rpm_abs_hall = fabsf(RADPS2RPM_f(rad_per_sec_hall));
 
 	motor->m_using_hall = rpm_abs < conf_now->foc_sl_erpm;
@@ -619,7 +589,7 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 	// Only override the observer if the hall sensor value is valid.
 	if (ang_hall_int < 201) {
 		// Scale to the circle and convert to radians
-		float ang_hall_now = ((float)ang_hall_int / 200.0) * 2.0 * M_PI;
+		float ang_hall_now = (float)ang_hall_int * (2.0 * M_PI / 200.0);
 
 		if (motor->m_ang_hall_int_prev < 0) {
 			// Previous angle not valid
@@ -645,6 +615,10 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 				motor->m_hall_dt_diff_last = -motor->m_hall_dt_diff_last;
 			}
 
+			// The speed between the two latest hall transitions. It only changes
+			// here, so it is stored to avoid a division on every sample.
+			motor->m_hall_rad_per_sec = (M_PI / 3.0) / motor->m_hall_dt_diff_last;
+
 			motor->m_hall_dt_diff_now = 0.0;
 
 			// A transition was just made. The angle is in the middle of the new and old angle.
@@ -652,7 +626,7 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 			ang_avg %= 200;
 
 			// Scale to the circle and convert to radians
-			motor->m_ang_hall = ((float)ang_avg / 200.0) * 2.0 * M_PI;
+			motor->m_ang_hall = (float)ang_avg * (2.0 * M_PI / 200.0);
 		}
 
 		motor->m_ang_hall_int_prev = ang_hall_int;
@@ -661,7 +635,10 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 		const float dt_now_abs = fabsf(motor->m_hall_dt_diff_now);
 		const float dt_last_abs = fabsf(motor->m_hall_dt_diff_last);
 		const float dt_max = (dt_now_abs > dt_last_abs) ? dt_now_abs : dt_last_abs;
-		if (RADPS2RPM_f((M_PI / 3.0) / dt_max) < conf_now->foc_hall_interp_erpm) {
+
+		// The hall speed in ERPM is RADPS2RPM_f((M_PI / 3.0) / dt_max) = 10.0 / dt_max. Comparing
+		// that to foc_hall_interp_erpm is done as below to avoid the division.
+		if (10.0 < conf_now->foc_hall_interp_erpm * dt_max) {
 			// Don't interpolate on very low speed, just use the closest hall sensor. The reason is that we might
 			// get stuck at 60 degrees off if a direction change happens between two steps.
 			motor->m_ang_hall = ang_hall_now;
@@ -682,7 +659,7 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 		// Limit hall sensor rate of change. This will reduce current spikes in the current controllers when the angle estimation
 		// changes fast.
 		const float rpm_step = (rpm_abs_hall > conf_now->foc_hall_interp_erpm) ? rpm_abs_hall : conf_now->foc_hall_interp_erpm;
-		float angle_step = (rpm_step / 60.0) * 2.0 * M_PI * dt * 1.5;
+		float angle_step = RPM2RADPS_f(rpm_step) * dt * 1.5;
 		float angle_diff = utils_angle_difference_rad(motor->m_ang_hall, motor->m_ang_hall_rate_limited);
 		if (fabsf(angle_diff) < angle_step) {
 			motor->m_ang_hall_rate_limited = motor->m_ang_hall;
@@ -710,7 +687,8 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 	// Map output angle between hall angle and observer angle in transition region to make
 	// a smooth transition.
 	if (angle_old != angle) {
-		float weight_hall = utils_map(rpm_abs, conf_now->foc_sl_erpm_start, conf_now->foc_sl_erpm, 1.0, 0.0);
+		// Same as utils_map(rpm_abs, foc_sl_erpm_start, foc_sl_erpm, 1.0, 0.0) without the division
+		float weight_hall = 1.0 - (rpm_abs - conf_now->foc_sl_erpm_start) * motor->p_sl_erpm_span_inv;
 		utils_truncate_number(&weight_hall, 0.0, 1.0);
 		angle = utils_interpolate_angles_rad(angle, angle_old, weight_hall);
 	}
@@ -719,7 +697,7 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 }
 
 void foc_run_fw(motor_all_state_t *motor, float dt) {
-	if (motor->m_conf->foc_fw_current_max < fmaxf(motor->m_conf->cc_min_current, 0.001)) {
+	if (!motor->p_fw_enabled) {
 		return;
 	}
 
@@ -747,8 +725,7 @@ void foc_run_fw(motor_all_state_t *motor, float dt) {
 			// controller does not have enough headroom to overcome the D axis coupling. The backoff gain uses
 			// the iq error to reduce the field weakening setpoint when iq is greater than iq_target.
 			if (conf->foc_fw_backoff > 0.001) {
-				float i_err_backoff = SIGN(motor->m_speed_est_fast) * (state_m->iq - state_m->iq_target) / i_fw_max;
-				i_err_backoff *= conf->foc_fw_backoff;
+				float i_err_backoff = SIGN(motor->m_speed_est_fast) * (state_m->iq - state_m->iq_target) * motor->p_fw_backoff_gain;
 				utils_truncate_number(&i_err_backoff, 0.0, 1.0);
 				i_fw_max *= (1.0 - i_err_backoff);
 			}
@@ -770,8 +747,7 @@ void foc_run_fw(motor_all_state_t *motor, float dt) {
 		if (motor->m_conf->foc_fw_ramp_time < dt) {
 			motor->m_i_fw_set = fw_current_now;
 		} else {
-			utils_step_towards((float*)&motor->m_i_fw_set, fw_current_now,
-					(dt / motor->m_conf->foc_fw_ramp_time) * motor->m_conf->foc_fw_current_max);
+			utils_step_towards((float*)&motor->m_i_fw_set, fw_current_now, dt * motor->p_fw_ramp_rate);
 		}
 	}
 }
@@ -816,4 +792,22 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	motor->p_alpha_mod_q = ema_alpha(MOD_Q_CUTOFF_HZ, motor->p_dt);
 	motor->p_alpha_speed_fast = ema_alpha(SPEED_FAST_CUTOFF_HZ, motor->p_dt);
 	motor->p_alpha_speed_faster = ema_alpha(SPEED_FASTER_CUTOFF_HZ, motor->p_dt);
+
+	// The values below replace divisions and other calculations in the interrupt. A division
+	// takes 14 cycles on the Cortex-M4F.
+	//
+	// NOTE: Only use parameters that are always updated with mc_interface_set_configuration
+	// here. Some parameters, such as the l_-limits, can be written directly to the active
+	// configuration (e.g. conf-set in lispBM), which does not update these values.
+	motor->p_inv_ld_lq_inv = 1.0 / motor->p_inv_ld_lq;
+	motor->p_sl_erpm_span_inv = 1.0 / (conf_now->foc_sl_erpm - conf_now->foc_sl_erpm_start);
+	motor->p_pid_ang_div_active = conf_now->p_pid_ang_div <= 0.98 || conf_now->p_pid_ang_div >= 1.02;
+	motor->p_pid_ang_div_inv = 1.0 / conf_now->p_pid_ang_div;
+
+	motor->p_fw_enabled = conf_now->foc_fw_current_max >= fmaxf(conf_now->cc_min_current, 0.001);
+	// No division by zero when field weakening is off. The interrupt can see the flag
+	// above updated before this.
+	motor->p_fw_backoff_gain = motor->p_fw_enabled ?
+			conf_now->foc_fw_backoff / conf_now->foc_fw_current_max : 0.0;
+	motor->p_fw_ramp_rate = conf_now->foc_fw_current_max / conf_now->foc_fw_ramp_time;
 }

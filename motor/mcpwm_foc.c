@@ -371,6 +371,7 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	m_motor_1.m_control_mode = CONTROL_MODE_NONE;
 	m_motor_1.m_hall_dt_diff_last = 1.0;
 	m_motor_1.m_hall_dt_diff_now = 1.0;
+	m_motor_1.m_hall_rad_per_sec = M_PI / 3.0;
 	m_motor_1.m_ang_hall_int_prev = -1;
 	foc_precalc_values((motor_all_state_t*)&m_motor_1);
 	update_hfi_samples(m_motor_1.m_conf->foc_hfi_samples, &m_motor_1);
@@ -383,6 +384,7 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	m_motor_2.m_control_mode = CONTROL_MODE_NONE;
 	m_motor_2.m_hall_dt_diff_last = 1.0;
 	m_motor_2.m_hall_dt_diff_now = 1.0;
+	m_motor_2.m_hall_rad_per_sec = M_PI / 3.0;
 	m_motor_2.m_ang_hall_int_prev = -1;
 	foc_precalc_values((motor_all_state_t*)&m_motor_2);
 	update_hfi_samples(m_motor_2.m_conf->foc_hfi_samples, &m_motor_2);
@@ -3652,13 +3654,16 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 		// Field Weakening
 		if (motor_now->m_i_fw_override > 0.01) {
 			motor_now->m_i_fw_set = motor_now->m_i_fw_override;
-		} else {
+		} else if (motor_now->p_fw_enabled) {
 			foc_run_fw(motor_now, dt);
 		}
 
-//		id_set_tmp -= motor_now->m_i_fw_set;
-		id_set_tmp = utils_max_abs(id_set_tmp, -motor_now->m_i_fw_set);
-		iq_set_tmp -= SIGN(mod_q) * motor_now->m_i_fw_set * conf_now->foc_fw_q_current_factor;
+		// The currents are only changed when field weakening is active
+		if (motor_now->m_i_fw_set != 0.0) {
+//			id_set_tmp -= motor_now->m_i_fw_set;
+			id_set_tmp = utils_max_abs(id_set_tmp, -motor_now->m_i_fw_set);
+			iq_set_tmp -= SIGN(mod_q) * motor_now->m_i_fw_set * conf_now->foc_fw_q_current_factor;
+		}
 
 		// Apply current limits
 		// TODO: Consider D axis current for the input current as well. Currently this is done using
@@ -3901,10 +3906,10 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 
 	utils_norm_angle(&angle_now);
 
-	if (conf_now->p_pid_ang_div > 0.98 && conf_now->p_pid_ang_div < 1.02) {
+	if (!motor_now->p_pid_ang_div_active) {
 		motor_now->m_pos_pid_now = angle_now;
 	} else {
-		const float ang_div_inv = 1.0 / conf_now->p_pid_ang_div;
+		const float ang_div_inv = motor_now->p_pid_ang_div_inv;
 
 		if (angle_now < 90.0 && motor_now->m_pid_div_angle_last > 270.0) {
 			motor_now->m_pid_div_angle_accumulator += 360.0 * ang_div_inv;
@@ -4901,7 +4906,7 @@ static void control_current(motor_all_state_t *motor, float dt) {
 #endif
 					foc_hfi_adjust_angle(
 							motor->m_hfi.sign_last_sample * ((conf_now->foc_f_zv * di) /
-									hfi_voltage - motor->p_v2_v3_inv_avg_half) / motor->p_inv_ld_lq,
+									hfi_voltage - motor->p_v2_v3_inv_avg_half) * motor->p_inv_ld_lq_inv,
 							motor, hfi_dt
 					);
 				}

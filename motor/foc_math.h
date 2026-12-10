@@ -21,6 +21,7 @@
 #define FOC_MATH_H_
 
 #include "datatypes.h"
+#include "utils_math.h"
 
 // Types
 typedef struct {
@@ -227,6 +228,7 @@ typedef struct {
 	float m_ang_hall_rate_limited;
 	float m_hall_dt_diff_last;
 	float m_hall_dt_diff_now;
+	float m_hall_rad_per_sec; // (pi / 3) / m_hall_dt_diff_last
 	bool m_motor_released;
 
 	// Resistance observer
@@ -241,6 +243,7 @@ typedef struct {
 	float p_lq;
 	float p_ld;
 	float p_inv_ld_lq; // (1.0/lq - 1.0/ld)
+	float p_inv_ld_lq_inv; // 1.0 / p_inv_ld_lq
 	float p_v2_v3_inv_avg_half; // (0.5/ld + 0.5/lq)
 	float p_duty_norm;
 	float p_fs;
@@ -251,21 +254,56 @@ typedef struct {
 	float p_alpha_mod_q;
 	float p_alpha_speed_fast;
 	float p_alpha_speed_faster;
+	float p_sl_erpm_span_inv; // 1.0 / (sl_erpm - sl_erpm_start)
+	float p_pid_ang_div_inv; // 1.0 / p_pid_ang_div
+	float p_fw_backoff_gain; // fw_backoff / fw_current_max
+	float p_fw_ramp_rate; // Field weakening ramp rate in A/s
+	bool p_fw_enabled; // Field weakening is configured (see foc_run_fw)
+	bool p_pid_ang_div_active; // p_pid_ang_div is not 1.0
 } motor_all_state_t;
 
 // Functions
 void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_beta,
 		float dt, observer_state *state, float *phase, motor_all_state_t *motor);
-void foc_pll_run(float phase, float dt, float *phase_var,
-		float *speed_var, mc_configuration *conf);
 void foc_svm(float alpha, float beta, float max_mod, uint32_t PWMFullDutyCycle,
 		uint32_t* tAout, uint32_t* tBout, uint32_t* tCout, uint32_t *svm_sector);
 void foc_run_pid_control_pos(bool index_found, float dt, motor_all_state_t *motor);
 void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *motor);
-float foc_correct_encoder(float obs_angle, float enc_angle, float speed, float sl_erpm, motor_all_state_t *motor);
 float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall_val);
 void foc_run_fw(motor_all_state_t *motor, float dt);
 void foc_hfi_adjust_angle(float ang_err, motor_all_state_t *motor, float dt);
 void foc_precalc_values(motor_all_state_t *motor);
+
+// The functions below are inlined as they are small and called from the FOC interrupt
+
+static inline void foc_pll_run(float phase, float dt, float *phase_var,
+					float *speed_var, mc_configuration *conf) {
+	UTILS_NAN_ZERO(*phase_var);
+	float delta_theta = phase - *phase_var;
+	utils_norm_angle_rad(&delta_theta);
+	UTILS_NAN_ZERO(*speed_var);
+	*phase_var += (*speed_var + conf->foc_pll_kp * delta_theta) * dt;
+	utils_norm_angle_rad((float*)phase_var);
+	*speed_var += conf->foc_pll_ki * delta_theta * dt;
+}
+
+static inline float foc_correct_encoder(float obs_angle, float enc_angle, float speed,
+							 float sl_erpm, motor_all_state_t *motor) {
+	float rpm_abs = fabsf(RADPS2RPM_f(speed));
+
+	// Hysteresis 5 % of total speed
+	float hyst = sl_erpm * 0.05;
+	if (motor->m_using_encoder) {
+		if (rpm_abs > (sl_erpm + hyst)) {
+			motor->m_using_encoder = false;
+		}
+	} else {
+		if (rpm_abs < (sl_erpm- hyst)) {
+			motor->m_using_encoder = true;
+		}
+	}
+
+	return motor->m_using_encoder ? enc_angle : obs_angle;
+}
 
 #endif /* FOC_MATH_H_ */
