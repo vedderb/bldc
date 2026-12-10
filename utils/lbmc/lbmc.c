@@ -857,6 +857,33 @@ static bool try_set_quoted(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
   return true;
 }
 
+static bool quotes_name(comp_t *c, lbmc_node n, const char *name, size_t len, bool quoted) {
+  if (quoted && sym_named(c, n, name, len)) return true;
+  lbmc_iter_t it;
+  if (kind_of(c, n) != LBMC_NODE_LIST || !c->ast->list_begin(c->fe, n, &it)) return false;
+  lbmc_node x;
+  bool first = true;
+  while (c->ast->list_next(c->fe, &it, &x)) {
+    if (first && is_sym(c, x, "quote")) quoted = true;
+    first = false;
+    if (quotes_name(c, x, name, len, quoted)) return true;
+  }
+  return false;
+}
+
+/* (set sym-expr v) sets a global in compiled code, where the evaluator's set
+   cannot see the locals. It would set a local of the same name in the
+   interpreter, so that is ruled out for the symbols the function quotes. */
+static bool try_set_computed(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
+  if (k != 3) return false;
+  for (unsigned int i = 0; i < c->nscope; i ++) {
+    binding_t *b = &c->scope[i];
+    if (b->kind == BIND_LOCAL && quotes_name(c, c->fun_body, b->name, b->len, false)) return false;
+  }
+  comp_named_call(c, LBM_BC_CALL_APPFUN, e[0], e, k, tail);
+  return true;
+}
+
 static void comp_define(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
   if (k != 3 || kind_of(c, e[1]) != LBMC_NODE_SYMBOL) fail(c, LBMC_SYNTAX, e[0]);
   size_t len;
@@ -1095,7 +1122,8 @@ static void comp_list(comp_t *c, lbmc_node n, bool tail) {
       comp_named_call(c, LBM_BC_CALL_FUND, e[0], e, k, tail);
       return;
     case LBMC_BUILTIN_APPFUN:
-      if ((name_eq(name, len, "set") || name_eq(name, len, "setvar")) && try_set_quoted(c, e, k, tail)) return;
+      if ((name_eq(name, len, "set") || name_eq(name, len, "setvar")) &&
+          (try_set_quoted(c, e, k, tail) || try_set_computed(c, e, k, tail))) return;
       if (name_eq(name, len, "rest-args")) { comp_rest_args(c, e, k, tail); return; }
       if (env_dependent(name, len)) fail(c, LBMC_ENV_DEPENDENT, n);
       comp_named_call(c, LBM_BC_CALL_APPFUN, e[0], e, k, tail);
