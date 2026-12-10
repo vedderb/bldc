@@ -3668,11 +3668,15 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 		// Apply current limits
 		// TODO: Consider D axis current for the input current as well. Currently this is done using
 		// l_in_current_map_start in update_override_limits.
-		const float mod_q_inv = 1.0 / mod_q;
-		if (mod_q > 0.001) {
-			utils_truncate_number(&iq_set_tmp, conf_now->lo_in_current_min * mod_q_inv, conf_now->lo_in_current_max * mod_q_inv);
-		} else if (mod_q < -0.001) {
-			utils_truncate_number(&iq_set_tmp, conf_now->lo_in_current_max * mod_q_inv, conf_now->lo_in_current_min * mod_q_inv);
+		// The input current is iq * mod_q. Checking it against the limits before
+		// dividing by mod_q means that the division is only done when limiting.
+		if (fabsf(mod_q) > 0.001) {
+			const float i_in = iq_set_tmp * mod_q;
+			if (i_in > conf_now->lo_in_current_max) {
+				iq_set_tmp = conf_now->lo_in_current_max / mod_q;
+			} else if (i_in < conf_now->lo_in_current_min) {
+				iq_set_tmp = conf_now->lo_in_current_min / mod_q;
+			}
 		}
 
 		if (mod_q > 0.0) {
@@ -3683,7 +3687,14 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 
 		float current_max_abs = fabsf(utils_max_abs(conf_now->lo_current_max, conf_now->lo_current_min));
 		utils_truncate_number_abs(&id_set_tmp, current_max_abs);
-		utils_truncate_number_abs(&iq_set_tmp, sqrtf(SQ(current_max_abs) - SQ(id_set_tmp)));
+
+		// Limit the length of the current vector. Comparing the squared lengths
+		// means that the square root is only calculated when limiting.
+		const float iq_max_sq = SQ(current_max_abs) - SQ(id_set_tmp);
+		if (SQ(iq_set_tmp) > iq_max_sq) {
+			const float iq_max = sqrtf(iq_max_sq);
+			iq_set_tmp = iq_set_tmp > 0.0 ? iq_max : -iq_max;
+		}
 
 		if (!state_now->id_override_hfi) {
 			state_now->id_target = id_set_tmp;
