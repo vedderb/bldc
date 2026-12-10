@@ -628,6 +628,13 @@ void mcpwm_foc_deinit(void) {
 
 static volatile motor_all_state_t *get_motor_now(void) {
 #ifdef HW_HAS_DUAL_MOTORS
+	// In the FOC interrupt the motor is known, which is the first thing that
+	// mc_interface_motor_now checks. Doing that check here saves two function calls.
+	const int isr_motor = m_isr_motor;
+	if (isr_motor > 0) {
+		return isr_motor == 1 ? &m_motor_1 : &m_motor_2;
+	}
+
 	return mc_interface_motor_now() == 1 ? &m_motor_1 : &m_motor_2;
 #else
 	return &m_motor_1;
@@ -2968,7 +2975,7 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 		float s, c;
 		utils_fast_sincos_better(interpolated_phase, &s, &c);
 
-		volatile motor_state_t *state_m = &(motor_other->m_motor_state);
+		motor_state_t *state_m = &(motor_other->m_motor_state);
 		state_m->phase_sin = s;
 		state_m->phase_cos = c;
 		state_m->mod_alpha_raw = c * state_m->mod_d - s * state_m->mod_q;
@@ -3110,47 +3117,46 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 			curr2 = -(curr0 + curr1);
 		}
 	} else if (conf_now->foc_current_sample_mode == FOC_CURRENT_SAMPLE_MODE_LONGEST_ZERO) {
+		// Read the timer registers once. They are volatile, so every access is a load.
+		const uint32_t ccr1 = tim->CCR1;
+		const uint32_t ccr2 = tim->CCR2;
+		const uint32_t ccr3 = tim->CCR3;
+		const uint32_t ccr_max = tim->ARR - SHUNT_PICK_THR;
 #ifdef HW_HAS_PHASE_SHUNTS
 		if (is_v7) {
-			if (tim->CCR1 < SHUNT_PICK_THR ||
-					tim->CCR2 < SHUNT_PICK_THR ||
-					tim->CCR3 < SHUNT_PICK_THR) {
+			if (ccr1 < SHUNT_PICK_THR || ccr2 < SHUNT_PICK_THR || ccr3 < SHUNT_PICK_THR) {
 				full_clarke = false;
 
-				if (tim->CCR1 < tim->CCR2 && tim->CCR1 < tim->CCR3) {
+				if (ccr1 < ccr2 && ccr1 < ccr3) {
 					curr0 = -(curr1 + curr2);
-				} else if (tim->CCR2 < tim->CCR1 && tim->CCR2 < tim->CCR3) {
+				} else if (ccr2 < ccr1 && ccr2 < ccr3) {
 					curr1 = -(curr0 + curr2);
-				} else if (tim->CCR3 < tim->CCR1 && tim->CCR3 < tim->CCR2) {
+				} else if (ccr3 < ccr1 && ccr3 < ccr2) {
 					curr2 = -(curr0 + curr1);
 				}
 			}
 		} else {
-			if (tim->CCR1 > (tim->ARR - SHUNT_PICK_THR) ||
-					tim->CCR2 > (tim->ARR - SHUNT_PICK_THR) ||
-					tim->CCR3 > (tim->ARR - SHUNT_PICK_THR)) {
+			if (ccr1 > ccr_max || ccr2 > ccr_max || ccr3 > ccr_max) {
 				full_clarke = false;
 
-				if (tim->CCR1 > tim->CCR2 && tim->CCR1 > tim->CCR3) {
+				if (ccr1 > ccr2 && ccr1 > ccr3) {
 					curr0 = -(curr1 + curr2);
-				} else if (tim->CCR2 > tim->CCR1 && tim->CCR2 > tim->CCR3) {
+				} else if (ccr2 > ccr1 && ccr2 > ccr3) {
 					curr1 = -(curr0 + curr2);
-				} else if (tim->CCR3 > tim->CCR1 && tim->CCR3 > tim->CCR2) {
+				} else if (ccr3 > ccr1 && ccr3 > ccr2) {
 					curr2 = -(curr0 + curr1);
 				}
 			}
 		}
 #else
-		if (tim->CCR1 > (tim->ARR - SHUNT_PICK_THR) ||
-				tim->CCR2 > (tim->ARR - SHUNT_PICK_THR) ||
-				tim->CCR3 > (tim->ARR - SHUNT_PICK_THR)) {
+		if (ccr1 > ccr_max || ccr2 > ccr_max || ccr3 > ccr_max) {
 			full_clarke = false;
 
-			if (tim->CCR1 > tim->CCR2 && tim->CCR1 > tim->CCR3) {
+			if (ccr1 > ccr2 && ccr1 > ccr3) {
 				curr0 = -(curr1 + curr2);
-			} else if (tim->CCR2 > tim->CCR1 && tim->CCR2 > tim->CCR3) {
+			} else if (ccr2 > ccr1 && ccr2 > ccr3) {
 				curr1 = -(curr0 + curr2);
-			} else if (tim->CCR3 > tim->CCR1 && tim->CCR3 > tim->CCR2) {
+			} else if (ccr3 > ccr1 && ccr3 > ccr2) {
 				curr2 = -(curr0 + curr1);
 			}
 		}
@@ -3254,8 +3260,8 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 
 	ema_step(&state_now->v_bus, GET_INPUT_VOLTAGE(), motor_now->p_alpha_v_bus);
 
-	volatile float enc_ang = 0;
-	volatile bool encoder_is_being_used = false;
+	float enc_ang = 0;
+	bool encoder_is_being_used = false;
 
 	if (virtual_motor_is_connected()) {
 		if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER ||
@@ -3864,7 +3870,8 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	// Update tachometer (resolution = 60 deg as for BLDC)
 	float ph_tmp = state_now->phase;
 	utils_norm_angle_rad(&ph_tmp);
-	int step = (int)floorf((ph_tmp + M_PI) / (2.0 * M_PI) * 6.0);
+	// ph_tmp + pi is never negative here, so truncating is the same as floorf
+	int step = (int)((ph_tmp + M_PI) * (6.0 / (2.0 * M_PI)));
 	utils_truncate_number_int(&step, 0, 5);
 	int diff = step - motor_now->m_tacho_step_last;
 	motor_now->m_tacho_step_last = step;
@@ -4573,8 +4580,8 @@ static THD_FUNCTION(pid_thread, arg) {
  * The time step in seconds.
  */
 static void control_current(motor_all_state_t *motor, float dt) {
-	volatile motor_state_t *state_m = &motor->m_motor_state;
-	volatile mc_configuration *conf_now = motor->m_conf;
+	motor_state_t *state_m = &motor->m_motor_state;
+	mc_configuration *conf_now = motor->m_conf;
 
 	float s = state_m->phase_sin;
 	float c = state_m->phase_cos;
@@ -4745,7 +4752,7 @@ static void control_current(motor_all_state_t *motor, float dt) {
 			}
 
 			if (volts > 0.01) {
-				int index = floorf(audio->table_pos[i]);
+				int index = (int)audio->table_pos[i];
 				output += audio->table[i][index] * volts;
 			}
 		}
@@ -4764,10 +4771,10 @@ static void control_current(motor_all_state_t *motor, float dt) {
 			break;
 		}
 
-		float sample = (float)table[(int)floorf(audio->sample_pos)] / 128.0 * audio->sample_voltage;
+		float sample = (float)table[(int)audio->sample_pos] * (1.0 / 128.0) * audio->sample_voltage;
 
 		audio->sample_pos += dt * audio->sample_freq;
-		if (floorf(audio->sample_pos) >= audio->sample_table_len[audio->sample_table_now]) {
+		if (audio->sample_pos >= (float)audio->sample_table_len[audio->sample_table_now]) {
 			audio->sample_pos -= audio->sample_table_len[audio->sample_table_now];
 			audio->sample_table_filled[audio->sample_table_now] = false;
 			audio->sample_table_now++;
