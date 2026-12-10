@@ -69,18 +69,21 @@ typedef struct {
 	unsigned int m_cycles_running;
 	bool m_lock_enabled;
 	bool m_lock_override_once;
+	// The sums below get one sample for each motor control interrupt, so the samples
+	// are counted once. Each sum stores the sample count from when it was reset.
+	uint32_t m_avg_samples;
 	float m_motor_current_sum;
 	float m_input_current_sum;
-	float m_motor_current_iterations;
-	float m_input_current_iterations;
+	uint32_t m_motor_current_samples_start;
+	uint32_t m_input_current_samples_start;
 	float m_motor_id_sum;
 	float m_motor_iq_sum;
-	float m_motor_id_iterations;
-	float m_motor_iq_iterations;
+	uint32_t m_motor_id_samples_start;
+	uint32_t m_motor_iq_samples_start;
 	float m_motor_vd_sum;
 	float m_motor_vq_sum;
-	float m_motor_vd_iterations;
-	float m_motor_vq_iterations;
+	uint32_t m_motor_vd_samples_start;
+	uint32_t m_motor_vq_samples_start;
 	float m_amp_seconds;
 	float m_amp_seconds_charged;
 	float m_watt_seconds;
@@ -1394,18 +1397,40 @@ float mc_interface_get_last_inj_adc_isr_duration(void) {
 	return ret;
 }
 
-float mc_interface_read_reset_avg_motor_current(void) {
-	float res = motor_now()->m_motor_current_sum / motor_now()->m_motor_current_iterations;
-	motor_now()->m_motor_current_sum = 0.0;
-	motor_now()->m_motor_current_iterations = 0.0;
+/**
+ * Read and reset the average of a value that is summed in mc_interface_mc_timer_isr.
+ *
+ * @param sum
+ * The sum of the samples.
+ *
+ * @param samples_start
+ * The sample count from when the sum was reset.
+ *
+ * @return
+ * The average since the last reset.
+ */
+static float read_reset_avg(volatile float *sum, volatile uint32_t *samples_start) {
+	const uint32_t samples = motor_now()->m_avg_samples;
+
+	// Limit the count to what a float counts to in steps of one. The float sum stops
+	// growing after about that many samples too.
+	float samples_now = samples - *samples_start;
+	if (samples_now > 16777216.0) {
+		samples_now = 16777216.0;
+	}
+
+	const float res = *sum / samples_now;
+	*sum = 0.0;
+	*samples_start = samples;
 	return res;
 }
 
+float mc_interface_read_reset_avg_motor_current(void) {
+	return read_reset_avg(&motor_now()->m_motor_current_sum, &motor_now()->m_motor_current_samples_start);
+}
+
 float mc_interface_read_reset_avg_input_current(void) {
-	float res = motor_now()->m_input_current_sum / motor_now()->m_input_current_iterations;
-	motor_now()->m_input_current_sum = 0.0;
-	motor_now()->m_input_current_iterations = 0.0;
-	return res;
+	return read_reset_avg(&motor_now()->m_input_current_sum, &motor_now()->m_input_current_samples_start);
 }
 
 /**
@@ -1415,10 +1440,7 @@ float mc_interface_read_reset_avg_input_current(void) {
  * The average D axis current.
  */
 float mc_interface_read_reset_avg_id(void) {
-	float res = motor_now()->m_motor_id_sum / motor_now()->m_motor_id_iterations;
-	motor_now()->m_motor_id_sum = 0.0;
-	motor_now()->m_motor_id_iterations = 0.0;
-	return res;
+	return read_reset_avg(&motor_now()->m_motor_id_sum, &motor_now()->m_motor_id_samples_start);
 }
 
 /**
@@ -1428,10 +1450,7 @@ float mc_interface_read_reset_avg_id(void) {
  * The average Q axis current.
  */
 float mc_interface_read_reset_avg_iq(void) {
-	float res = motor_now()->m_motor_iq_sum / motor_now()->m_motor_iq_iterations;
-	motor_now()->m_motor_iq_sum = 0.0;
-	motor_now()->m_motor_iq_iterations = 0.0;
-	return DIR_MULT * res;
+	return DIR_MULT * read_reset_avg(&motor_now()->m_motor_iq_sum, &motor_now()->m_motor_iq_samples_start);
 }
 
 /**
@@ -1441,10 +1460,7 @@ float mc_interface_read_reset_avg_iq(void) {
  * The average D axis voltage.
  */
 float mc_interface_read_reset_avg_vd(void) {
-	float res = motor_now()->m_motor_vd_sum / motor_now()->m_motor_vd_iterations;
-	motor_now()->m_motor_vd_sum = 0.0;
-	motor_now()->m_motor_vd_iterations = 0.0;
-	return res;
+	return read_reset_avg(&motor_now()->m_motor_vd_sum, &motor_now()->m_motor_vd_samples_start);
 }
 
 /**
@@ -1454,10 +1470,7 @@ float mc_interface_read_reset_avg_vd(void) {
  * The average Q axis voltage.
  */
 float mc_interface_read_reset_avg_vq(void) {
-	float res = motor_now()->m_motor_vq_sum / motor_now()->m_motor_vq_iterations;
-	motor_now()->m_motor_vq_sum = 0.0;
-	motor_now()->m_motor_vq_iterations = 0.0;
-	return DIR_MULT * res;
+	return DIR_MULT * read_reset_avg(&motor_now()->m_motor_vq_sum, &motor_now()->m_motor_vq_samples_start);
 }
 
 float mc_interface_get_pid_pos_set(void) {
@@ -1995,14 +2008,9 @@ __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor
 		pwn_done_func();
 	}
 
+	motor->m_avg_samples++;
 	motor->m_motor_current_sum += current_filtered;
 	motor->m_input_current_sum += current_in_filtered;
-	motor->m_motor_current_iterations++;
-	motor->m_input_current_iterations++;
-	motor->m_motor_id_iterations++;
-	motor->m_motor_iq_iterations++;
-	motor->m_motor_vd_iterations++;
-	motor->m_motor_vq_iterations++;
 
 	// Current fault code
 	const float abs_current_fault = conf_now->l_slow_abs_current ? abs_current_filtered : abs_current;
