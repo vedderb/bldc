@@ -62,7 +62,6 @@ typedef struct {
 	float vq;
 	float vd_int;
 	float vq_int;
-	uint32_t svm_sector;
 	bool is_using_phase_filters;
 } motor_state_t;
 
@@ -275,13 +274,17 @@ typedef struct {
 	float p_hfi_voltage_slope; // Increase of the HFI voltage with the q-axis current in V/A
 	float p_sat_comp_gain; // foc_sat_comp / l_current_max
 	float p_flux_linkage_inv; // 1.0 / foc_motor_flux_linkage
+
+	// Values for foc_svm, see foc_precalc_svm
+	uint32_t p_svm_top; // Top value of the PWM timer
+	float p_svm_alpha_gain; // -1/3 * p_svm_top
+	float p_svm_beta_gain; // ONE_BY_SQRT3 * p_svm_top
+	int p_svm_t_max; // Highest compare value, from l_max_duty
 } motor_all_state_t;
 
 // Functions
 void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_beta,
 		float dt, observer_state *state, float *phase, motor_all_state_t *motor);
-void foc_svm(float alpha, float beta, float max_mod, uint32_t PWMFullDutyCycle,
-		uint32_t* tAout, uint32_t* tBout, uint32_t* tCout, uint32_t *svm_sector);
 void foc_run_pid_control_pos(bool index_found, float dt, motor_all_state_t *motor);
 void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *motor);
 float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall_val);
@@ -289,8 +292,88 @@ void foc_run_fw(motor_all_state_t *motor, float dt);
 void foc_hfi_adjust_angle(float ang_err, motor_all_state_t *motor, float dt);
 void foc_precalc_values(motor_all_state_t *motor);
 void foc_precalc_live_values(motor_all_state_t *motor);
+void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
 
 // The functions below are inlined as they are small and called from the FOC interrupt
+
+/**
+ * @brief svm Space vector modulation. Magnitude must not be larger than sqrt(3)/2, or 0.866 to avoid overmodulation.
+ *        See https://github.com/vedderb/bldc/pull/372#issuecomment-962499623 for a full description.
+ * @param alpha voltage
+ * @param beta Park transformed and normalized voltage
+ * @param motor has the values that depend on the peak value of the PWM counter, see foc_precalc_svm.
+ * @param tAout PWM duty cycle phase A (0 = off all of the time, the peak value = on all of the time)
+ * @param tBout PWM duty cycle phase B
+ * @param tCout PWM duty cycle phase C
+ */
+static inline void foc_svm(float alpha, float beta, const motor_all_state_t *motor,
+				uint32_t* tAout, uint32_t* tBout, uint32_t* tCout) {
+	// Inverse Clarke transform, scaled to timer counts. The difference between two
+	// phases is the on-time of the vector between them, e.g. va - vb = t1 in sector 1.
+	//   va = 2/3 * alpha
+	//   vb = -1/3 * alpha + 1/sqrt(3) * beta
+	//   vc = -1/3 * alpha - 1/sqrt(3) * beta
+	const float va_half_neg = alpha * motor->p_svm_alpha_gain;
+	const float vbc_diff_half = beta * motor->p_svm_beta_gain;
+	const float va = -2.0 * va_half_neg;
+	const float vb = va_half_neg + vbc_diff_half;
+	const float vc = va_half_neg - vbc_diff_half;
+
+	// Centre the pulses, so that the highest and the lowest phase are equally far from the
+	// ends of the PWM period. That splits the zero vectors V0 and V7 equally. As the phases
+	// sum to zero, -(max + min) is the middle one. vb and vc are equally far from va_half_neg
+	// on either side, so the middle one is va limited to the range between them.
+	// The comparisons are written so that NaN ends up in all three phases, which then
+	// get the compare value 0.
+	const float vbc_span = fabsf(vbc_diff_half);
+	const float middle_min = va_half_neg - vbc_span;
+	const float middle_max = va_half_neg + vbc_span;
+	float middle = va;
+	if (!(middle <= middle_max)) {
+		middle = middle_max;
+	}
+	if (!(middle >= middle_min)) {
+		middle = middle_min;
+	}
+	const float offset = 0.5 * ((float)motor->p_svm_top + middle);
+
+	// PWM timings
+	int tA = va + offset;
+	int tB = vb + offset;
+	int tC = vc + offset;
+
+	const int t_max = motor->p_svm_t_max;
+	utils_truncate_number_int(&tA, 0, t_max);
+	utils_truncate_number_int(&tB, 0, t_max);
+	utils_truncate_number_int(&tC, 0, t_max);
+
+	*tAout = tA;
+	*tBout = tB;
+	*tCout = tC;
+}
+
+/**
+ * Check if the modulation is zero, which is when both active vectors are on for less than
+ * one timer count. foc_svm rounds each phase to a count on its own, so its compare values
+ * are almost never all equal and cannot be compared for this.
+ *
+ * @param alpha voltage
+ * @param beta Park transformed and normalized voltage
+ * @param motor has the peak value of the PWM counter, see foc_precalc_svm.
+ * @return True if both active vectors are on for less than one timer count. Also for NaN,
+ *         which gives the compare value 0 for all phases.
+ */
+static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_state_t *motor) {
+	// The on-times of the two active vectors. The sectors are symmetric, so the absolute
+	// values give the times of the first two sectors.
+	const float x = fabsf(alpha);
+	const float y = ONE_BY_SQRT3 * fabsf(beta);
+	const float t1 = fabsf(x - y);
+	const float t2 = x > y ? 2.0 * y : x + y;
+	const float top = motor->p_svm_top;
+
+	return !(t1 * top >= 1.0 || t2 * top >= 1.0);
+}
 
 static inline void foc_pll_run(float phase, float dt, float *phase_var,
 					float *speed_var, mc_configuration *conf) {

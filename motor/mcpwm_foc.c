@@ -186,14 +186,20 @@ static void timer_reinit(int f_zv) {
 	RCC_APB2PeriphClockCmd(RCC_APB2Periph_TIM1, ENABLE);
 	RCC_APB2PeriphClockCmd(RCC_APB2Periph_TIM8, ENABLE);
 
+	const uint32_t tim_top = (uint32_t)(SYSTEM_CORE_CLOCK / f_zv);
 	TIM_TimeBaseStructure.TIM_Prescaler = 0;
 	TIM_TimeBaseStructure.TIM_CounterMode = TIM_CounterMode_CenterAligned1;
-	TIM_TimeBaseStructure.TIM_Period = (SYSTEM_CORE_CLOCK / f_zv);
+	TIM_TimeBaseStructure.TIM_Period = tim_top;
 	TIM_TimeBaseStructure.TIM_ClockDivision = 0;
 	TIM_TimeBaseStructure.TIM_RepetitionCounter = 0;
 
 	TIM_TimeBaseInit(TIM1, &TIM_TimeBaseStructure);
 	TIM_TimeBaseInit(TIM8, &TIM_TimeBaseStructure);
+
+	foc_precalc_svm((motor_all_state_t*)&m_motor_1, tim_top);
+#ifdef HW_HAS_DUAL_MOTORS
+	foc_precalc_svm((motor_all_state_t*)&m_motor_2, tim_top);
+#endif
 
 	TIM_OCInitStructure.TIM_OCMode = TIM_OCMode_PWM1;
 	TIM_OCInitStructure.TIM_OutputState = TIM_OutputState_Enable;
@@ -674,10 +680,15 @@ void mcpwm_foc_set_configuration(mc_configuration *configuration) {
 		get_motor_now()->m_control_mode = CONTROL_MODE_NONE;
 		get_motor_now()->m_state = MC_STATE_OFF;
 		stop_pwm_hw((motor_all_state_t*)get_motor_now());
+
+		// Locked, so that the interrupt does not see the new top value with the old SVM values
+		utils_sys_lock_cnt();
 		TIMER_UPDATE_SAMP_TOP_M1(MCPWM_FOC_CURRENT_SAMP_OFFSET, top);
 #ifdef  HW_HAS_DUAL_PARALLEL
 		TIMER_UPDATE_SAMP_TOP_M2(MCPWM_FOC_CURRENT_SAMP_OFFSET, top);
 #endif
+		foc_precalc_svm((motor_all_state_t*)get_motor_now(), top);
+		utils_sys_unlock_cnt();
 #endif
 	}
 
@@ -2988,10 +2999,8 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 		state_m->mod_alpha_raw = c * state_m->mod_d - s * state_m->mod_q;
 		state_m->mod_beta_raw  = c * state_m->mod_q + s * state_m->mod_d;
 
-		uint32_t duty1, duty2, duty3, top;
-		top = TIM1->ARR;
-		foc_svm(state_m->mod_alpha_raw, state_m->mod_beta_raw, conf_now->l_max_duty,
-				top, &duty1, &duty2, &duty3, (uint32_t*)&state_m->svm_sector);
+		uint32_t duty1, duty2, duty3;
+		foc_svm(state_m->mod_alpha_raw, state_m->mod_beta_raw, motor_other, &duty1, &duty2, &duty3);
 
 #ifdef HW_HAS_DUAL_MOTORS
 		if (is_second_motor) {
@@ -3128,7 +3137,7 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 		const uint32_t ccr1 = tim->CCR1;
 		const uint32_t ccr2 = tim->CCR2;
 		const uint32_t ccr3 = tim->CCR3;
-		const uint32_t ccr_max = tim->ARR - SHUNT_PICK_THR;
+		const uint32_t ccr_max = motor_now->p_svm_top - SHUNT_PICK_THR;
 #ifdef HW_HAS_PHASE_SHUNTS
 		if (is_v7) {
 			if (ccr1 < SHUNT_PICK_THR || ccr2 < SHUNT_PICK_THR || ccr3 < SHUNT_PICK_THR) {
@@ -4598,7 +4607,6 @@ static THD_FUNCTION(pid_thread, arg) {
  * vq
  * vd_int
  * vq_int
- * svm_sector
  *
  * @param dt
  * The time step in seconds.
@@ -5013,12 +5021,10 @@ static void control_current(motor_all_state_t *motor, float dt) {
 			// Delay adding the HFI voltage when not sampling in both 0 vectors, as it will cancel
 			// itself with the opposite pulse from the previous HFI sample. This makes more sense
 			// when drawing the SVM waveform.
-			foc_svm(mod_alpha_v7, mod_beta_v7,
-					conf_now->l_max_duty, TIM1->ARR,
+			foc_svm(mod_alpha_v7, mod_beta_v7, motor,
 					(uint32_t*)&motor->m_duty1_next,
 					(uint32_t*)&motor->m_duty2_next,
-					(uint32_t*)&motor->m_duty3_next,
-					(uint32_t*)&state_m->svm_sector); // svm_sector already getting written here. Seems incorrect since it will only be used in the next update, but svm_sector seems unused so no issue.
+					(uint32_t*)&motor->m_duty3_next);
 			motor->m_duty_next_set = true;
 		}
 	} else {
@@ -5042,13 +5048,11 @@ static void control_current(motor_all_state_t *motor, float dt) {
 	FOC_PROFILE_LINE_FINE();
 
 	// Set output (HW Dependent)
-	uint32_t duty1, duty2, duty3, top;
-	top = TIM1->ARR;
+	uint32_t duty1, duty2, duty3;
 
 	// Calculate the duty cycles for all the phases. This also injects a zero modulation signal to
 	// be able to fully utilize the bus voltage. See https://microchipdeveloper.com/mct5001:start
-	foc_svm(state_m->mod_alpha_raw, state_m->mod_beta_raw, conf_now->l_max_duty, top,
-			&duty1, &duty2, &duty3, (uint32_t*)&state_m->svm_sector);
+	foc_svm(state_m->mod_alpha_raw, state_m->mod_beta_raw, motor, &duty1, &duty2, &duty3);
 
 	FOC_PROFILE_LINE_FINE();
 
@@ -5066,11 +5070,12 @@ static void control_current(motor_all_state_t *motor, float dt) {
 	FOC_PROFILE_LINE_FINE();
 
 	if (virtual_motor_is_connected() == false) {
-		// If all duty cycles are equal the phases should be shorted. Instead of
+		// If the modulation is zero the phases should be shorted. Instead of
 		// modulating the short we keep all low-side FETs on - that will draw less
 		// power and not suffer from dead-time distortion. It also gives more
 		// braking torque at low speed.
-		if (conf_now->foc_short_ls_on_zero_duty && !do_hfi && duty1 == duty2 && duty2 == duty3) {
+		if (conf_now->foc_short_ls_on_zero_duty && !do_hfi &&
+				foc_svm_is_zero(state_m->mod_alpha_raw, state_m->mod_beta_raw, motor)) {
 			if (motor->m_pwm_mode != FOC_PWM_FULL_BRAKE) {
 				full_brake_hw(motor);
 			}
