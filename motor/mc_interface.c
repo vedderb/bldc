@@ -60,6 +60,8 @@ volatile float ADC_curr_raw[6];
 
 typedef struct {
 	mc_configuration m_conf;
+	// FOC state of this motor, read in mc_interface_mc_timer_isr
+	const motor_all_state_t *m_foc;
 	mc_fault_code m_fault_now;
 	setup_stats m_stats;
 	int m_ignore_iterations;
@@ -170,8 +172,10 @@ static THD_FUNCTION(stat_thread, arg);
 
 void mc_interface_init(bool reset_conf) {
 	memset((void*)&m_motor_1, 0, sizeof(motor_if_state_t));
+	m_motor_1.m_foc = mcpwm_foc_get_motor_state(false);
 #ifdef HW_HAS_DUAL_MOTORS
 	memset((void*)&m_motor_2, 0, sizeof(motor_if_state_t));
+	m_motor_2.m_foc = mcpwm_foc_get_motor_state(true);
 #endif
 
 	if (reset_conf) {
@@ -1955,12 +1959,18 @@ __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor
 	float abs_current;
 	float abs_current_filtered;
 	if (conf_now->motor_type == MOTOR_TYPE_FOC) {
-		state = mcpwm_foc_get_state_motor(is_second_motor);
-		current = mcpwm_foc_get_tot_current_motor(is_second_motor);
-		current_filtered = mcpwm_foc_get_tot_current_filtered_motor(is_second_motor);
-		current_in_filtered = mcpwm_foc_get_tot_current_in_filtered_motor(is_second_motor);
-		abs_current = mcpwm_foc_get_abs_motor_current_motor(is_second_motor);
-		abs_current_filtered = mcpwm_foc_get_abs_motor_current_filtered_motor(is_second_motor);
+		const motor_all_state_t *foc = motor->m_foc;
+		const motor_state_t *foc_state = &foc->m_motor_state;
+		state = foc->m_state;
+		abs_current = foc_state->i_abs;
+		abs_current_filtered = foc_state->i_abs_filter;
+		current = SIGN(foc_state->i_bus) * abs_current;
+		current_filtered = SIGN(foc_state->i_bus) * abs_current_filtered;
+		current_in_filtered = foc_state->i_bus;
+		motor->m_motor_id_sum += foc_state->id;
+		motor->m_motor_iq_sum += foc_state->iq;
+		motor->m_motor_vd_sum += foc_state->vd;
+		motor->m_motor_vq_sum += foc_state->vq;
 	} else {
 		state = mcpwm_get_state();
 		current = mcpwm_get_tot_current();
@@ -1989,26 +1999,15 @@ __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor
 	motor->m_input_current_sum += current_in_filtered;
 	motor->m_motor_current_iterations++;
 	motor->m_input_current_iterations++;
-
-	motor->m_motor_id_sum += mcpwm_foc_get_id();
-	motor->m_motor_iq_sum += mcpwm_foc_get_iq();
 	motor->m_motor_id_iterations++;
 	motor->m_motor_iq_iterations++;
-
-	motor->m_motor_vd_sum += mcpwm_foc_get_vd();
-	motor->m_motor_vq_sum += mcpwm_foc_get_vq();
 	motor->m_motor_vd_iterations++;
 	motor->m_motor_vq_iterations++;
 
 	// Current fault code
-	if (conf_now->l_slow_abs_current) {
-		if (fabsf(abs_current_filtered) > conf_now->l_abs_current_max) {
-			mc_interface_fault_stop(FAULT_CODE_ABS_OVER_CURRENT, is_second_motor, true);
-		}
-	} else {
-		if (fabsf(abs_current) > conf_now->l_abs_current_max) {
-			mc_interface_fault_stop(FAULT_CODE_ABS_OVER_CURRENT, is_second_motor, true);
-		}
+	const float abs_current_fault = conf_now->l_slow_abs_current ? abs_current_filtered : abs_current;
+	if (fabsf(abs_current_fault) > conf_now->l_abs_current_max) {
+		mc_interface_fault_stop(FAULT_CODE_ABS_OVER_CURRENT, is_second_motor, true);
 	}
 
 	FOC_PROFILE_LINE_FINE()

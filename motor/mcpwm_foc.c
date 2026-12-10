@@ -1175,6 +1175,18 @@ mc_state mcpwm_foc_get_state_motor(bool is_second_motor) {
 }
 
 /**
+ * Get a pointer to the state of a motor. This is for reading several values
+ * from the interrupt without one function call for each of them.
+ *
+ * The state is not volatile through this pointer, so it must only be read
+ * in the FOC interrupt. Code that waits for the interrupt to update a
+ * value has to use the other functions.
+ */
+const motor_all_state_t *mcpwm_foc_get_motor_state(bool is_second_motor) {
+	return (const motor_all_state_t*)M_MOTOR(is_second_motor);
+}
+
+/**
  * Calculate the current RPM of the motor. This is a signed value and the sign
  * depends on the direction the motor is rotating in. Note that this value has
  * to be divided by half the number of motor poles.
