@@ -137,7 +137,7 @@ static bool read_sample(imu_device_t *dev, float accel[3], float gyro[3], float 
 
 static void on_read_fail(imu_device_t *dev) {
 	(void)dev;
-	// The Bosch driver recovers on its own; just back off before the next read.
+	// Back off briefly before the next read attempt.
 	chThdSleepMilliseconds(5);
 }
 

@@ -3694,7 +3694,6 @@ static lbm_value ext_i2c_tx_rx(lbm_value *args, lbm_uint argn) {
 		rxlen = array->size;
 	}
 
-	i2c_cfg.has_error = false;
 	bool res = i2c_bb_tx_rx(&i2c_cfg, addr, txbuf, txlen, rxbuf, rxlen);
 
 	if (!is_arr && txbuf) {
