@@ -189,12 +189,8 @@ typedef struct {
 	float m_i_alpha_sample_with_offset;
 	float m_i_beta_sample_with_offset;
 	bool m_i_alpha_beta_has_offset;
-	hfi_state_t m_hfi;
 	int m_hfi_plot_en;
 	float m_hfi_plot_sample;
-
-	// Audio Modulation
-	mc_audio_state m_audio;
 
 	// For braking
 	float m_br_speed_before;
@@ -281,6 +277,13 @@ typedef struct {
 	float p_svm_alpha_gain; // -1/3 * p_svm_top
 	float p_svm_beta_gain; // ONE_BY_SQRT3 * p_svm_top
 	int p_svm_t_max; // Highest compare value, from l_max_duty
+
+	// The large ones are last, so that the values above can be reached with
+	// the offset of a single load or store instruction.
+	hfi_state_t m_hfi;
+
+	// Audio Modulation
+	mc_audio_state m_audio;
 } motor_all_state_t;
 
 // Functions
