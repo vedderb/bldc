@@ -416,6 +416,32 @@ static bool sk_passthrough(void *o, lbmc_node form, lbmc_reason_t why, lbmc_node
   return true;
 }
 
+/* A top-level (loopwhile-thd stk cnd body): its loop compiled as a function
+   named after the line, spawned as the macro would spawn the closure. */
+static lbmc_reason_t compile_thread(const lbmc_ast_api_t *api, fe_t *fe, const node_t *form,
+                                    const lbmc_sink_t *sk, sink_t *sink, const lbmc_env_t *env) {
+  if (form->kind != LBMC_NODE_LIST || form->nelems != 4 || form->elems[0]->kind != LBMC_NODE_SYMBOL ||
+      form->elems[0]->name_len != 13 || memcmp(form->elems[0]->name, "loopwhile-thd", 13) != 0) {
+    return LBMC_NOT_A_FUNCTION;
+  }
+  char name[32];
+  int len = snprintf(name, sizeof(name), "loopwhile-thd-%u", form->line);
+  lbmc_reason_t r = lbmc_compile_thread(api, fe, name, (size_t)len, form, sk, sink, env);
+  if (r == LBMC_OK) {
+    const node_t *stk = form->elems[1];
+    fprintf(sink->out, "(spawn ");
+    if (stk->kind == LBMC_NODE_LIST) {
+      for (size_t i = 0; i < stk->nelems; i ++) {
+        fprintf(sink->out, "%.*s ", (int)stk->elems[i]->src_len, stk->elems[i]->src);
+      }
+    } else {
+      fprintf(sink->out, "%.*s ", (int)stk->src_len, stk->src);
+    }
+    fprintf(sink->out, "%s)\n", name);
+  }
+  return r;
+}
+
 /* ------------------------------------------------------------------ */
 /* Allocator                                                          */
 
@@ -538,7 +564,8 @@ int main(int argc, char **argv) {
   for (size_t fi = 0; fi < nforms; fi ++) {
     node_t *form = forms[fi];
     note_macros(&fe, form);
-    lbmc_reason_t r = lbmc_compile_toplevel(&api, &fe, form, &sk, &sink, &env);
+    lbmc_reason_t r = compile_thread(&api, &fe, form, &sk, &sink, &env);
+    if (r == LBMC_NOT_A_FUNCTION) r = lbmc_compile_toplevel(&api, &fe, form, &sk, &sink, &env);
     if (r == LBMC_OK) compiled ++;
     else if (r == LBMC_NO_MEMORY || r == LBMC_SINK_ERROR) {
       fprintf(stderr, "error: %s\n", lbmc_reason_str(r));

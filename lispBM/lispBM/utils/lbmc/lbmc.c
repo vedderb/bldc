@@ -523,7 +523,7 @@ static bool env_dependent(const char *name, size_t len) {
 /* Macros that the compiler does not handle inside a function body. */
 static bool known_macro(const char *name, size_t len) {
   static const char *names[] = {
-    "defun", "defunret", "defmacro", "defstruct", "loopwhile-thd", NULL
+    "defun", "defunret", "defmacro", "defstruct", NULL
   };
   for (unsigned int i = 0; names[i]; i ++) if (name_eq(name, len, names[i])) return true;
   return false;
@@ -626,7 +626,8 @@ static bool is_pending(comp_t *c, const char *name, size_t len) {
   return false;
 }
 
-/* The locals that the lambda body n refers to, excluding its parameters.
+/* The locals that the lambda body n refers to, excluding its parameters
+   (none if params is NULL).
    The interpreter's closure shares them with the function, so they are only
    copied when nothing sets them, and anything that can reach locals in other
    ways is left to the interpreter. */
@@ -642,8 +643,8 @@ static void find_captures(comp_t *c, lbmc_node n, lbmc_node params,
   size_t len;
   const char *name = sym_name(c, n, &len);
   if (env_dependent(name, len) || classify(c, name, len) == LBMC_SYM_MACRO) fail(c, LBMC_CLOSURE, n);
-  if (!c->ast->list_begin(c->fe, params, &it)) fail(c, LBMC_SYNTAX, params);
-  while (c->ast->list_next(c->fe, &it, &x)) {
+  if (params && !c->ast->list_begin(c->fe, params, &it)) fail(c, LBMC_SYNTAX, params);
+  while (params && c->ast->list_next(c->fe, &it, &x)) {
     if (sym_named(c, x, name, len)) return;
   }
   if (is_pending(c, name, len)) fail(c, LBMC_CLOSURE, n);
@@ -659,16 +660,11 @@ static void find_captures(comp_t *c, lbmc_node n, lbmc_node params,
 
 /* (fn params body) -> (closure params body env), built as the interpreter
    would, with env holding copies of the captured locals. */
-static void comp_lambda(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
-  if (k != 3) fail(c, LBMC_SYNTAX, e[0]);
-  binding_t **caps = NULL;
-  unsigned int ncaps = 0, cap = 0;
-  find_captures(c, e[2], e[1], &caps, &ncaps, &cap);
-  emit_push_const(c, const_sym(c, "closure", 7, e[0]));
-  push_datum(c, e[1]);
-  push_datum(c, e[2]);
+/* With closure, params and body pushed: the env of copies of caps, and the
+   closure list. */
+static void close_lambda(comp_t *c, binding_t **caps, unsigned int ncaps, lbmc_node at) {
   for (unsigned int i = 0; i < ncaps; i ++) {
-    emit_push_const(c, const_sym(c, caps[i]->name, caps[i]->len, e[0]));
+    emit_push_const(c, const_sym(c, caps[i]->name, caps[i]->len, at));
     emit_slot_op(c, LBM_BC_GET_LOCAL, caps[i]->slot);
     emit0(c, LBM_BC_CONS);
     adjust(c, -1);
@@ -685,6 +681,48 @@ static void comp_lambda(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
     emit0(c, LBM_BC_CONS);
     adjust(c, -1);
   }
+}
+
+static void comp_lambda(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
+  if (k != 3) fail(c, LBMC_SYNTAX, e[0]);
+  binding_t **caps = NULL;
+  unsigned int ncaps = 0, cap = 0;
+  find_captures(c, e[2], e[1], &caps, &ncaps, &cap);
+  emit_push_const(c, const_sym(c, "closure", 7, e[0]));
+  push_datum(c, e[1]);
+  push_datum(c, e[2]);
+  close_lambda(c, caps, ncaps, e[0]);
+  finish(c, tail);
+}
+
+/* (loopwhile-thd stk cnd body) -> (spawn stk ... (fn () (loopwhile cnd body))),
+   as the macro expands it, with the elements of stk as arguments when it
+   is a list. The thread runs the closure, so its loop is interpreted. */
+static void comp_loopwhile_thd(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
+  if (k != 4) fail(c, LBMC_SYNTAX, e[0]);
+  binding_t **caps = NULL;
+  unsigned int ncaps = 0, cap = 0;
+  find_captures(c, e[2], NULL, &caps, &ncaps, &cap);
+  find_captures(c, e[3], NULL, &caps, &ncaps, &cap);
+  lbmc_node *stk = &e[1];
+  unsigned int argc = kind_of(c, e[1]) == LBMC_NODE_LIST ? list_elems(c, e[1], &stk) : 1;
+  comp_args(c, stk, argc);
+  emit_push_const(c, const_sym(c, "closure", 7, e[0]));
+  emit0(c, LBM_BC_PUSH_NIL);
+  adjust(c, 1);
+  emit_push_const(c, const_sym(c, "loopwhile", 9, e[0]));
+  push_datum(c, e[2]);
+  push_datum(c, e[3]);
+  emit0(c, LBM_BC_PUSH_NIL);
+  adjust(c, 1);
+  for (unsigned int i = 0; i < 3; i ++) {
+    emit0(c, LBM_BC_CONS);
+    adjust(c, -1);
+  }
+  close_lambda(c, caps, ncaps, e[0]);
+  transient(c, CALL_EXIT_EXTRA);
+  emit2(c, LBM_BC_CALL_APPFUN, const_sym(c, "spawn", 5, e[0]), argc + 1);
+  adjust(c, -(int)argc);
   finish(c, tail);
 }
 
@@ -832,6 +870,101 @@ static void comp_match(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
     c->depth = d0;
   }
   emit_push_const(c, const_sym(c, "no_match", 8, e[0]));
+  place_label(c, end);
+  finish(c, tail);
+}
+
+/* The binders of pattern p, as comp_pattern finds them. */
+static void pattern_vars(comp_t *c, lbmc_node p, lbmc_node **vs, unsigned int *nvs, unsigned int *cap) {
+  lbmc_node *ps = NULL;
+  unsigned int n = kind_of(c, p) == LBMC_NODE_LIST ? list_elems(c, p, &ps) : 0;
+  for (unsigned int i = 0; i < n; i ++) {
+    if (n - i >= 2 && is_sym(c, ps[i], "?")) {
+      *vs = (lbmc_node*)grow(c, *vs, sizeof(lbmc_node), *nvs, cap, *nvs + 1);
+      (*vs)[(*nvs)++] = ps[i + 1];
+      return;
+    }
+    pattern_vars(c, ps[i], vs, nvs, cap);
+  }
+}
+
+static void list_call(comp_t *c, unsigned int n, lbmc_node at) {
+  emit2(c, LBM_BC_CALL_FUND, const_sym(c, "list", 4, at), n);
+  adjust(c, 1 - (int)n);
+}
+
+/* (recv (pattern expr) ...) and (recv-to timeout (pattern expr) ...). Only
+   the evaluator can block and take messages from the mailbox, so it gets
+   the same form with each body replaced by (list clause-number binders..).
+   The bodies run here, with the binders from that list. */
+static void comp_recv(comp_t *c, lbmc_node *e, unsigned int k, bool tail, bool to) {
+  unsigned int first = to ? 2 : 1;
+  if (k <= first || k - first > 127) fail(c, LBMC_SYNTAX, e[0]);
+  emit0(c, LBM_BC_PUSH_NIL);
+  adjust(c, 1);
+  push_datum(c, e[0]);
+  if (to) comp(c, e[1], false);
+  for (unsigned int i = first; i < k; i ++) {
+    lbmc_node *cl, *vs = NULL;
+    unsigned int nvs = 0, cap = 0;
+    if (list_elems(c, e[i], &cl) != 2) fail(c, LBMC_SYNTAX, e[i]);
+    pattern_vars(c, cl[0], &vs, &nvs, &cap);
+    push_datum(c, cl[0]);
+    emit_push_const(c, const_sym(c, "list", 4, e[i]));
+    emit1(c, LBM_BC_PUSH_I8, i - first);
+    adjust(c, 1);
+    for (unsigned int j = 0; j < nvs; j ++) push_datum(c, vs[j]);
+    list_call(c, 2 + nvs, e[i]);
+    list_call(c, 2, e[i]);
+  }
+  list_call(c, k, e[0]);
+  transient(c, CALL_EXIT_EXTRA);
+  emit2(c, LBM_BC_CALL_APPFUN, const_sym(c, "eval", 4, e[0]), 2);
+  adjust(c, -1);
+
+  unsigned int r = new_slot(c, e[0]);
+  emit_slot_op(c, LBM_BC_SET_LOCAL, r);
+  int d0 = c->depth;
+  size_t end = c->nlabels++;
+  size_t timed_out = c->nlabels++;
+  if (to) { // A timeout gives the symbol timeout rather than a list
+    emit_slot_op(c, LBM_BC_GET_LOCAL, r);
+    emit2(c, LBM_BC_CALL_FUND, const_sym(c, "list?", 5, e[0]), 1);
+    jump_if_nil(c, timed_out);
+  }
+  for (unsigned int i = first; i < k; i ++) {
+    lbmc_node *cl, *vs = NULL;
+    unsigned int nvs = 0, cap = 0;
+    list_elems(c, e[i], &cl);
+    pattern_vars(c, cl[0], &vs, &nvs, &cap);
+    unsigned int mark = c->nscope;
+    size_t next = c->nlabels++;
+    emit_slot_op(c, LBM_BC_GET_LOCAL, r);
+    emit0(c, LBM_BC_CAR);
+    emit1(c, LBM_BC_PUSH_I8, i - first);
+    adjust(c, 1);
+    emit0(c, LBM_BC_EQ);
+    adjust(c, -1);
+    jump_if_nil(c, next);
+    emit_slot_op(c, LBM_BC_GET_LOCAL, r);
+    emit0(c, LBM_BC_CDR);
+    for (unsigned int j = 0; j < nvs; j ++) {
+      emit0(c, LBM_BC_DUP);
+      adjust(c, 1);
+      emit0(c, LBM_BC_CAR);
+      emit_slot_op(c, LBM_BC_SET_LOCAL, bind_local(c, vs[j]));
+      emit0(c, LBM_BC_CDR);
+    }
+    emit0(c, LBM_BC_POP);
+    adjust(c, -1);
+    comp(c, cl[1], tail);
+    if (!tail) emit1(c, LBM_BC_JMP, end);
+    place_label(c, next);
+    c->nscope = mark;
+    c->depth = d0;
+  }
+  place_label(c, timed_out);
+  emit_slot_op(c, LBM_BC_GET_LOCAL, r);
   place_label(c, end);
   finish(c, tail);
 }
@@ -1302,6 +1435,8 @@ static void comp_list(comp_t *c, lbmc_node n, bool tail) {
       if (name_eq(name, len, "loop"))   { comp_loop_form(c, e, k, tail); return; }
       if (name_eq(name, len, "trap"))   { comp_trap(c, e, k, tail); return; }
       if (name_eq(name, len, "atomic")) { comp_atomic(c, e, k, tail); return; }
+      if (name_eq(name, len, "recv"))   { comp_recv(c, e, k, tail, false); return; }
+      if (name_eq(name, len, "recv-to")) { comp_recv(c, e, k, tail, true); return; }
       if (name_eq(name, len, "lambda") || name_eq(name, len, "fn")) { comp_lambda(c, e, k, tail); return; }
       if (name_eq(name, len, "var")) fail(c, LBMC_SYNTAX, n);  /* var outside progn */
       fail(c, LBMC_UNSUPPORTED_FORM, n);
@@ -1313,7 +1448,8 @@ static void comp_list(comp_t *c, lbmc_node n, bool tail) {
       if ((name_eq(name, len, "set") || name_eq(name, len, "setvar")) &&
           (try_set_quoted(c, e, k, tail) || try_set_computed(c, e, k, tail))) return;
       if (name_eq(name, len, "rest-args")) { comp_rest_args(c, e, k, tail); return; }
-      if (env_dependent(name, len)) fail(c, LBMC_ENV_DEPENDENT, n);
+      // (eval env expr) gets its env as an argument
+      if (env_dependent(name, len) && !(name_eq(name, len, "eval") && k == 3)) fail(c, LBMC_ENV_DEPENDENT, n);
       comp_named_call(c, LBM_BC_CALL_APPFUN, e[0], e, k, tail);
       return;
     case LBMC_BUILTIN_SYMBOL:
@@ -1325,6 +1461,7 @@ static void comp_list(comp_t *c, lbmc_node n, bool tail) {
   if (name_eq(name, len, "loopfor"))     { comp_loopfor(c, e, k, tail); return; }
   if (name_eq(name, len, "looprange"))   { comp_looprange(c, e, k, tail); return; }
   if (name_eq(name, len, "loopforeach")) { comp_loopforeach(c, e, k, tail); return; }
+  if (name_eq(name, len, "loopwhile-thd")) { comp_loopwhile_thd(c, e, k, tail); return; }
   if (known_macro(name, len)) fail(c, LBMC_MACRO, n);
   if (try_inline_buf(c, name, len, e, k, tail)) return;
 
@@ -1488,6 +1625,8 @@ static bool uses_rest_args(comp_t *c, lbmc_node n) {
   return false;
 }
 
+static void end_function(comp_t *c, unsigned int np, lbmc_node at);
+
 /* Compile a function with the given parameter list and body into
    c->code (header + instructions). Fails via longjmp. */
 static void compile_function_body(comp_t *c, lbmc_node params, lbmc_node body,
@@ -1511,7 +1650,12 @@ static void compile_function_body(comp_t *c, lbmc_node params, lbmc_node body,
   if (ret) push_binding(c, "return", 6, BIND_RETURN);
 
   comp(c, body, true);
+  end_function(c, np, at);
+}
 
+/* Assemble the function compiled into c->ir into c->code (header +
+   instructions). */
+static void end_function(comp_t *c, unsigned int np, lbmc_node at) {
   c->nir = lbmc_peephole(c->ir, c->nir);
   assemble(c);
 
@@ -1584,6 +1728,32 @@ lbmc_reason_t lbmc_compile_function(const lbmc_ast_api_t *ast, void *fe,
     result = deliver(&c, sink, out, name, name_len) ? LBMC_OK : LBMC_SINK_ERROR;
   } else {
     result = report_failure(&c, sink, out, body);
+  }
+  arena_release(&c);
+  return result;
+}
+
+lbmc_reason_t lbmc_compile_thread(const lbmc_ast_api_t *ast, void *fe,
+                                  const char *name, size_t name_len, lbmc_node form,
+                                  const lbmc_sink_t *sink, void *out,
+                                  const lbmc_env_t *env) {
+  comp_t c;
+  init_comp(&c, ast, fe, env);
+  lbmc_reason_t result;
+  if (setjmp(c.jb) == 0) {
+    lbmc_node *e;
+    if (kind_of(&c, form) != LBMC_NODE_LIST || list_elems(&c, form, &e) != 4 ||
+        !is_sym(&c, e[0], "loopwhile-thd")) {
+      fail(&c, LBMC_NOT_A_FUNCTION, form);
+    }
+    c.rest_slot = -1;
+    c.fun_body = form;
+    // e[1], the stack size, stands in for the loopwhile head
+    comp_loopwhile(&c, e + 1, 3, true);
+    end_function(&c, 0, form);
+    result = deliver(&c, sink, out, name, name_len) ? LBMC_OK : LBMC_SINK_ERROR;
+  } else {
+    result = report_failure(&c, sink, out, form);
   }
   arena_release(&c);
   return result;
