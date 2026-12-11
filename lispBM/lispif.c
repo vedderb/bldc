@@ -767,7 +767,7 @@ bool lispif_restart(bool print, bool load_code) {
 		if (lbm_get_symbol_by_name("main", &main_sym)) {
 			lbm_value binding;
 			if (lbm_global_env_lookup(&binding, lbm_enc_sym(main_sym))) {
-				if (lbm_is_cons(binding) && lbm_car(binding) == ENC_SYM_CLOSURE) {
+				if (lbm_is_cons(binding) && (lbm_car(binding) == ENC_SYM_CLOSURE || lbm_car(binding) == ENC_SYM_BYTECODE)) {
 					code_data = "(main)";
 					main_found = true;
 				}
