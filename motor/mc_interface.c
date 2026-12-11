@@ -2192,7 +2192,11 @@ __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor
 				} else {
 					zero = (ADC_V_L1 + ADC_V_L2 + ADC_V_L3) / 3;
 				}
-				s->phase = (uint8_t)(mcpwm_foc_get_phase() / 360.0 * 250.0);
+				// The phase of this motor in 250 steps per revolution
+				float phase_steps = motor->m_foc->m_motor_state.phase * (250.0 / (2.0 * M_PI));
+				while (phase_steps < 0.0) { phase_steps += 250.0; }
+				while (phase_steps >= 250.0) { phase_steps -= 250.0; }
+				s->phase = (uint8_t)phase_steps;
 //				s->phase = (uint8_t)(mcpwm_foc_get_phase_observer() / 360.0 * 250.0);
 //				float ang = utils_angle_difference(mcpwm_foc_get_phase_observer(), mcpwm_foc_get_phase_encoder()) + 180.0;
 //				s->phase = (uint8_t)(ang / 360.0 * 250.0);
@@ -2248,7 +2252,10 @@ __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor
 
 			m_sample_now = ind + 1;
 
-			m_last_adc_duration_sample = mc_interface_get_last_inj_adc_isr_duration();
+			// Only measured for BLDC and DC motors. For FOC this is what
+			// mc_interface_get_last_inj_adc_isr_duration returns, without the call.
+			m_last_adc_duration_sample = conf_now->motor_type == MOTOR_TYPE_FOC ?
+					-1.0 : mc_interface_get_last_inj_adc_isr_duration();
 		}
 	}
 
