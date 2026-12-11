@@ -25,9 +25,6 @@
 
 // Types
 typedef struct {
-	float va;
-	float vb;
-	float vc;
 	float v_mag_filter;
 	float mod_alpha_filter;
 	float mod_beta_filter;
