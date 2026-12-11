@@ -889,6 +889,7 @@ static void pattern_vars(comp_t *c, lbmc_node p, lbmc_node **vs, unsigned int *n
 }
 
 static void list_call(comp_t *c, unsigned int n, lbmc_node at) {
+  if (n > MAX_ARGS) fail(c, LBMC_LIMIT, at);
   emit2(c, LBM_BC_CALL_FUND, const_sym(c, "list", 4, at), n);
   adjust(c, 1 - (int)n);
 }
