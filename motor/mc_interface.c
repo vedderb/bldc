@@ -2086,6 +2086,7 @@ __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor
 		}
 
 		if (m_sample_now == m_sample_len) {
+			sample = false;
 			m_sample_mode_last = m_sample_mode;
 			m_sample_mode = DEBUG_SAMPLING_OFF;
 			chSysLockFromISR();
