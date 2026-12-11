@@ -734,10 +734,11 @@ bool mcpwm_foc_is_dccal_done(void) {
 }
 
 /**
- * Get the current motor used in the mcpwm ISR
+ * Get the current motor used in the mcpwm ISR. This is only tracked on
+ * hardware with two motors or two parallel power stages.
  *
  * @return
- * 0: Not in ISR
+ * 0: Not in ISR, or hardware with one motor
  * 1: Motor 1
  * 2: Motor 2
  */
@@ -2948,7 +2949,19 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 #else
 	motor_all_state_t *motor_other = (motor_all_state_t*)&m_motor_1;
 	motor_all_state_t *motor_now = (motor_all_state_t*)&m_motor_1;
+#ifdef HW_HAS_DUAL_PARALLEL
 	m_isr_motor = 1;
+#endif
+
+	// With one motor the interpolated modulation is set in the V7 interrupt, and nothing that it
+	// depends on changes before V0. Without a duty to set for the next half period, V0 has
+	// nothing to do here before the control loop. This relies on the V7 interrupt having run
+	// since the last control loop. If one is lost because the interrupts take longer than
+	// half a PWM period, the modulation is not interpolated in that period.
+	if (UTILS_LIKELY(!is_v7 && !motor_other->m_duty_next_set)) {
+		control_loop(motor_now, is_second_motor, is_v7);
+		return;
+	}
 #endif
 
 	mc_configuration *conf_other = motor_other->m_conf;
@@ -3643,7 +3656,9 @@ static void control_loop(motor_all_state_t *motor_now,
 
 	FOC_PROFILE_LINE();
 
+#if defined HW_HAS_DUAL_MOTORS || defined HW_HAS_DUAL_PARALLEL
 	m_isr_motor = 0;
+#endif
 }
 
 #pragma GCC pop_options
