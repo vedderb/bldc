@@ -1985,6 +1985,11 @@ static void eval_progn(eval_context_t *ctx) {
   }
 }
 
+void lbm_eval_set_atomic(bool on) {
+  if (on && is_atomic) atomic_error();
+  is_atomic = on;
+}
+
 // (atomic e1 ... en)
 static void eval_atomic(eval_context_t *ctx) {
   if (is_atomic) atomic_error();
