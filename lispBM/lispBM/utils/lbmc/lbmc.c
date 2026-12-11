@@ -44,6 +44,7 @@
 #define MAX_ARGS          255
 #define MAX_CODE          65535
 #define CALL_EXIT_EXTRA   5      /* exit record (4) + function slot */
+#define TRAP_RECORD       7      /* exit record (4) + the evaluator's trap record (3) */
 
 /* ------------------------------------------------------------------ */
 /* Compiler state                                                     */
@@ -1221,6 +1222,31 @@ static void comp_return(comp_t *c, lbmc_node *e, unsigned int k) {
   c->depth = d0 + 1; /* unreachable */
 }
 
+/* A break or return out of the body would skip TRAP_END and leave the
+   trap record on the stack, so then the function is left to the
+   interpreter. */
+static void poison_jump_out(comp_t *c, const char *name, size_t len, bind_kind_t kind) {
+  binding_t *b = lookup(c, name, len);
+  if (b && b->kind == kind) push_binding(c, name, len, BIND_POISON);
+}
+
+/* (trap e): TRAP_BEGIN e TRAP_END, where an error in e continues after
+   TRAP_END with (exit-error err). */
+static void comp_trap(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
+  if (k != 2) fail(c, LBMC_SYNTAX, e[0]);
+  size_t after = emit_jump(c, LBM_BC_TRAP_BEGIN);
+  adjust(c, TRAP_RECORD);
+  unsigned int mark = c->nscope;
+  poison_jump_out(c, "break", 5, BIND_BREAK);
+  poison_jump_out(c, "return", 6, BIND_RETURN);
+  comp(c, e[1], false);
+  c->nscope = mark;
+  emit0(c, LBM_BC_TRAP_END);
+  adjust(c, -TRAP_RECORD);
+  patch_jump(c, after, here(c));
+  finish(c, tail);
+}
+
 static void comp_list(comp_t *c, lbmc_node n, bool tail) {
   lbmc_node *e;
   unsigned int k = list_elems(c, n, &e);
@@ -1262,6 +1288,7 @@ static void comp_list(comp_t *c, lbmc_node n, bool tail) {
       if (name_eq(name, len, "setq"))   { comp_setq(c, e, k, tail); return; }
       if (name_eq(name, len, "define") || name_eq(name, len, "def")) { comp_define(c, e, k, tail); return; }
       if (name_eq(name, len, "loop"))   { comp_loop_form(c, e, k, tail); return; }
+      if (name_eq(name, len, "trap"))   { comp_trap(c, e, k, tail); return; }
       if (name_eq(name, len, "lambda") || name_eq(name, len, "fn")) { comp_lambda(c, e, k, tail); return; }
       if (name_eq(name, len, "var")) fail(c, LBMC_SYNTAX, n);  /* var outside progn */
       fail(c, LBMC_UNSUPPORTED_FORM, n);
@@ -1329,6 +1356,7 @@ static fmt_t op_format(uint8_t op) {
   case LBM_BC_PUSH_CONST_W:
     return FMT_U16;
   case LBM_BC_JMP: case LBM_BC_JMP_NIL: case LBM_BC_JMP_NIL_KEEP: case LBM_BC_JMP_NNIL_KEEP:
+  case LBM_BC_TRAP_BEGIN:
     return FMT_J16;
   case LBM_BC_CALL_FUND: case LBM_BC_CALL_EXT: case LBM_BC_CALL_APPFUN:
   case LBM_BC_CALL_GLOBAL: case LBM_BC_TAIL_CALL_GLOBAL: case LBM_BC_MOV_LOCAL:

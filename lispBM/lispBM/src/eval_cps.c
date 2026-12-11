@@ -164,7 +164,7 @@ static jmp_buf error_jmp_buf;
 #define CLOSURE_ARGS_REST          CONTINUATION(42)
 #define MOVE_ARRAY_ELTS_TO_FLASH   CONTINUATION(43)
 #define POP_READER_FLAGS           CONTINUATION(44)
-#define EXCEPTION_HANDLER          CONTINUATION(45)
+#define EXCEPTION_HANDLER          LBM_EXCEPTION_HANDLER
 #define RECV_TO                    CONTINUATION(46)
 #define WRAP_RESULT                CONTINUATION(47)
 #define RECV_TO_RETRY              CONTINUATION(48)
@@ -2357,18 +2357,32 @@ static void eval_loop(eval_context_t *ctx) {
  *   ((exit-error (? err)) (error-handler err))
  *   ((exit-ok    (? v))   (value-handler v)))
  */
-static void eval_trap(eval_context_t *ctx) {
-
-  lbm_value expr = get_cadr(ctx->curr_exp);
+void lbm_eval_push_trap(eval_context_t *ctx) {
   lbm_value retval;
   WITH_GC(retval, lbm_heap_allocate_list(2));
   lbm_ref_cell(retval)->car = ENC_SYM_EXIT_OK;
   // lbm_set_car(retval, ENC_SYM_EXIT_OK); // Assume things will go well.
   lbm_uint *sptr = stack_reserve(ctx,3);
   sptr[0] = retval;
-  sptr[1] = ctx->flags;
+  // Encoded, as the bytecode VM keeps the record among its operands, which are all values
+  sptr[1] = lbm_enc_u(ctx->flags);
   sptr[2] = EXCEPTION_HANDLER;
   ctx->flags |= EVAL_CPS_CONTEXT_FLAG_TRAP_UNROLL_RETURN;
+}
+
+lbm_value lbm_eval_end_trap(eval_context_t *ctx, lbm_value *rec, lbm_value v) {
+  lbm_value retval = rec[0];
+  if (!lbm_is_cons(retval) || !lbm_is_cons(lbm_cdr(retval))) {
+    return ENC_SYM_NIL;
+  }
+  lbm_set_car(lbm_cdr(retval), v);
+  ctx->flags = (uint32_t)lbm_dec_u(rec[1]);
+  return retval;
+}
+
+static void eval_trap(eval_context_t *ctx) {
+  lbm_value expr = get_cadr(ctx->curr_exp);
+  lbm_eval_push_trap(ctx);
   ctx->curr_exp = expr;
 }
 
@@ -5661,12 +5675,7 @@ static void cont_pop_reader_flags(eval_context_t *ctx) {
 // s[sp-1] flags   - context flags stored by eval_trap
 //
 static void cont_exception_handler(eval_context_t *ctx) {
-  lbm_value *sptr = pop_stack_ptr(ctx, 2);
-  lbm_value retval = sptr[0];
-  lbm_value flags = sptr[1];
-  lbm_set_car(get_cdr(retval), ctx->r);
-  ctx->flags = (uint32_t)flags;
-  ctx->r = retval;
+  ctx->r = lbm_eval_end_trap(ctx, pop_stack_ptr(ctx, 2), ctx->r);
   ctx->app_cont = true;
 }
 

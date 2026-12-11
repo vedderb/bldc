@@ -425,6 +425,8 @@ static void exit_apply(eval_context_t *ctx, lbm_uint base, lbm_uint argc,
   BC_OP(LBM_BC_JMP_NIL) \
   BC_OP(LBM_BC_JMP_NIL_KEEP) \
   BC_OP(LBM_BC_JMP_NNIL_KEEP) \
+  BC_OP(LBM_BC_TRAP_BEGIN) \
+  BC_OP(LBM_BC_TRAP_END) \
   BC_OP(LBM_BC_CALL_FUND) \
   BC_OP(LBM_BC_CALL_EXT) \
   BC_OP(LBM_BC_CALL_APPFUN) \
@@ -673,6 +675,25 @@ static void bc_run(eval_context_t *ctx, lbm_uint fp0, lbm_uint hdr0, lbm_uint pc
 
       /* Control flow */
     CASE(LBM_BC_JMP) { lbm_int off = RD_I16(); JUMP_TO(off); } NEXT;
+    CASE(LBM_BC_TRAP_BEGIN) {
+      // An error in the body unwinds to the trap record, and the
+      // evaluator then resumes the VM through the exit record below it.
+      lbm_int off = RD_I16();
+      lbm_int target = (lbm_int)PC() + off;
+      if (off < 0 || (lbm_uint)target >= c.code_len) MALFORMED();
+      EXIT((lbm_uint)target, LBM_BC_RESUME);
+      SYNC();
+      lbm_eval_push_trap(ctx);
+      sp = ctx->K.data + ctx->K.sp;
+    } NEXT;
+    CASE(LBM_BC_TRAP_END) {
+      NEED_OPS(4 + EXIT_RECORD_SIZE);
+      if (sp[-2] != LBM_EXCEPTION_HANDLER || sp[-5] != LBM_BC_RESUME) MALFORMED();
+      lbm_value r = lbm_eval_end_trap(ctx, sp - 4, sp[-1]);
+      if (lbm_is_symbol_nil(r)) MALFORMED();
+      sp -= 4 + EXIT_RECORD_SIZE;
+      *sp++ = r;
+    } NEXT;
     CASE(LBM_BC_JMP_NIL) {
       lbm_int off = RD_I16();
       if (lbm_is_symbol_nil(POP())) JUMP_TO(off);
