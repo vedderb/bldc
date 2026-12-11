@@ -41,7 +41,7 @@ typedef struct{
 	float id_int;		        //Integral part of id in Amps
 	float iq;		            //Current in q-Direction in A
 	float me;		            //Electrical Torque in Nm
-	float we;		            //Electrical Angular Velocity in rad/s
+	float we;		            //Mechanical Angular Velocity in rad/s
 	float phi;		            //Electrical Rotor Angle in rad
 	float sin_phi;
 	float cos_phi;
@@ -341,7 +341,7 @@ static inline void run_virtual_motor_mechanics(float ml){
 	virtual_motor.we += virtual_motor.tsj * (virtual_motor.me - ml);
 
 	// phi
-	virtual_motor.phi += virtual_motor.we * virtual_motor.Ts;
+	virtual_motor.phi += virtual_motor.we * virtual_motor.pole_pairs * virtual_motor.Ts;
 
 	// phi limits
 	while( virtual_motor.phi > M_PI ){
