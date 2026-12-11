@@ -116,6 +116,9 @@ typedef struct {
   unsigned int rec;
   int          rest_slot;   /* local of the rest-args list, -1 if unused */
   lbmc_node    fun_body;
+  lbmc_node   *pending;     /* var/let patterns whose values are being compiled */
+  unsigned int npending;
+  unsigned int pending_cap;
 } comp_t;
 
 /* ------------------------------------------------------------------ */
@@ -592,6 +595,36 @@ static bool sets_name(comp_t *c, lbmc_node n, const char *name, size_t len) {
   return sym_named(c, target, name, len);
 }
 
+/* True if the pattern pat binds name. */
+static bool pattern_binds(comp_t *c, lbmc_node pat, const char *name, size_t len) {
+  if (kind_of(c, pat) == LBMC_NODE_SYMBOL) return sym_named(c, pat, name, len);
+  lbmc_node *ps;
+  unsigned int n = list_elems(c, pat, &ps);
+  for (unsigned int i = 0; i < n; i ++) {
+    if (pattern_binds(c, ps[i], name, len)) return true;
+  }
+  return false;
+}
+
+/* While the value of a var or let binding is compiled, the evaluator has
+   already bound the names of that binding, and of the later bindings of
+   the same let, to placeholders. A closure made in the value captures the
+   placeholders and later sees the values, which is how a lambda can call
+   itself through the name it is bound to. A copy of a local cannot do
+   that, so such a lambda is left to the interpreter. */
+static void push_pending(comp_t *c, lbmc_node pat) {
+  c->pending = (lbmc_node*)grow(c, c->pending, sizeof(lbmc_node), c->npending,
+                                &c->pending_cap, c->npending + 1);
+  c->pending[c->npending++] = pat;
+}
+
+static bool is_pending(comp_t *c, const char *name, size_t len) {
+  for (unsigned int i = 0; i < c->npending; i ++) {
+    if (pattern_binds(c, c->pending[i], name, len)) return true;
+  }
+  return false;
+}
+
 /* The locals that the lambda body n refers to, excluding its parameters.
    The interpreter's closure shares them with the function, so they are only
    copied when nothing sets them, and anything that can reach locals in other
@@ -612,6 +645,7 @@ static void find_captures(comp_t *c, lbmc_node n, lbmc_node params,
   while (c->ast->list_next(c->fe, &it, &x)) {
     if (sym_named(c, x, name, len)) return;
   }
+  if (is_pending(c, name, len)) fail(c, LBMC_CLOSURE, n);
   binding_t *b = lookup(c, name, len);
   if (!b) return;
   if (b->kind != BIND_LOCAL || sets_name(c, c->fun_body, name, len)) fail(c, LBMC_CLOSURE, n);
@@ -885,9 +919,12 @@ static void comp_body(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
           !lookup(c, "var", 3)) {
         if (last || list_elems(c, e[i], &ve) != 3) fail(c, LBMC_SYNTAX, e[i]);
         /* The evaluator binds a placeholder that lookups skip, so the value
-           sees the outer binding. It only matters to closures otherwise,
-           which are not compiled. */
+           sees the outer binding. A lambda in the value that refers to the
+           name is left to the interpreter (see push_pending). */
+        unsigned int pmark = c->npending;
+        push_pending(c, ve[1]);
         comp(c, ve[2], false);
+        c->npending = pmark;
         bind_pattern(c, ve[1]);
         fill_pattern(c, ve[1]); /* value of var is discarded */
         continue;
@@ -900,14 +937,23 @@ static void comp_body(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
 }
 
 /* Like var, a value sees the earlier bindings and the outer value of the
-   rest, as the evaluator binds placeholders that lookups skip. */
+   rest, as the evaluator binds placeholders that lookups skip. A lambda in
+   a value that refers to this or a later name is left to the interpreter. */
 static void bind_let_list(comp_t *c, lbmc_node bindings) {
   lbmc_node *bs;
   unsigned int nb = list_elems(c, bindings, &bs);
+  unsigned int pmark = c->npending;
   for (unsigned int i = 0; i < nb; i ++) {
     lbmc_node *b;
     if (list_elems(c, bs[i], &b) != 2) fail(c, LBMC_SYNTAX, bs[i]);
+    /* This binding and the later ones are pending during the value. */
+    for (unsigned int j = i; j < nb; j ++) {
+      lbmc_node *bj;
+      if (list_elems(c, bs[j], &bj) != 2) fail(c, LBMC_SYNTAX, bs[j]);
+      push_pending(c, bj[0]);
+    }
     comp(c, b[1], false);
+    c->npending = pmark;
     bind_pattern(c, b[0]);
     fill_pattern(c, b[0]);
   }
