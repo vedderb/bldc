@@ -169,6 +169,7 @@ typedef struct {
 	bool m_phase_observer_override;
 	float m_phase_now_encoder;
 	float m_phase_now_encoder_no_index;
+	float m_enc_ang_deg; // Encoder angle from this control loop iteration
 	observer_state m_observer_state;
 	float m_pll_phase;
 	float m_pll_speed;
@@ -187,7 +188,7 @@ typedef struct {
 	float m_i_beta_sample_next;
 	float m_i_alpha_sample_with_offset;
 	float m_i_beta_sample_with_offset;
-	float m_i_alpha_beta_has_offset;
+	bool m_i_alpha_beta_has_offset;
 	hfi_state_t m_hfi;
 	int m_hfi_plot_en;
 	float m_hfi_plot_sample;
