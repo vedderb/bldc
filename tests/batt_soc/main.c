@@ -329,7 +329,7 @@ static void test_irregular_dt_and_missing_discontinuities(void) {
 	ASSERT_TRUE(!st.meas_valid && !st.compensated);
 	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_INVALID_VOLTAGE) != 0U);
 	ASSERT_NEAR(batt_esr_step(&st, 42.0f, NAN, 0.01f), 42.0f, 1e-5f);
-	ASSERT_TRUE(st.meas_valid && !st.compensated);
+	ASSERT_TRUE(st.v_valid && !st.i_valid && !st.meas_valid && !st.compensated);
 	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_INVALID_CURRENT) != 0U);
 	ASSERT_NEAR(batt_esr_step(&st, 42.0f, 0.0f, 0.01f), 42.0f, 1e-5f);
 	ASSERT_TRUE(st.filter_valid);
@@ -411,16 +411,16 @@ static void test_zero_excitation_and_constant_load(void) {
 	ASSERT_NEAR(v_comp, v_ocv, 0.15f);
 	ASSERT_TRUE(st.age_s > 590.0f);
 
-	// Idle age advances without arbitrary 24-hour saturation.
-	for (int k = 0; k < 500; k++) {
+	// Idle age advances without float32 ULP stall past 72.8 hours (262,080 s).
+	for (int k = 0; k < 800; k++) {
 		batt_esr_step(&st, v_ocv, 0.0f, 0.01f);
 	}
-	st.age_s = 86399.0f;
-	batt_esr_step(&st, v_ocv, 0.0f, 0.4f);
-	batt_esr_step(&st, v_ocv, 0.0f, 0.4f);
-	batt_esr_step(&st, v_ocv, 0.0f, 0.4f);
-	batt_esr_step(&st, v_ocv, 0.0f, 0.4f);
-	ASSERT_TRUE(st.age_s > 86400.5f && !st.compensated);
+	st.age_s = 270000.0;
+	for (int k = 0; k < 100; k++) {
+		batt_esr_step(&st, v_ocv, 0.0f, 0.01f);
+	}
+	ASSERT_TRUE(st.age_s > 270000.9 && !st.compensated);
+	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_LOW_EXCITATION) != 0U);
 }
 
 static void test_thermal_and_soc_resistance_drift(void) {
@@ -505,7 +505,8 @@ static void test_startup_reset_override_poor_fit_and_edges(void) {
 	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_POOR_FIT) != 0U);
 	ASSERT_NEAR(batt_esr_get_learned_resistance(&st), 0.0f, 1e-6f);
 
-	// Poor fit in the hysteresis band [CONTRA_R2, MIN_R2) keeps prior est_valid while flagging POOR_FIT.
+	// Poor fit in the hysteresis band [CONTRA_R2, MIN_R2) keeps prior est_valid, flags
+	// POOR_FIT, and persists across subsequent low-excitation idle until a good fit clears it.
 	batt_esr_state_t st_hyst;
 	batt_esr_init(&st_hyst);
 	for (int k = 0; k < 800; k++) {
@@ -518,8 +519,20 @@ static void test_startup_reset_override_poor_fit_and_edges(void) {
 	st_hyst.s_vv = 4.0f; // R^2 = 100 / 400 = 0.25 in [CONTRA_R2=0.15, MIN_R2=0.40)
 	st_hyst.x2_env = 1.0f;
 	batt_esr_step(&st_hyst, 48.0f - 0.1f, 1.0f, 0.01f);
-	ASSERT_TRUE(st_hyst.est_valid);
+	ASSERT_TRUE(st_hyst.est_valid && st_hyst.poor_fit);
 	ASSERT_TRUE((st_hyst.status_flags & BATT_ESR_STATUS_POOR_FIT) != 0U);
+	for (int k = 0; k < 500; k++) {
+		batt_esr_step(&st_hyst, 48.0f, 0.0f, 0.01f);
+	}
+	ASSERT_TRUE(st_hyst.poor_fit && st_hyst.low_excitation);
+	ASSERT_TRUE((st_hyst.status_flags & (BATT_ESR_STATUS_POOR_FIT | BATT_ESR_STATUS_LOW_EXCITATION)) ==
+			(BATT_ESR_STATUS_POOR_FIT | BATT_ESR_STATUS_LOW_EXCITATION));
+	for (int k = 0; k < 4000; k++) {
+		float ib = ((k / 100) % 2 == 0) ? 30.0f : 0.0f;
+		batt_esr_step(&st_hyst, 48.0f - ib * 0.08f, ib, 0.01f);
+	}
+	ASSERT_TRUE(st_hyst.est_valid && !st_hyst.poor_fit);
+	ASSERT_TRUE((st_hyst.status_flags & BATT_ESR_STATUS_POOR_FIT) == 0U);
 
 	// Override policy sanitization, clamping (25% of V_in), 0 V floor, FLT_MAX, and reset.
 	batt_esr_set_override(&st, true, -1.0f);
@@ -569,6 +582,58 @@ static void test_startup_reset_override_poor_fit_and_edges(void) {
 	ASSERT_NEAR(batt_esr_get_usable_resistance(&st, 48.0f), 0.5f, 1e-6f);
 	batt_esr_set_override(&st, false, 0.0f);
 	ASSERT_NEAR(batt_esr_get_override_resistance(&st), 0.0f, 1e-6f);
+}
+
+static void test_overflow_asymmetric_excitation_and_gain_error(void) {
+	// 1) Finite outlier large enough to overflow sufficient statistics resets regression state cleanly.
+	batt_esr_state_t st_ovf;
+	batt_esr_init(&st_ovf);
+	batt_esr_step(&st_ovf, 48.0f, 0.0f, 0.01f);
+	batt_esr_step(&st_ovf, 48.0f, 1.0e22f, 0.01f);
+	ASSERT_TRUE(!st_ovf.filter_valid && st_ovf.poor_fit);
+	ASSERT_TRUE(isfinite(st_ovf.s_ii) && isfinite(st_ovf.s_iv) && isfinite(st_ovf.s_vv));
+	for (int k = 0; k < 2000; k++) {
+		float ib = ((k / 120) % 2 == 0) ? 30.0f : 0.0f;
+		batt_esr_step(&st_ovf, 48.0f - ib * 0.08f, ib, 0.01f);
+	}
+	ASSERT_TRUE(st_ovf.est_valid && !st_ovf.poor_fit);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st_ovf), 0.08f, 0.005f);
+
+	// 2) Asymmetric high-to-low excitation: 40 A cold pulses (120 mOhm) followed by 5 A warm pulses (60 mOhm).
+	// High historical I^2 weight slows adaptation well past 30 s (~125 s equal-weight crossover).
+	batt_esr_state_t st_asym;
+	batt_esr_init(&st_asym);
+	for (int k = 0; k < 6000; k++) {
+		float ib = ((k / 120) % 2 == 0) ? 40.0f : 0.0f;
+		batt_esr_step(&st_asym, 48.0f - ib * 0.12f, ib, 0.01f);
+	}
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st_asym), 0.12f, 0.005f);
+	for (int k = 0; k < 3000; k++) { // 30 s at 5 A is still heavily weighted toward old 120 mOhm
+		float ib = ((k / 120) % 2 == 0) ? 5.0f : 0.0f;
+		batt_esr_step(&st_asym, 48.0f - ib * 0.06f, ib, 0.01f);
+	}
+	ASSERT_TRUE(batt_esr_get_learned_resistance(&st_asym) > 0.105f);
+	for (int k = 0; k < 21000; k++) { // 240 s total at 5 A allows new excitation to dominate
+		float ib = ((k / 120) % 2 == 0) ? 5.0f : 0.0f;
+		batt_esr_step(&st_asym, 48.0f - ib * 0.06f, ib, 0.01f);
+	}
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st_asym), 0.06f, 0.005f);
+
+	// 3) Identifiability limit under systematic current gain scaling (I_meas = 0.8 * I_true):
+	// EWLS learns R_true / 0.8 with R^2 > 0.99 while sag compensation cancels gain error.
+	batt_esr_state_t st_gain;
+	batt_esr_init(&st_gain);
+	const float r_true = 0.08f;
+	const float k_gain = 0.8f;
+	float v_comp = 0.0f;
+	for (int k = 0; k < 2000; k++) {
+		float i_true = ((k / 120) % 2 == 0) ? 30.0f : 0.0f;
+		v_comp = batt_esr_step(&st_gain, 48.0f - i_true * r_true, i_true * k_gain, 0.01f);
+	}
+	ASSERT_TRUE(st_gain.est_valid && batt_esr_get_r_squared(&st_gain) > 0.99f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st_gain), r_true / k_gain, 0.004f);
+	ASSERT_NEAR(batt_esr_step(&st_gain, 48.0f - 30.0f * r_true, 30.0f * k_gain, 0.01f), 48.0f, 0.1f);
+	(void)v_comp;
 }
 
 static void test_esr_can_mode_and_discontinuity_holdoff(void) {
@@ -3222,6 +3287,7 @@ int main(void) {
 	test_thermal_and_soc_resistance_drift();
 	test_pack_diversity_and_config_independence();
 	test_startup_reset_override_poor_fit_and_edges();
+	test_overflow_asymmetric_excitation_and_gain_error();
 	test_esr_can_mode_and_discontinuity_holdoff();
 	test_ctrl_invalidation_vs_newer_override();
 	test_chemistry_policies();

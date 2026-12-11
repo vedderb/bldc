@@ -46,8 +46,16 @@ static float exact_alpha(float tau_s, float dt) {
 
 static void advance_age(batt_esr_state_t *st, float dt) {
 	if (isfinite(dt) && dt > 0.0f) {
-		st->age_s += dt;
+		st->age_s += (double)dt;
 	}
+}
+
+static void reset_ewls_stats(batt_esr_state_t *st) {
+	st->s_ii = 0.0f;
+	st->s_iv = 0.0f;
+	st->s_vv = 0.0f;
+	st->w_ex = 0.0f;
+	st->x2_env = 0.0f;
 }
 
 static float voltage_ref_baseline(const batt_esr_state_t *st, float v_in) {
@@ -77,6 +85,7 @@ void batt_esr_init(batt_esr_state_t *st) {
 		return;
 	}
 	memset(st, 0, sizeof(*st));
+	st->low_excitation = true;
 }
 
 void batt_esr_reset(batt_esr_state_t *st) {
@@ -86,6 +95,7 @@ void batt_esr_reset(batt_esr_state_t *st) {
 	const bool override_enabled = st->override_enabled;
 	const float r_override_ohm = st->r_override_ohm;
 	memset(st, 0, sizeof(*st));
+	st->low_excitation = true;
 	st->override_enabled = override_enabled;
 	st->r_override_ohm = r_override_ohm;
 }
@@ -161,7 +171,7 @@ float batt_esr_get_r_squared(const batt_esr_state_t *st) {
 }
 
 float batt_esr_get_age_s(const batt_esr_state_t *st) {
-	return st ? st->age_s : 0.0f;
+	return st ? (float)st->age_s : 0.0f;
 }
 
 static float compensate_with_ref(const batt_esr_state_t *st, float v_in, float i_batt, float v_ref,
@@ -241,41 +251,64 @@ static void update_ewls_stats(batt_esr_state_t *st, float v_in, float i_batt, fl
 
 	const float x = st->i_fast - st->i_slow;
 	const float y = -(st->v_fast - st->v_slow);
+	const float xx = x * x;
+	const float xy = x * y;
+	const float yy = y * y;
 
-	st->x2_env += a_env * (x * x - st->x2_env);
+	st->x2_env += a_env * (xx - st->x2_env);
+	if (!isfinite(xx) || !isfinite(xy) || !isfinite(yy) ||
+			!isfinite(st->x2_env) || st->x2_env < 0.0f) {
+		reset_ewls_stats(st);
+		st->filter_valid = false;
+		st->poor_fit = true;
+		st->low_excitation = true;
+		advance_age(st, dt);
+		return;
+	}
 
 	const float floor2 = BATT_ESR_EX_FLOOR_A * BATT_ESR_EX_FLOOR_A;
-	const bool active = (st->x2_env > floor2) || (x * x > floor2);
+	const bool active = (st->x2_env > floor2) || (xx > floor2);
 
 	if (!active) {
 		advance_age(st, dt);
-		if (!st->est_valid) {
-			st->status_flags |= BATT_ESR_STATUS_LOW_EXCITATION;
-		}
+		st->low_excitation = true;
 		return;
 	}
 
 	const float forget = 1.0f - exact_alpha(BATT_ESR_MEM_TAU_S, dt);
-	st->s_ii = st->s_ii * forget + dt * (x * x);
-	st->s_iv = st->s_iv * forget + dt * (x * y);
-	st->s_vv = st->s_vv * forget + dt * (y * y);
+	st->s_ii = st->s_ii * forget + dt * xx;
+	st->s_iv = st->s_iv * forget + dt * xy;
+	st->s_vv = st->s_vv * forget + dt * yy;
 	st->w_ex = st->w_ex * forget + dt;
+
+	if (!isfinite(st->s_ii) || !isfinite(st->s_iv) || !isfinite(st->s_vv) ||
+			!isfinite(st->w_ex) || !isfinite(st->s_ii * st->s_vv) ||
+			st->s_ii < 0.0f || st->s_vv < 0.0f || st->w_ex < 0.0f) {
+		reset_ewls_stats(st);
+		st->filter_valid = false;
+		st->poor_fit = true;
+		st->low_excitation = true;
+		advance_age(st, dt);
+		return;
+	}
 
 	if (st->w_ex < (2.0f * tau_slow) || st->s_ii <= BATT_ESR_MIN_EX_ENERGY_A2S ||
 			st->s_vv <= 1e-8f) {
 		advance_age(st, dt);
-		if (!st->est_valid) {
-			st->status_flags |= BATT_ESR_STATUS_LOW_EXCITATION;
-		}
+		st->low_excitation = true;
 		return;
 	}
 
+	st->low_excitation = false;
+
 	const float r_cand = st->s_iv / st->s_ii;
-	float s_ee = st->s_vv - 2.0f * r_cand * st->s_iv + r_cand * r_cand * st->s_ii;
+	// For zero-intercept OLS R = s_iv / s_ii, SSE = s_vv - R * s_iv (clamped for cancellation).
+	float s_ee = st->s_vv - r_cand * st->s_iv;
 	if (s_ee < 0.0f) {
 		s_ee = 0.0f;
 	}
 
+	// Uncentered coefficient of determination (1 - SSE / s_vv = s_iv^2 / (s_ii * s_vv)).
 	float r2_cand = (st->s_iv > 0.0f) ? ((st->s_iv * st->s_iv) / (st->s_ii * st->s_vv)) : 0.0f;
 	if (r2_cand > 1.0f) {
 		r2_cand = 1.0f;
@@ -298,11 +331,12 @@ static void update_ewls_stats(batt_esr_state_t *st, float v_in, float i_batt, fl
 		st->r_std_ohm = std_cand;
 		st->r_sq = r2_cand;
 		st->est_valid = true;
-		st->age_s = 0.0f;
+		st->poor_fit = false;
+		st->age_s = 0.0;
 		st->update_count++;
 	} else {
 		advance_age(st, dt);
-		st->status_flags |= BATT_ESR_STATUS_POOR_FIT;
+		st->poor_fit = true;
 		const bool contradicted = (st->s_iv <= 0.0f) || (r2_cand < BATT_ESR_CONTRA_R2) ||
 				!isfinite(r_cand) || (r_cand > r_max);
 		if (contradicted) {
@@ -323,6 +357,8 @@ float batt_esr_step_can(batt_esr_state_t *st, float v_in, float i_batt, float dt
 	const bool dt_valid = isfinite(dt) && dt > 0.0f;
 	const bool i_valid = isfinite(i_batt);
 	st->status_flags = BATT_ESR_STATUS_NONE;
+	st->v_valid = v_valid;
+	st->i_valid = i_valid;
 
 	if (!v_valid) {
 		if (dt_valid) {
@@ -334,32 +370,52 @@ float batt_esr_step_can(batt_esr_state_t *st, float v_in, float i_batt, float dt
 		st->comp_clamped = false;
 		st->v_comp = 0.0f;
 		st->status_flags = BATT_ESR_STATUS_INVALID_VOLTAGE;
-		if (st->override_enabled) {
-			st->status_flags |= BATT_ESR_STATUS_OVERRIDE;
+		if (!i_valid) {
+			st->status_flags |= BATT_ESR_STATUS_INVALID_CURRENT;
 		}
-		return 0.0f;
-	}
-
-	st->meas_valid = true;
-	st->status_flags = BATT_ESR_STATUS_MEAS_VALID;
-
-	if (!i_valid || !dt_valid) {
-		if (dt_valid) {
-			advance_age(st, dt);
-		}
-		batt_esr_notify_discontinuity(st);
-		st->compensated = false;
-		st->comp_clamped = false;
-		st->v_comp = v_in;
-		st->status_flags |= !i_valid ? BATT_ESR_STATUS_INVALID_CURRENT : BATT_ESR_STATUS_DISCONTINUITY;
 		if (st->est_valid) {
 			st->status_flags |= BATT_ESR_STATUS_EST_VALID;
 		}
 		if (st->override_enabled) {
 			st->status_flags |= BATT_ESR_STATUS_OVERRIDE;
 		}
+		if (st->low_excitation) {
+			st->status_flags |= BATT_ESR_STATUS_LOW_EXCITATION;
+		}
+		if (st->poor_fit) {
+			st->status_flags |= BATT_ESR_STATUS_POOR_FIT;
+		}
+		return 0.0f;
+	}
+
+	if (!i_valid || !dt_valid) {
+		if (dt_valid) {
+			advance_age(st, dt);
+		}
+		batt_esr_notify_discontinuity(st);
+		st->meas_valid = false;
+		st->compensated = false;
+		st->comp_clamped = false;
+		st->v_comp = v_in;
+		st->status_flags = !i_valid ? BATT_ESR_STATUS_INVALID_CURRENT :
+				(BATT_ESR_STATUS_MEAS_VALID | BATT_ESR_STATUS_DISCONTINUITY);
+		if (st->est_valid) {
+			st->status_flags |= BATT_ESR_STATUS_EST_VALID;
+		}
+		if (st->override_enabled) {
+			st->status_flags |= BATT_ESR_STATUS_OVERRIDE;
+		}
+		if (st->low_excitation) {
+			st->status_flags |= BATT_ESR_STATUS_LOW_EXCITATION;
+		}
+		if (st->poor_fit) {
+			st->status_flags |= BATT_ESR_STATUS_POOR_FIT;
+		}
 		return v_in;
 	}
+
+	st->meas_valid = true;
+	st->status_flags = BATT_ESR_STATUS_MEAS_VALID;
 
 	if (!st->filter_valid || dt > BATT_ESR_DT_MAX_S || st->holdoff_s > 0.0f) {
 		if (st->holdoff_s > 0.0f) {
@@ -372,9 +428,8 @@ float batt_esr_step_can(batt_esr_state_t *st, float v_in, float i_batt, float dt
 		} else if (dt > BATT_ESR_DT_MAX_S) {
 			advance_age(st, dt);
 			st->status_flags |= BATT_ESR_STATUS_DISCONTINUITY;
-		} else if (!st->est_valid && !st->override_enabled) {
-			st->status_flags |= BATT_ESR_STATUS_LOW_EXCITATION;
 		}
+		st->low_excitation = true;
 		st->v_fast = v_in;
 		st->v_slow = v_in;
 		st->i_fast = i_batt;
@@ -399,6 +454,12 @@ float batt_esr_step_can(batt_esr_state_t *st, float v_in, float i_batt, float dt
 	}
 	if (st->comp_clamped) {
 		st->status_flags |= BATT_ESR_STATUS_COMP_CLAMPED;
+	}
+	if (st->low_excitation) {
+		st->status_flags |= BATT_ESR_STATUS_LOW_EXCITATION;
+	}
+	if (st->poor_fit) {
+		st->status_flags |= BATT_ESR_STATUS_POOR_FIT;
 	}
 
 	return st->v_comp;

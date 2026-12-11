@@ -106,17 +106,25 @@ static __attribute__((noinline)) void cmd_batt_soc(int argc, char **argv) {
 		mc_interface_get_batt_soc_status(&st);
 		commands_printf("Mode       : %s", batt_soc_mode_name(st.mode));
 		commands_printf("V_in       : %.2f V (filt %.2f V)%s", (double)st.v_in,
-				(double)st.v_term_filt, st.meas_valid ? "" : " (INVALID)");
-		commands_printf("V_comp     : %.2f V (ocv_est %.2f V, %s)", (double)st.v_comp,
-				(double)st.v_ocv_est, st.compensated ? "comp" : "raw");
-		commands_printf("I_batt_tot : %.2f A", (double)st.i_batt_tot);
+				(double)st.v_term_filt, st.v_valid ? "" : " (INVALID)");
+		commands_printf("V_comp     : %.2f V (ocv_est %.2f V%s, %s)", (double)st.v_comp,
+				(double)st.v_ocv_est, st.ocv_valid ? "" : " fallback",
+				st.compensated ? "comp" : "raw");
+		commands_printf("I_batt_tot : %.2f A%s", (double)st.i_batt_tot,
+				st.i_valid ? "" : " (INVALID)");
 		if (st.esr_override) {
-			commands_printf("R_esr      : %.1f mOhm (override)",
-					(double)(st.r_esr_ohm * 1e3f));
+			commands_printf("R_esr      : %.1f mOhm (override; learned %.1f +- %.1f mOhm, auto %s, R2=%.2f, age %.1fs, %lu upd)",
+					(double)(st.r_applied_ohm * 1e3f),
+					(double)(st.r_learned_ohm * 1e3f),
+					(double)(st.r_uncertainty_proxy_ohm * 1e3f),
+					st.est_valid ? "valid" : "learning",
+					(double)st.r_sq,
+					(double)st.age_s,
+					(unsigned long)st.esr_updates);
 		} else {
 			commands_printf("R_esr      : %.1f +- %.1f mOhm (auto %s, R2=%.2f, age %.1fs, %lu upd)",
-					(double)(st.r_esr_ohm * 1e3f),
-					(double)(st.r_std_ohm * 1e3f),
+					(double)(st.r_learned_ohm * 1e3f),
+					(double)(st.r_uncertainty_proxy_ohm * 1e3f),
 					st.est_valid ? "valid" : "learning",
 					(double)st.r_sq,
 					(double)st.age_s,

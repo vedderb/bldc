@@ -44,7 +44,7 @@
 // Goodness-of-fit R^2 acceptance and contradiction hysteresis bounds.
 #define BATT_ESR_MIN_R2				0.40f
 #define BATT_ESR_CONTRA_R2			0.15f
-// Physical plausibility bounds derived from un-sagged voltage (no pack configuration needed).
+// Numerical safety and output clamping sanity limits (not a battery-specific physical model).
 #define BATT_ESR_MAX_OHM_PER_V		0.040f
 #define BATT_ESR_MIN_OHM_BOUND		0.50f
 #define BATT_ESR_MAX_COMP_FRAC		0.25f
@@ -69,11 +69,17 @@ typedef struct {
 	// age_s because est_valid does not guarantee freshness across temperature or SoC changes.
 	bool est_valid;
 	bool override_enabled;
+	// Explicit per-channel validity and combined voltage+current validity.
+	bool v_valid;
+	bool i_valid;
 	bool meas_valid;
 	// True only when nonzero voltage compensation was applied on the last step.
 	bool compensated;
-	// True when plausibility bounds or BATT_ESR_MAX_COMP_FRAC clipped compensation.
+	// True when numerical resistance limits or BATT_ESR_MAX_COMP_FRAC clipped compensation.
 	bool comp_clamped;
+	// Persistent live model/excitation state preserved across idle steps until updated.
+	bool poor_fit;
+	bool low_excitation;
 	uint32_t status_flags;
 	uint32_t update_count;
 
@@ -89,11 +95,11 @@ typedef struct {
 	float s_iv;
 	float s_vv;
 	float w_ex;
-	float age_s;
+	double age_s;
 	float holdoff_s;
 
 	// Effective resistance [Ohm], uncalibrated fit-derived uncertainty proxy (not a
-	// validated confidence/SOP bound), fit R^2, manual override, and compensated voltage.
+	// validated confidence/SOP bound), uncentered fit R^2, manual override, and output.
 	float r_ohm;
 	float r_std_ohm;
 	float r_sq;
