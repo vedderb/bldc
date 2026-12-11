@@ -98,6 +98,38 @@ static THD_WORKING_AREA(led_thread_wa, 256);
 static THD_WORKING_AREA(flash_integrity_check_thread_wa, 256);
 static volatile bool m_init_done = false;
 
+/**
+ * Compare the next 1 kB of the motor control code in RAM with its copy in flash, which
+ * the flash check covers. Code in RAM can be overwritten, see foc_memory_init.
+ *
+ * @return
+ * False if the code in RAM differs.
+ */
+static bool foc_memory_verify_chunk(void) {
+	extern uint8_t __icoderam_start__[], __icoderam_end__[], __icoderam_load__[];
+	static size_t index = 0;
+
+	const size_t size = __icoderam_end__ - __icoderam_start__;
+	if (size == 0) {
+		return true;
+	}
+
+	size_t chunk_size = 1024;
+	if ((index + chunk_size) > size) {
+		chunk_size = size - index;
+	}
+
+	const uint8_t *ram = (uint8_t*)SRAM1_BASE + (uintptr_t)__icoderam_start__;
+	bool res = memcmp(ram + index, __icoderam_load__ + index, chunk_size) == 0;
+
+	index += chunk_size;
+	if (index >= size) {
+		index = 0;
+	}
+
+	return res;
+}
+
 static THD_FUNCTION(flash_integrity_check_thread, arg) {
 	(void)arg;
 
@@ -107,6 +139,10 @@ static THD_FUNCTION(flash_integrity_check_thread, arg) {
 	for(;;) {
 		if (flash_helper_verify_flash_memory_chunk() == FAULT_CODE_FLASH_CORRUPTION) {
 			chSysHalt("Flash corruption detected.");
+		}
+
+		if (!foc_memory_verify_chunk()) {
+			chSysHalt("FOC code in RAM corrupted.");
 		}
 
 		chThdSleepMilliseconds(6);
