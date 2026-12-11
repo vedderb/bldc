@@ -1222,8 +1222,8 @@ static void comp_return(comp_t *c, lbmc_node *e, unsigned int k) {
   c->depth = d0 + 1; /* unreachable */
 }
 
-/* A break or return out of the body would skip TRAP_END and leave the
-   trap record on the stack, so then the function is left to the
+/* A break or return out of the body of a trap or atomic would skip the
+   instruction that ends it, so then the function is left to the
    interpreter. */
 static void poison_jump_out(comp_t *c, const char *name, size_t len, bind_kind_t kind) {
   binding_t *b = lookup(c, name, len);
@@ -1244,6 +1244,18 @@ static void comp_trap(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
   emit0(c, LBM_BC_TRAP_END);
   adjust(c, -TRAP_RECORD);
   patch_jump(c, after, here(c));
+  finish(c, tail);
+}
+
+/* (atomic e ...): ATOMIC_BEGIN e ... ATOMIC_END */
+static void comp_atomic(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
+  emit0(c, LBM_BC_ATOMIC_BEGIN);
+  unsigned int mark = c->nscope;
+  poison_jump_out(c, "break", 5, BIND_BREAK);
+  poison_jump_out(c, "return", 6, BIND_RETURN);
+  comp_body(c, e + 1, k - 1, false);
+  c->nscope = mark;
+  emit0(c, LBM_BC_ATOMIC_END);
   finish(c, tail);
 }
 
@@ -1289,6 +1301,7 @@ static void comp_list(comp_t *c, lbmc_node n, bool tail) {
       if (name_eq(name, len, "define") || name_eq(name, len, "def")) { comp_define(c, e, k, tail); return; }
       if (name_eq(name, len, "loop"))   { comp_loop_form(c, e, k, tail); return; }
       if (name_eq(name, len, "trap"))   { comp_trap(c, e, k, tail); return; }
+      if (name_eq(name, len, "atomic")) { comp_atomic(c, e, k, tail); return; }
       if (name_eq(name, len, "lambda") || name_eq(name, len, "fn")) { comp_lambda(c, e, k, tail); return; }
       if (name_eq(name, len, "var")) fail(c, LBMC_SYNTAX, n);  /* var outside progn */
       fail(c, LBMC_UNSUPPORTED_FORM, n);

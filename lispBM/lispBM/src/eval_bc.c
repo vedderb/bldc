@@ -427,6 +427,8 @@ static void exit_apply(eval_context_t *ctx, lbm_uint base, lbm_uint argc,
   BC_OP(LBM_BC_JMP_NNIL_KEEP) \
   BC_OP(LBM_BC_TRAP_BEGIN) \
   BC_OP(LBM_BC_TRAP_END) \
+  BC_OP(LBM_BC_ATOMIC_BEGIN) \
+  BC_OP(LBM_BC_ATOMIC_END) \
   BC_OP(LBM_BC_CALL_FUND) \
   BC_OP(LBM_BC_CALL_EXT) \
   BC_OP(LBM_BC_CALL_APPFUN) \
@@ -694,6 +696,8 @@ static void bc_run(eval_context_t *ctx, lbm_uint fp0, lbm_uint hdr0, lbm_uint pc
       sp -= 4 + EXIT_RECORD_SIZE;
       *sp++ = r;
     } NEXT;
+    CASE(LBM_BC_ATOMIC_BEGIN) { SYNC(); lbm_eval_set_atomic(true); } NEXT;
+    CASE(LBM_BC_ATOMIC_END) lbm_eval_set_atomic(false); NEXT;
     CASE(LBM_BC_JMP_NIL) {
       lbm_int off = RD_I16();
       if (lbm_is_symbol_nil(POP())) JUMP_TO(off);

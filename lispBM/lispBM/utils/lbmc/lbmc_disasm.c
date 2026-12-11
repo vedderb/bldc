@@ -41,6 +41,8 @@ static const char *op_name(uint8_t op) {
   case LBM_BC_JMP_NNIL_KEEP: return "JMP_NNIL_KEEP";
   case LBM_BC_TRAP_BEGIN: return "TRAP_BEGIN";
   case LBM_BC_TRAP_END: return "TRAP_END";
+  case LBM_BC_ATOMIC_BEGIN: return "ATOMIC_BEGIN";
+  case LBM_BC_ATOMIC_END: return "ATOMIC_END";
   case LBM_BC_CALL_FUND: return "CALL_FUND";
   case LBM_BC_CALL_EXT: return "CALL_EXT";
   case LBM_BC_CALL_APPFUN: return "CALL_APPFUN";

@@ -61,6 +61,10 @@ void lbm_eval_push_trap(eval_context_t *ctx);
  *  if rec is not a trap record. */
 lbm_value lbm_eval_end_trap(eval_context_t *ctx, lbm_value *rec, lbm_value v);
 
+/** Enter or leave an atomic block, as atomic does. Entering one while
+ *  in one is an error. */
+void lbm_eval_set_atomic(bool on);
+
 /** Run the garbage collector. All live values must be reachable from
  *  roots, in particular everything the caller needs must be below
  *  ctx->K.sp. */

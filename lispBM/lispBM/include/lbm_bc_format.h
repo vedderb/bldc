@@ -52,7 +52,7 @@
 
 #include <stdint.h>
 
-#define LBM_BC_FORMAT_VERSION    6
+#define LBM_BC_FORMAT_VERSION    7
 
 /* Chunk header, at the start of the code bytearray. */
 #define LBM_BC_HDR_VERSION       0  /* u8  */
@@ -110,6 +110,9 @@ typedef enum {
      record and the evaluator's trap record. */
   LBM_BC_TRAP_BEGIN       = 0x24, /* [i16] -> record                  */
   LBM_BC_TRAP_END         = 0x25, /* record v -> (exit-ok v)          */
+  /* (atomic body): ATOMIC_BEGIN body ATOMIC_END */
+  LBM_BC_ATOMIC_BEGIN     = 0x26, /* ->                               */
+  LBM_BC_ATOMIC_END       = 0x27, /* ->                               */
 
   /* Calls */
   LBM_BC_CALL_FUND        = 0x30, /* [u8 c, u8 argc] a1..an -> r      */
@@ -194,6 +197,7 @@ static inline unsigned int lbm_bc_instr_len(uint8_t op) {
   case LBM_BC_CAR: case LBM_BC_CDR: case LBM_BC_CONS:
   case LBM_BC_SHL: case LBM_BC_SHR: case LBM_BC_BAND: case LBM_BC_BOR:
   case LBM_BC_BXOR: case LBM_BC_BNOT: case LBM_BC_TRAP_END:
+  case LBM_BC_ATOMIC_BEGIN: case LBM_BC_ATOMIC_END:
     return 1;
   case LBM_BC_PUSH_I8: case LBM_BC_PUSH_CONST: case LBM_BC_SLIDE:
   case LBM_BC_GET_LOCAL: case LBM_BC_SET_LOCAL: case LBM_BC_GET_GLOBAL:
