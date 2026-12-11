@@ -174,6 +174,15 @@ lbmc_reason_t lbmc_compile_function(const lbmc_ast_api_t *ast, void *fe,
                                     const lbmc_sink_t *sink, void *out,
                                     const lbmc_env_t *env);
 
+/* Compile the loop of a top-level (loopwhile-thd stk cnd body) as a
+ * function of no arguments named name. The front end then writes
+ * (spawn stk ... name), with the elements of stk when it is a list, in
+ * place of the form. Returns LBMC_NOT_A_FUNCTION for any other form. */
+lbmc_reason_t lbmc_compile_thread(const lbmc_ast_api_t *ast, void *fe,
+                                  const char *name, size_t name_len, lbmc_node form,
+                                  const lbmc_sink_t *sink, void *out,
+                                  const lbmc_env_t *env);
+
 /* LispBM number literal syntax: [-]digits[.digits][suffix], 0x hex,
  * suffixes b i u i32 u32 i64 u64 f32 f64. Shared by front ends so that
  * they classify literals exactly like the LispBM reader. */
