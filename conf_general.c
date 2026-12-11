@@ -55,7 +55,6 @@
 #define EEPROM_BASE_BACKUP		6000
 
 // Global variables
-uint16_t VirtAddVarTab[NB_OF_VAR];
 bool conf_general_permanent_nrf_found = false;
 __attribute__((section(".ram4"))) volatile backup_data g_backup;
 
@@ -63,39 +62,45 @@ __attribute__((section(".ram4"))) volatile backup_data g_backup;
 static bool read_eeprom_var(eeprom_var *v, int address, uint16_t base);
 static bool store_eeprom_var(eeprom_var *v, int address, uint16_t base);
 
-__attribute__((section(".text2"))) void conf_general_init(void) {
-	// First, make sure that all relevant virtual addresses are assigned for page swapping.
-	memset(VirtAddVarTab, 0, sizeof(VirtAddVarTab));
-
-	int ind = 0;
-	for (unsigned int i = 0;i < (sizeof(mc_configuration) / 2);i++) {
-		VirtAddVarTab[ind++] = EEPROM_BASE_MCCONF + i;
-	}
-
+/**
+ * The virtual address of a variable in the emulated EEPROM. The EEPROM
+ * emulation uses this to find all variables when it swaps pages.
+ *
+ * @param ind
+ * The number of the variable, from 0 to NB_OF_VAR - 1. The variables of
+ * the blocks below are numbered one after the other.
+ *
+ * @return
+ * The virtual address, or 0 if there is no variable with that number.
+ */
+uint16_t VirtAddVar(uint16_t ind) {
+	static const struct {
+		uint16_t base;
+		uint16_t len;
+	} blocks[] = {
+			{EEPROM_BASE_MCCONF, sizeof(mc_configuration) / 2},
 #ifdef HW_HAS_DUAL_MOTORS
-	// The configuration of the second motor also has to survive page swaps. NB_OF_VAR already
-	// reserves room for it.
-	for (unsigned int i = 0;i < (sizeof(mc_configuration) / 2);i++) {
-		VirtAddVarTab[ind++] = EEPROM_BASE_MCCONF_2 + i;
-	}
+			// NB_OF_VAR already reserves room for the configuration of the second motor
+			{EEPROM_BASE_MCCONF_2, sizeof(mc_configuration) / 2},
 #endif
+			{EEPROM_BASE_APPCONF, sizeof(app_configuration) / 2},
+			{EEPROM_BASE_HW, EEPROM_VARS_HW * 2},
+			{EEPROM_BASE_CUSTOM, EEPROM_VARS_CUSTOM * 2},
+			{EEPROM_BASE_BACKUP, sizeof(backup_data) / 2},
+	};
 
-	for (unsigned int i = 0;i < (sizeof(app_configuration) / 2);i++) {
-		VirtAddVarTab[ind++] = EEPROM_BASE_APPCONF + i;
+	for (unsigned int i = 0;i < (sizeof(blocks) / sizeof(blocks[0]));i++) {
+		if (ind < blocks[i].len) {
+			return blocks[i].base + ind;
+		}
+
+		ind -= blocks[i].len;
 	}
 
-	for (unsigned int i = 0;i < (EEPROM_VARS_HW * 2);i++) {
-		VirtAddVarTab[ind++] = EEPROM_BASE_HW + i;
-	}
+	return 0;
+}
 
-	for (unsigned int i = 0;i < (EEPROM_VARS_CUSTOM * 2);i++) {
-		VirtAddVarTab[ind++] = EEPROM_BASE_CUSTOM + i;
-	}
-
-	for (unsigned int i = 0;i < (sizeof(backup_data) / 2);i++) {
-		VirtAddVarTab[ind++] = EEPROM_BASE_BACKUP + i;
-	}
-
+__attribute__((section(".text2"))) void conf_general_init(void) {
 	FLASH_Unlock();
 	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
 			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
