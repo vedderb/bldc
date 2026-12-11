@@ -114,17 +114,22 @@ static volatile motor_if_state_t m_motor_2;
 #ifndef ADC_SAMPLE_MAX_LEN
 #define ADC_SAMPLE_MAX_LEN		1000 // 20 byte per sample
 #endif
-__attribute__((section(".ram4"))) static volatile int16_t m_curr0_samples[ADC_SAMPLE_MAX_LEN];
-__attribute__((section(".ram4"))) static volatile int16_t m_curr1_samples[ADC_SAMPLE_MAX_LEN];
-__attribute__((section(".ram4"))) static volatile int16_t m_curr2_samples[ADC_SAMPLE_MAX_LEN];
-__attribute__((section(".ram4"))) static volatile int16_t m_ph1_samples[ADC_SAMPLE_MAX_LEN];
-__attribute__((section(".ram4"))) static volatile int16_t m_ph2_samples[ADC_SAMPLE_MAX_LEN];
-__attribute__((section(".ram4"))) static volatile int16_t m_ph3_samples[ADC_SAMPLE_MAX_LEN];
-__attribute__((section(".ram4"))) static volatile int16_t m_vzero_samples[ADC_SAMPLE_MAX_LEN];
-__attribute__((section(".ram4"))) static volatile uint8_t m_status_samples[ADC_SAMPLE_MAX_LEN];
-__attribute__((section(".ram4"))) static volatile int16_t m_curr_fir_samples[ADC_SAMPLE_MAX_LEN];
-__attribute__((section(".ram4"))) static volatile int16_t m_f_sw_samples[ADC_SAMPLE_MAX_LEN];
-__attribute__((section(".ram4"))) static volatile int8_t m_phase_samples[ADC_SAMPLE_MAX_LEN];
+// One struct for each sample, so that a sample is stored and read through a single pointer.
+typedef struct {
+	int16_t curr0;
+	int16_t curr1;
+	int16_t curr2;
+	int16_t ph1;
+	int16_t ph2;
+	int16_t ph3;
+	int16_t vzero;
+	int16_t curr_fir;
+	int16_t f_sw;
+	uint8_t status;
+	int8_t phase;
+} adc_sample_t;
+
+__attribute__((section(".ram4"))) static volatile adc_sample_t m_samples[ADC_SAMPLE_MAX_LEN];
 
 static volatile int m_sample_len;
 static volatile int m_sample_int;
@@ -2172,9 +2177,13 @@ __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor
 		if (a >= m_sample_int) {
 			a = 0;
 
-			if (m_sample_now >= ADC_SAMPLE_MAX_LEN) {
-				m_sample_now = 0;
+			// The index is volatile. Read it once for the whole sample.
+			int ind = m_sample_now;
+			if (ind >= ADC_SAMPLE_MAX_LEN) {
+				ind = 0;
 			}
+
+			volatile adc_sample_t *s = &m_samples[ind];
 
 			int16_t zero;
 			if (conf_now->motor_type == MOTOR_TYPE_FOC) {
@@ -2183,61 +2192,61 @@ __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor
 				} else {
 					zero = (ADC_V_L1 + ADC_V_L2 + ADC_V_L3) / 3;
 				}
-				m_phase_samples[m_sample_now] = (uint8_t)(mcpwm_foc_get_phase() / 360.0 * 250.0);
-//				m_phase_samples[m_sample_now] = (uint8_t)(mcpwm_foc_get_phase_observer() / 360.0 * 250.0);
+				s->phase = (uint8_t)(mcpwm_foc_get_phase() / 360.0 * 250.0);
+//				s->phase = (uint8_t)(mcpwm_foc_get_phase_observer() / 360.0 * 250.0);
 //				float ang = utils_angle_difference(mcpwm_foc_get_phase_observer(), mcpwm_foc_get_phase_encoder()) + 180.0;
-//				m_phase_samples[m_sample_now] = (uint8_t)(ang / 360.0 * 250.0);
+//				s->phase = (uint8_t)(ang / 360.0 * 250.0);
 			} else {
 				zero = mcpwm_vzero;
-				m_phase_samples[m_sample_now] = 0;
+				s->phase = 0;
 			}
 
 			if (state == MC_STATE_DETECTING) {
-				m_curr0_samples[m_sample_now] = (int16_t)(mcpwm_detect_currents[mcpwm_get_comm_step() - 1] * (8.0 / FAC_CURRENT));
-				m_curr1_samples[m_sample_now] = (int16_t)(mcpwm_detect_currents_diff[mcpwm_get_comm_step() - 1] * (8.0 / FAC_CURRENT));
-				m_curr2_samples[m_sample_now] = 0;
+				s->curr0 = (int16_t)(mcpwm_detect_currents[mcpwm_get_comm_step() - 1] * (8.0 / FAC_CURRENT));
+				s->curr1 = (int16_t)(mcpwm_detect_currents_diff[mcpwm_get_comm_step() - 1] * (8.0 / FAC_CURRENT));
+				s->curr2 = 0;
 
-				m_ph1_samples[m_sample_now] = (int16_t)mcpwm_detect_voltages[0];
-				m_ph2_samples[m_sample_now] = (int16_t)mcpwm_detect_voltages[1];
-				m_ph3_samples[m_sample_now] = (int16_t)mcpwm_detect_voltages[2];
+				s->ph1 = (int16_t)mcpwm_detect_voltages[0];
+				s->ph2 = (int16_t)mcpwm_detect_voltages[1];
+				s->ph3 = (int16_t)mcpwm_detect_voltages[2];
 			} else {
 				if (is_second_motor) {
 					if (m_sample_raw) {
-						m_curr0_samples[m_sample_now] = ADC_curr_raw[3];
-						m_curr1_samples[m_sample_now] = ADC_curr_raw[4];
-						m_curr2_samples[m_sample_now] = ADC_curr_raw[5];
+						s->curr0 = ADC_curr_raw[3];
+						s->curr1 = ADC_curr_raw[4];
+						s->curr2 = ADC_curr_raw[5];
 					} else {
-						m_curr0_samples[m_sample_now] = ADC_curr_norm_value[3] * (8.0 / FAC_CURRENT);
-						m_curr1_samples[m_sample_now] = ADC_curr_norm_value[4] * (8.0 / FAC_CURRENT);
-						m_curr2_samples[m_sample_now] = ADC_curr_norm_value[5] * (8.0 / FAC_CURRENT);	
+						s->curr0 = ADC_curr_norm_value[3] * (8.0 / FAC_CURRENT);
+						s->curr1 = ADC_curr_norm_value[4] * (8.0 / FAC_CURRENT);
+						s->curr2 = ADC_curr_norm_value[5] * (8.0 / FAC_CURRENT);
 					}
 
-					m_ph1_samples[m_sample_now] = ADC_V_L4 - zero;
-					m_ph2_samples[m_sample_now] = ADC_V_L5 - zero;
-					m_ph3_samples[m_sample_now] = ADC_V_L6 - zero;
+					s->ph1 = ADC_V_L4 - zero;
+					s->ph2 = ADC_V_L5 - zero;
+					s->ph3 = ADC_V_L6 - zero;
 				} else {
 					if (m_sample_raw) {
-						m_curr0_samples[m_sample_now] = ADC_curr_raw[0];
-						m_curr1_samples[m_sample_now] = ADC_curr_raw[1];
-						m_curr2_samples[m_sample_now] = ADC_curr_raw[2];
+						s->curr0 = ADC_curr_raw[0];
+						s->curr1 = ADC_curr_raw[1];
+						s->curr2 = ADC_curr_raw[2];
 					} else {
-						m_curr0_samples[m_sample_now] = ADC_curr_norm_value[0] * (8.0 / FAC_CURRENT);
-						m_curr1_samples[m_sample_now] = ADC_curr_norm_value[1] * (8.0 / FAC_CURRENT);
-						m_curr2_samples[m_sample_now] = ADC_curr_norm_value[2] * (8.0 / FAC_CURRENT);
+						s->curr0 = ADC_curr_norm_value[0] * (8.0 / FAC_CURRENT);
+						s->curr1 = ADC_curr_norm_value[1] * (8.0 / FAC_CURRENT);
+						s->curr2 = ADC_curr_norm_value[2] * (8.0 / FAC_CURRENT);
 					}					
 
-					m_ph1_samples[m_sample_now] = ADC_V_L1 - zero;
-					m_ph2_samples[m_sample_now] = ADC_V_L2 - zero;
-					m_ph3_samples[m_sample_now] = ADC_V_L3 - zero;
+					s->ph1 = ADC_V_L1 - zero;
+					s->ph2 = ADC_V_L2 - zero;
+					s->ph3 = ADC_V_L3 - zero;
 				}
 			}
 
-			m_vzero_samples[m_sample_now] = zero;
-			m_curr_fir_samples[m_sample_now] = (int16_t)(current * (8.0 / FAC_CURRENT));
-			m_f_sw_samples[m_sample_now] = (int16_t)(0.1 / dt / m_sample_int);
-			m_status_samples[m_sample_now] = mcpwm_get_comm_step() | (mcpwm_read_hall_phase() << 3);
+			s->vzero = zero;
+			s->curr_fir = (int16_t)(current * (8.0 / FAC_CURRENT));
+			s->f_sw = (int16_t)(0.1 / dt / m_sample_int);
+			s->status = mcpwm_get_comm_step() | (mcpwm_read_hall_phase() << 3);
 
-			m_sample_now++;
+			m_sample_now = ind + 1;
 
 			m_last_adc_duration_sample = mc_interface_get_last_inj_adc_isr_duration();
 		}
@@ -2913,33 +2922,35 @@ static void send_sample_block(int ind, int offset) {
 		ind_samp += ADC_SAMPLE_MAX_LEN;
 	}
 
+	volatile adc_sample_t *s = &m_samples[ind_samp];
+
 	buffer[index++] = COMM_SAMPLE_PRINT;
 
 	buffer_append_int16(buffer, ind, &index);
 
 	if (m_sample_raw) {
-		buffer_append_float32_auto(buffer, (float)m_curr0_samples[ind_samp], &index);
-		buffer_append_float32_auto(buffer, (float)m_curr1_samples[ind_samp], &index);
-		buffer_append_float32_auto(buffer, (float)m_curr2_samples[ind_samp], &index);
-		buffer_append_float32_auto(buffer, (float)m_ph1_samples[ind_samp], &index);
-		buffer_append_float32_auto(buffer, (float)m_ph2_samples[ind_samp], &index);
-		buffer_append_float32_auto(buffer, (float)m_ph3_samples[ind_samp], &index);
-		buffer_append_float32_auto(buffer, (float)m_vzero_samples[ind_samp], &index);
-		buffer_append_float32_auto(buffer, (float)m_curr_fir_samples[ind_samp], &index);
+		buffer_append_float32_auto(buffer, (float)s->curr0, &index);
+		buffer_append_float32_auto(buffer, (float)s->curr1, &index);
+		buffer_append_float32_auto(buffer, (float)s->curr2, &index);
+		buffer_append_float32_auto(buffer, (float)s->ph1, &index);
+		buffer_append_float32_auto(buffer, (float)s->ph2, &index);
+		buffer_append_float32_auto(buffer, (float)s->ph3, &index);
+		buffer_append_float32_auto(buffer, (float)s->vzero, &index);
+		buffer_append_float32_auto(buffer, (float)s->curr_fir, &index);
 	} else {
-		buffer_append_float32_auto(buffer, (float)m_curr0_samples[ind_samp] / (8.0 / FAC_CURRENT), &index);
-		buffer_append_float32_auto(buffer, (float)m_curr1_samples[ind_samp] / (8.0 / FAC_CURRENT), &index);
-		buffer_append_float32_auto(buffer, (float)m_curr2_samples[ind_samp] / (8.0 / FAC_CURRENT), &index);
-		buffer_append_float32_auto(buffer, ((float)m_ph1_samples[ind_samp] / 4096.0 * V_REG) * ((VIN_R1 + VIN_R2) / VIN_R2) * ADC_VOLTS_PH_FACTOR, &index);
-		buffer_append_float32_auto(buffer, ((float)m_ph2_samples[ind_samp] / 4096.0 * V_REG) * ((VIN_R1 + VIN_R2) / VIN_R2) * ADC_VOLTS_PH_FACTOR, &index);
-		buffer_append_float32_auto(buffer, ((float)m_ph3_samples[ind_samp] / 4096.0 * V_REG) * ((VIN_R1 + VIN_R2) / VIN_R2) * ADC_VOLTS_PH_FACTOR, &index);
-		buffer_append_float32_auto(buffer, ((float)m_vzero_samples[ind_samp] / 4096.0 * V_REG) * ((VIN_R1 + VIN_R2) / VIN_R2) * ADC_VOLTS_INPUT_FACTOR, &index);
-		buffer_append_float32_auto(buffer, (float)m_curr_fir_samples[ind_samp] / (8.0 / FAC_CURRENT), &index);
+		buffer_append_float32_auto(buffer, (float)s->curr0 / (8.0 / FAC_CURRENT), &index);
+		buffer_append_float32_auto(buffer, (float)s->curr1 / (8.0 / FAC_CURRENT), &index);
+		buffer_append_float32_auto(buffer, (float)s->curr2 / (8.0 / FAC_CURRENT), &index);
+		buffer_append_float32_auto(buffer, ((float)s->ph1 / 4096.0 * V_REG) * ((VIN_R1 + VIN_R2) / VIN_R2) * ADC_VOLTS_PH_FACTOR, &index);
+		buffer_append_float32_auto(buffer, ((float)s->ph2 / 4096.0 * V_REG) * ((VIN_R1 + VIN_R2) / VIN_R2) * ADC_VOLTS_PH_FACTOR, &index);
+		buffer_append_float32_auto(buffer, ((float)s->ph3 / 4096.0 * V_REG) * ((VIN_R1 + VIN_R2) / VIN_R2) * ADC_VOLTS_PH_FACTOR, &index);
+		buffer_append_float32_auto(buffer, ((float)s->vzero / 4096.0 * V_REG) * ((VIN_R1 + VIN_R2) / VIN_R2) * ADC_VOLTS_INPUT_FACTOR, &index);
+		buffer_append_float32_auto(buffer, (float)s->curr_fir / (8.0 / FAC_CURRENT), &index);
 	}
 
-	buffer_append_float32_auto(buffer, (float)m_f_sw_samples[ind_samp] * 10.0, &index);
-	buffer[index++] = m_status_samples[ind_samp];
-	buffer[index++] = m_phase_samples[ind_samp];
+	buffer_append_float32_auto(buffer, (float)s->f_sw * 10.0, &index);
+	buffer[index++] = s->status;
+	buffer[index++] = s->phase;
 	buffer_append_int32(buffer, ind, &index);
 
 	send_func_sample(buffer, index);
