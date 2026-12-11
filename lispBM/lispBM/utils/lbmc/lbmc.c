@@ -700,6 +700,107 @@ static void comp_cond(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
   finish(c, tail);
 }
 
+static void jump_if_nil(comp_t *c, size_t label) {
+  emit1(c, LBM_BC_JMP_NIL, label);
+  adjust(c, -1);
+}
+
+static void copy_local(comp_t *c, unsigned int from, unsigned int to) {
+  emit_slot_op(c, LBM_BC_GET_LOCAL, from);
+  emit_slot_op(c, LBM_BC_SET_LOCAL, to);
+}
+
+static void comp_pattern(comp_t *c, lbmc_node p, size_t miss);
+
+/* A list pattern for the list in local v: as long as p, with each element
+   matching. The tail may also be a binder, as in (a ? rest), or a pattern
+   after a dot, as in (a . _). */
+static void comp_list_pattern(comp_t *c, lbmc_node *ps, unsigned int n, unsigned int v, size_t miss) {
+  for (unsigned int i = 0; i < n; i ++) {
+    // The front ends have no dotted pairs and give the dot as a symbol
+    if (is_sym(c, ps[i], ".")) {
+      if (i == 0 || i != n - 2) fail(c, LBMC_SYNTAX, ps[i]);
+      emit_slot_op(c, LBM_BC_GET_LOCAL, v);
+      comp_pattern(c, ps[i + 1], miss);
+      return;
+    }
+    if (n - i >= 2 && is_sym(c, ps[i], "?")) {
+      copy_local(c, v, bind_local(c, ps[i + 1]));
+      return;
+    }
+    emit_slot_op(c, LBM_BC_GET_LOCAL, v);
+    emit2(c, LBM_BC_CALL_FUND, const_sym(c, "list?", 5, ps[i]), 1);
+    jump_if_nil(c, miss);
+    emit_slot_op(c, LBM_BC_GET_LOCAL, v);
+    jump_if_nil(c, miss);
+    if (!is_sym(c, ps[i], "_")) {
+      emit_slot_op(c, LBM_BC_GET_LOCAL, v);
+      emit0(c, LBM_BC_CAR);
+      comp_pattern(c, ps[i], miss);
+    }
+    emit_slot_op(c, LBM_BC_GET_LOCAL, v);
+    emit0(c, LBM_BC_CDR);
+    emit_slot_op(c, LBM_BC_SET_LOCAL, v);
+  }
+  emit_slot_op(c, LBM_BC_GET_LOCAL, v);
+  emit0(c, LBM_BC_NOT);
+  jump_if_nil(c, miss);
+}
+
+/* Tests the value on top of the stack against pattern p as the evaluator's
+   match does, and pops it. Jumps to miss on a mismatch. Binders become
+   locals. */
+static void comp_pattern(comp_t *c, lbmc_node p, size_t miss) {
+  lbmc_node *ps = NULL;
+  unsigned int n = kind_of(c, p) == LBMC_NODE_LIST ? list_elems(c, p, &ps) : 0;
+  if (n >= 2 && is_sym(c, ps[0], "?")) {
+    emit_slot_op(c, LBM_BC_SET_LOCAL, bind_local(c, ps[1]));
+  } else if (n > 0) {
+    unsigned int v = new_slot(c, p);
+    emit_slot_op(c, LBM_BC_SET_LOCAL, v);
+    comp_list_pattern(c, ps, n, v, miss);
+  } else if (is_sym(c, p, "_")) {
+    emit0(c, LBM_BC_POP);
+    adjust(c, -1);
+  } else {
+    push_datum(c, p);
+    emit0(c, LBM_BC_EQ);
+    adjust(c, -1);
+    jump_if_nil(c, miss);
+  }
+}
+
+/* (match e (pattern [guard] body) ...), no_match when no clause matches */
+static void comp_match(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
+  if (k < 2) fail(c, LBMC_SYNTAX, e[0]);
+  comp(c, e[1], false);
+  unsigned int v = new_slot(c, e[1]);
+  emit_slot_op(c, LBM_BC_SET_LOCAL, v);
+  int d0 = c->depth;
+  size_t end = c->nlabels++;
+  for (unsigned int i = 2; i < k; i ++) {
+    lbmc_node *cl;
+    unsigned int n = list_elems(c, e[i], &cl);
+    if (n != 2 && n != 3) fail(c, LBMC_SYNTAX, e[i]);
+    unsigned int mark = c->nscope;
+    size_t next = c->nlabels++;
+    emit_slot_op(c, LBM_BC_GET_LOCAL, v);
+    comp_pattern(c, cl[0], next);
+    if (n == 3) {
+      comp(c, cl[1], false);
+      jump_if_nil(c, next);
+    }
+    comp(c, cl[n - 1], tail);
+    if (!tail) emit1(c, LBM_BC_JMP, end);
+    place_label(c, next);
+    c->nscope = mark;
+    c->depth = d0;
+  }
+  emit_push_const(c, const_sym(c, "no_match", 8, e[0]));
+  place_label(c, end);
+  finish(c, tail);
+}
+
 static void comp_and_or(comp_t *c, lbmc_node *e, unsigned int k, bool tail, bool is_and) {
   if (k == 1) {
     emit0(c, is_and ? LBM_BC_PUSH_T : LBM_BC_PUSH_NIL);
@@ -1107,6 +1208,7 @@ static void comp_list(comp_t *c, lbmc_node n, bool tail) {
       if (name_eq(name, len, "quote"))  { comp_quote(c, e, k, tail); return; }
       if (name_eq(name, len, "if"))     { comp_if(c, e, k, tail); return; }
       if (name_eq(name, len, "cond"))   { comp_cond(c, e, k, tail); return; }
+      if (name_eq(name, len, "match"))  { comp_match(c, e, k, tail); return; }
       if (name_eq(name, len, "and"))    { comp_and_or(c, e, k, tail, true); return; }
       if (name_eq(name, len, "or"))     { comp_and_or(c, e, k, tail, false); return; }
       if (name_eq(name, len, "progn"))  { comp_body(c, e + 1, k - 1, tail); return; }
