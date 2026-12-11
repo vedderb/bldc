@@ -52,7 +52,7 @@
 
 #include <stdint.h>
 
-#define LBM_BC_FORMAT_VERSION    5
+#define LBM_BC_FORMAT_VERSION    6
 
 /* Chunk header, at the start of the code bytearray. */
 #define LBM_BC_HDR_VERSION       0  /* u8  */
@@ -104,6 +104,12 @@ typedef enum {
   LBM_BC_JMP_NIL          = 0x21, /* [i16] v ->                       */
   LBM_BC_JMP_NIL_KEEP     = 0x22, /* [i16] v -> v (taken) / -> (not)  */
   LBM_BC_JMP_NNIL_KEEP    = 0x23, /* [i16] v -> v (taken) / -> (not)  */
+  /* (trap body): TRAP_BEGIN body TRAP_END, with the offset of the
+     instruction after TRAP_END, where an error in the body continues
+     with (exit-error err) pushed. Between them the stack holds an exit
+     record and the evaluator's trap record. */
+  LBM_BC_TRAP_BEGIN       = 0x24, /* [i16] -> record                  */
+  LBM_BC_TRAP_END         = 0x25, /* record v -> (exit-ok v)          */
 
   /* Calls */
   LBM_BC_CALL_FUND        = 0x30, /* [u8 c, u8 argc] a1..an -> r      */
@@ -187,7 +193,7 @@ static inline unsigned int lbm_bc_instr_len(uint8_t op) {
   case LBM_BC_LE: case LBM_BC_GE: case LBM_BC_EQ: case LBM_BC_NOT:
   case LBM_BC_CAR: case LBM_BC_CDR: case LBM_BC_CONS:
   case LBM_BC_SHL: case LBM_BC_SHR: case LBM_BC_BAND: case LBM_BC_BOR:
-  case LBM_BC_BXOR: case LBM_BC_BNOT:
+  case LBM_BC_BXOR: case LBM_BC_BNOT: case LBM_BC_TRAP_END:
     return 1;
   case LBM_BC_PUSH_I8: case LBM_BC_PUSH_CONST: case LBM_BC_SLIDE:
   case LBM_BC_GET_LOCAL: case LBM_BC_SET_LOCAL: case LBM_BC_GET_GLOBAL:
@@ -196,7 +202,7 @@ static inline unsigned int lbm_bc_instr_len(uint8_t op) {
     return 2;
   case LBM_BC_PUSH_CONST_W:
   case LBM_BC_JMP: case LBM_BC_JMP_NIL: case LBM_BC_JMP_NIL_KEEP:
-  case LBM_BC_JMP_NNIL_KEEP:
+  case LBM_BC_JMP_NNIL_KEEP: case LBM_BC_TRAP_BEGIN:
   case LBM_BC_CALL_FUND: case LBM_BC_CALL_EXT: case LBM_BC_CALL_APPFUN:
   case LBM_BC_CALL_GLOBAL: case LBM_BC_TAIL_CALL_GLOBAL:
   case LBM_BC_MOV_LOCAL:

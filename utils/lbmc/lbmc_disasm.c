@@ -39,6 +39,8 @@ static const char *op_name(uint8_t op) {
   case LBM_BC_JMP_NIL: return "JMP_NIL";
   case LBM_BC_JMP_NIL_KEEP: return "JMP_NIL_KEEP";
   case LBM_BC_JMP_NNIL_KEEP: return "JMP_NNIL_KEEP";
+  case LBM_BC_TRAP_BEGIN: return "TRAP_BEGIN";
+  case LBM_BC_TRAP_END: return "TRAP_END";
   case LBM_BC_CALL_FUND: return "CALL_FUND";
   case LBM_BC_CALL_EXT: return "CALL_EXT";
   case LBM_BC_CALL_APPFUN: return "CALL_APPFUN";
@@ -116,7 +118,8 @@ static unsigned int fmt_instr(out_t *o, const uint8_t *c, size_t n, size_t pc) {
   }
     put(o, "%4u: %-16s", (unsigned int)pc, name);
     switch (op) {
-    case LBM_BC_JMP: case LBM_BC_JMP_NIL: case LBM_BC_JMP_NIL_KEEP: case LBM_BC_JMP_NNIL_KEEP: {
+    case LBM_BC_JMP: case LBM_BC_JMP_NIL: case LBM_BC_JMP_NIL_KEEP: case LBM_BC_JMP_NNIL_KEEP:
+    case LBM_BC_TRAP_BEGIN: {
       int16_t off = (int16_t)(c[pc + 1] | (c[pc + 2] << 8));
       put(o, " -> %ld", (long)pc + 3 + off);
     } break;

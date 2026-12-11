@@ -38,6 +38,9 @@
 /* Encoding of internal continuations (as in eval_cps.c). */
 #define LBM_CONTINUATION(x) (((x) << LBM_ADDRESS_SHIFT) | LBM_CONTINUATION_INTERNAL)
 
+/* Marks the record of a trap on the stack, see lbm_eval_push_trap. */
+#define LBM_EXCEPTION_HANDLER      LBM_CONTINUATION(45)
+
 #ifdef LBM_USE_BYTECODE
 /* Continuations owned by the bytecode VM. Indices continue after
  * the last continuation defined in eval_cps.c. */
@@ -47,6 +50,16 @@
 #define LBM_BC_RESUME              LBM_CONTINUATION(55)
 #define LBM_BC_NUM_CONTINUATIONS   3
 #endif
+
+/** Push the record of trap: [(exit-ok nil) flags LBM_EXCEPTION_HANDLER],
+ *  and make errors unwind to it, where they continue with the
+ *  continuation below the record and (exit-error err) in ctx->r. */
+void lbm_eval_push_trap(eval_context_t *ctx);
+
+/** End a trap normally: rec points at the first two values of its
+ *  record. Returns (exit-ok v) and restores the context flags, or nil
+ *  if rec is not a trap record. */
+lbm_value lbm_eval_end_trap(eval_context_t *ctx, lbm_value *rec, lbm_value v);
 
 /** Run the garbage collector. All live values must be reachable from
  *  roots, in particular everything the caller needs must be below
