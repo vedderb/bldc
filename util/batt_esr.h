@@ -60,14 +60,20 @@ typedef enum {
 	BATT_ESR_STATUS_DISCONTINUITY   = (1U << 6),
 	BATT_ESR_STATUS_LOW_EXCITATION  = (1U << 7),
 	BATT_ESR_STATUS_POOR_FIT        = (1U << 8),
+	BATT_ESR_STATUS_COMP_CLAMPED    = (1U << 9),
 } batt_esr_status_flags_t;
 
 typedef struct {
 	bool filter_valid;
+	// Retains the last accepted fit across low-excitation/idle periods; callers must check
+	// age_s because est_valid does not guarantee freshness across temperature or SoC changes.
 	bool est_valid;
 	bool override_enabled;
 	bool meas_valid;
+	// True only when nonzero voltage compensation was applied on the last step.
 	bool compensated;
+	// True when plausibility bounds or BATT_ESR_MAX_COMP_FRAC clipped compensation.
+	bool comp_clamped;
 	uint32_t status_flags;
 	uint32_t update_count;
 
@@ -86,7 +92,8 @@ typedef struct {
 	float age_s;
 	float holdoff_s;
 
-	// Physical effective resistance [Ohm], residual standard error, fit R^2, and output.
+	// Effective resistance [Ohm], uncalibrated fit-derived uncertainty proxy (not a
+	// validated confidence/SOP bound), fit R^2, manual override, and compensated voltage.
 	float r_ohm;
 	float r_std_ohm;
 	float r_sq;
@@ -109,7 +116,9 @@ void batt_esr_apply_ctrl(batt_esr_state_t *st, batt_esr_ctrl_sync_t *cur,
 void batt_esr_notify_discontinuity(batt_esr_state_t *st);
 void batt_esr_set_override(batt_esr_state_t *st, bool enable, float r_ohm);
 float batt_esr_max_ohm(float v_ref);
-float batt_esr_get_resistance(const batt_esr_state_t *st);
+float batt_esr_get_learned_resistance(const batt_esr_state_t *st);
+float batt_esr_get_override_resistance(const batt_esr_state_t *st);
+float batt_esr_get_usable_resistance(const batt_esr_state_t *st, float v_ref);
 float batt_esr_get_uncertainty(const batt_esr_state_t *st);
 float batt_esr_get_r_squared(const batt_esr_state_t *st);
 float batt_esr_get_age_s(const batt_esr_state_t *st);

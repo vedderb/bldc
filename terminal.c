@@ -122,9 +122,10 @@ static __attribute__((noinline)) void cmd_batt_soc(int argc, char **argv) {
 					(double)st.age_s,
 					(unsigned long)st.esr_updates);
 		}
-		commands_printf("Status     : 0x%03lx%s%s",
+		commands_printf("Status     : 0x%03lx%s%s%s",
 				(unsigned long)st.status_flags,
 				st.compensated ? " COMP" : " UNCOMP",
+				(st.status_flags & BATT_ESR_STATUS_COMP_CLAMPED) ? " CLAMPED" : "",
 				(st.status_flags & BATT_ESR_STATUS_POOR_FIT) ? " POOR_FIT" : "");
 		commands_printf("Coulomb    : %s (%.3f / %.3f Ah, %.1f %% SoC, %.1f %% Wh, %.1f Wh)",
 				st.coulomb_initialized ? "active" : "unsettled",

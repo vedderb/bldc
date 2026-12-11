@@ -175,19 +175,23 @@ static void test_instantaneous_resistive_sag_and_regen(void) {
 	}
 
 	ASSERT_TRUE(st.est_valid && st.update_count > 0U);
-	ASSERT_NEAR(batt_esr_get_resistance(&st), r_true, 0.003f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st), r_true, 0.003f);
+	ASSERT_NEAR(batt_esr_get_override_resistance(&st), 0.0f, 1e-6f);
 	ASSERT_TRUE(batt_esr_get_r_squared(&st) > 0.99f);
 	ASSERT_TRUE(batt_esr_get_uncertainty(&st) < 0.002f);
 
 	v_comp = batt_esr_step(&st, v_ocv - 40.0f * r_true, 40.0f, dt);
 	ASSERT_NEAR(v_comp, v_ocv, 0.15f);
-	ASSERT_TRUE(st.compensated && (st.status_flags & BATT_ESR_STATUS_COMPENSATED) != 0U);
+	ASSERT_TRUE(st.compensated && !st.comp_clamped &&
+			(st.status_flags & BATT_ESR_STATUS_COMPENSATED) != 0U &&
+			(st.status_flags & BATT_ESR_STATUS_COMP_CLAMPED) == 0U);
 
 	v_comp = batt_esr_step(&st, v_ocv + 30.0f * r_true, -30.0f, dt);
 	ASSERT_NEAR(v_comp, v_ocv, 0.12f);
 
 	v_comp = batt_esr_step(&st, v_ocv, 0.0f, dt);
 	ASSERT_NEAR(v_comp, v_ocv, 1e-5f);
+	ASSERT_TRUE(!st.compensated && (st.status_flags & BATT_ESR_STATUS_COMPENSATED) == 0U);
 }
 
 static void test_thevenin_first_and_second_order_polarization(void) {
@@ -216,7 +220,7 @@ static void test_thevenin_first_and_second_order_polarization(void) {
 			n1++;
 		}
 	}
-	float r_eff1 = batt_esr_get_resistance(&st1);
+	float r_eff1 = batt_esr_get_learned_resistance(&st1);
 	ASSERT_TRUE(st1.est_valid);
 	ASSERT_TRUE(r_eff1 >= r0 - 0.005f && r_eff1 <= r0 + r1 + 0.005f);
 	ASSERT_TRUE(batt_esr_get_uncertainty(&st1) > 0.0002f);
@@ -244,7 +248,7 @@ static void test_thevenin_first_and_second_order_polarization(void) {
 			n2++;
 		}
 	}
-	float r_eff2 = batt_esr_get_resistance(&st2);
+	float r_eff2 = batt_esr_get_learned_resistance(&st2);
 	ASSERT_TRUE(st2.est_valid);
 	ASSERT_TRUE(r_eff2 >= r0_2 && r_eff2 <= r0_2 + r1_2 + r2_2);
 	ASSERT_TRUE(sqrt(sse_comp2 / n2) < sqrt(sse_raw2 / n2) * 0.45);
@@ -267,7 +271,7 @@ static void test_noise_quantization_and_vi_lag(void) {
 		batt_esr_step(&st, v_m, i_m, dt);
 	}
 	ASSERT_TRUE(st.est_valid);
-	ASSERT_NEAR(batt_esr_get_resistance(&st), r_true, 0.008f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st), r_true, 0.008f);
 
 	// 2) Simulated 45 Hz synchronous LPF on V and I (colored post-filter input) + quantization + 20 ms skew.
 	batt_esr_state_t st_lag;
@@ -286,7 +290,7 @@ static void test_noise_quantization_and_vi_lag(void) {
 		batt_esr_step(&st_lag, v_lpf, i_lpf, dt);
 	}
 	ASSERT_TRUE(st_lag.est_valid);
-	ASSERT_NEAR(batt_esr_get_resistance(&st_lag), r_true, 0.01f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st_lag), r_true, 0.01f);
 }
 
 static void test_irregular_dt_and_missing_discontinuities(void) {
@@ -306,17 +310,17 @@ static void test_irregular_dt_and_missing_discontinuities(void) {
 				ib + 0.2f * rand_gauss(), dt);
 	}
 	ASSERT_TRUE(st.est_valid);
-	ASSERT_NEAR(batt_esr_get_resistance(&st), r_true, 0.008f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st), r_true, 0.008f);
 
 	// 2) Telemetry gap > BATT_ESR_DT_MAX_S (dt = 4.0 s) during -4 V OCV shift must be rejected as
 	// discontinuity without fabricating elapsed time or corrupting learned R.
-	const float r_before = batt_esr_get_resistance(&st);
+	const float r_before = batt_esr_get_learned_resistance(&st);
 	const uint32_t upd_before = st.update_count;
 	v_ocv = 44.0f;
 	float v_gap = batt_esr_step(&st, v_ocv - 25.0f * r_true, 25.0f, 4.0f);
 	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_DISCONTINUITY) != 0U);
 	ASSERT_TRUE(st.update_count == upd_before);
-	ASSERT_NEAR(batt_esr_get_resistance(&st), r_before, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st), r_before, 1e-6f);
 	ASSERT_NEAR(v_gap, v_ocv, 0.25f);
 	ASSERT_TRUE(st.age_s >= 3.9f);
 
@@ -329,7 +333,7 @@ static void test_irregular_dt_and_missing_discontinuities(void) {
 	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_INVALID_CURRENT) != 0U);
 	ASSERT_NEAR(batt_esr_step(&st, 42.0f, 0.0f, 0.01f), 42.0f, 1e-5f);
 	ASSERT_TRUE(st.filter_valid);
-	ASSERT_NEAR(batt_esr_get_resistance(&st), r_before, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st), r_before, 1e-6f);
 
 	// Explicit discontinuity notification rebases filters without forgetting learned ESR, and a
 	// subsequent large sampling gap still advances age and flags DISCONTINUITY.
@@ -340,7 +344,7 @@ static void test_irregular_dt_and_missing_discontinuities(void) {
 	ASSERT_TRUE(st.filter_valid);
 	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_DISCONTINUITY) != 0U);
 	ASSERT_NEAR(st.age_s, age_pre_gap + 4.0f, 1e-4f);
-	ASSERT_NEAR(batt_esr_get_resistance(&st), r_before, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st), r_before, 1e-6f);
 
 	batt_esr_state_t fast, slow;
 	batt_esr_init(&fast);
@@ -354,7 +358,7 @@ static void test_irregular_dt_and_missing_discontinuities(void) {
 		batt_esr_step(&slow, 48.0f - ib * r_true, ib, 0.10f);
 	}
 	ASSERT_TRUE(fast.est_valid && slow.est_valid);
-	ASSERT_NEAR(batt_esr_get_resistance(&fast), batt_esr_get_resistance(&slow), 0.005f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&fast), batt_esr_get_learned_resistance(&slow), 0.005f);
 }
 
 static void test_zero_excitation_and_constant_load(void) {
@@ -366,7 +370,7 @@ static void test_zero_excitation_and_constant_load(void) {
 		batt_esr_step(&st_quiet, 48.0f - ib * 0.08f, ib, 0.01f);
 	}
 	ASSERT_TRUE(!st_quiet.est_valid && st_quiet.update_count == 0U);
-	ASSERT_NEAR(batt_esr_get_resistance(&st_quiet), 0.0f, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st_quiet), 0.0f, 1e-6f);
 	ASSERT_TRUE((st_quiet.status_flags & BATT_ESR_STATUS_LOW_EXCITATION) != 0U);
 
 	// 1b) Uncorrelated high-amplitude noise (0 A mean, 3 A RMS) fails linear fit -> POOR_FIT.
@@ -377,7 +381,7 @@ static void test_zero_excitation_and_constant_load(void) {
 		batt_esr_step(&st_noise, 48.0f + 0.03f * rand_gauss(), 3.0f * rand_gauss(), 0.01f);
 	}
 	ASSERT_TRUE(!st_noise.est_valid);
-	ASSERT_NEAR(batt_esr_get_resistance(&st_noise), 0.0f, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st_noise), 0.0f, 1e-6f);
 	ASSERT_TRUE((st_noise.status_flags & BATT_ESR_STATUS_POOR_FIT) != 0U);
 
 	// 2) Prolonged constant 25 A load with 6 V OCV decline freezes stats cleanly with no decay.
@@ -394,7 +398,7 @@ static void test_zero_excitation_and_constant_load(void) {
 		}
 	}
 	ASSERT_TRUE(st.est_valid);
-	const float r_learned = batt_esr_get_resistance(&st);
+	const float r_learned = batt_esr_get_learned_resistance(&st);
 	ASSERT_NEAR(r_learned, r_true, 0.005f);
 
 	float v_comp = 0.0f;
@@ -403,9 +407,20 @@ static void test_zero_excitation_and_constant_load(void) {
 		v_comp = batt_esr_step(&st, v_ocv - 25.0f * r_true, 25.0f, 0.01f);
 	}
 	ASSERT_TRUE(st.est_valid && st.compensated);
-	ASSERT_NEAR(batt_esr_get_resistance(&st), r_learned, 0.005f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st), r_learned, 0.005f);
 	ASSERT_NEAR(v_comp, v_ocv, 0.15f);
 	ASSERT_TRUE(st.age_s > 590.0f);
+
+	// Idle age advances without arbitrary 24-hour saturation.
+	for (int k = 0; k < 500; k++) {
+		batt_esr_step(&st, v_ocv, 0.0f, 0.01f);
+	}
+	st.age_s = 86399.0f;
+	batt_esr_step(&st, v_ocv, 0.0f, 0.4f);
+	batt_esr_step(&st, v_ocv, 0.0f, 0.4f);
+	batt_esr_step(&st, v_ocv, 0.0f, 0.4f);
+	batt_esr_step(&st, v_ocv, 0.0f, 0.4f);
+	ASSERT_TRUE(st.age_s > 86400.5f && !st.compensated);
 }
 
 static void test_thermal_and_soc_resistance_drift(void) {
@@ -422,7 +437,7 @@ static void test_thermal_and_soc_resistance_drift(void) {
 			batt_esr_step(&st, 48.0f - ib * r_seg, ib, dt);
 		}
 		ASSERT_TRUE(st.est_valid);
-		ASSERT_NEAR(batt_esr_get_resistance(&st), r_seg, 0.02f);
+		ASSERT_NEAR(batt_esr_get_learned_resistance(&st), r_seg, 0.02f);
 	}
 }
 
@@ -442,7 +457,13 @@ static void test_pack_diversity_and_config_independence(void) {
 			batt_esr_step(&st, packs[p].v - ib * packs[p].r, ib, 0.01f);
 		}
 		ASSERT_TRUE(st.est_valid);
-		ASSERT_NEAR(batt_esr_get_resistance(&st), packs[p].r, packs[p].tol);
+		ASSERT_NEAR(batt_esr_get_learned_resistance(&st), packs[p].r, packs[p].tol);
+		if (p == 2) {
+			// 20 A * 0.600 Ohm = 12 V sag from 48 V -> 36 V; BATT_ESR_MAX_COMP_FRAC caps delta at +9 V.
+			float v_clamped = batt_esr_step(&st, 36.0f, 20.0f, 0.01f);
+			ASSERT_NEAR(v_clamped, 45.0f, 0.1f);
+			ASSERT_TRUE(st.comp_clamped && (st.status_flags & BATT_ESR_STATUS_COMP_CLAMPED) != 0U);
+		}
 	}
 
 	// Single-step event + prolonged idle must not lose accuracy or shrink resistance toward 0.
@@ -455,11 +476,11 @@ static void test_pack_diversity_and_config_independence(void) {
 		batt_esr_step(&single, 48.0f - 25.0f * 0.08f, 25.0f, 0.01f);
 	}
 	ASSERT_TRUE(single.est_valid);
-	ASSERT_NEAR(batt_esr_get_resistance(&single), 0.080f, 0.005f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&single), 0.080f, 0.005f);
 	for (int k = 0; k < 1000; k++) {
 		batt_esr_step(&single, 48.0f - 25.0f * 0.08f, 25.0f, 0.01f);
 	}
-	ASSERT_NEAR(batt_esr_get_resistance(&single), 0.080f, 0.005f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&single), 0.080f, 0.005f);
 	ASSERT_TRUE(batt_esr_get_age_s(&single) > 8.0f);
 }
 
@@ -482,30 +503,54 @@ static void test_startup_reset_override_poor_fit_and_edges(void) {
 	}
 	ASSERT_TRUE(!st.est_valid && !st.compensated);
 	ASSERT_TRUE((st.status_flags & BATT_ESR_STATUS_POOR_FIT) != 0U);
-	ASSERT_NEAR(batt_esr_get_resistance(&st), 0.0f, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st), 0.0f, 1e-6f);
+
+	// Poor fit in the hysteresis band [CONTRA_R2, MIN_R2) keeps prior est_valid while flagging POOR_FIT.
+	batt_esr_state_t st_hyst;
+	batt_esr_init(&st_hyst);
+	for (int k = 0; k < 800; k++) {
+		float ib = ((k / 100) % 2 == 0) ? 30.0f : 0.0f;
+		batt_esr_step(&st_hyst, 48.0f - ib * 0.08f, ib, 0.01f);
+	}
+	ASSERT_TRUE(st_hyst.est_valid);
+	st_hyst.s_ii = 100.0f;
+	st_hyst.s_iv = 10.0f;
+	st_hyst.s_vv = 4.0f; // R^2 = 100 / 400 = 0.25 in [CONTRA_R2=0.15, MIN_R2=0.40)
+	st_hyst.x2_env = 1.0f;
+	batt_esr_step(&st_hyst, 48.0f - 0.1f, 1.0f, 0.01f);
+	ASSERT_TRUE(st_hyst.est_valid);
+	ASSERT_TRUE((st_hyst.status_flags & BATT_ESR_STATUS_POOR_FIT) != 0U);
 
 	// Override policy sanitization, clamping (25% of V_in), 0 V floor, FLT_MAX, and reset.
 	batt_esr_set_override(&st, true, -1.0f);
-	ASSERT_NEAR(batt_esr_get_resistance(&st), 0.0f, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_override_resistance(&st), 0.0f, 1e-6f);
 	batt_esr_set_override(&st, true, NAN);
-	ASSERT_NEAR(batt_esr_get_resistance(&st), 0.0f, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_override_resistance(&st), 0.0f, 1e-6f);
 	batt_esr_set_override(&st, true, -0.0f);
-	ASSERT_TRUE(!signbit(batt_esr_get_resistance(&st)));
+	ASSERT_TRUE(!signbit(batt_esr_get_override_resistance(&st)));
 	batt_esr_set_override(&st, true, 0.5f);
 	ASSERT_NEAR(batt_esr_compensate(&st, 40.0f, 100.0f), 50.0f, 1e-4f);  // +25% clamp
 	ASSERT_NEAR(batt_esr_compensate(&st, 40.0f, -100.0f), 30.0f, 1e-4f); // -25% clamp
 	ASSERT_NEAR(batt_esr_compensate(&st, FLT_MAX, 50.0f), FLT_MAX, 1.0f);
 	ASSERT_NEAR(batt_esr_compensate(&st, FLT_MAX, FLT_MAX), FLT_MAX, 1.0f);
 
-	// Sustained discharge load preserves un-sagged ESR ceiling after v_slow settles (15 V, 5 A, 560 mOhm).
+	// Clamping observability when override exceeds r_max(v_in).
+	batt_esr_state_t st_clamp;
+	batt_esr_init(&st_clamp);
+	batt_esr_set_override(&st_clamp, true, 3.0f);
+	batt_esr_step(&st_clamp, 48.0f, 1.0f, 0.01f);
+	ASSERT_TRUE(st_clamp.comp_clamped && (st_clamp.status_flags & BATT_ESR_STATUS_COMP_CLAMPED) != 0U);
+
+	// Sustained discharge preserves full compensation when within plausibility ceiling (24 V, 5 A, 560 mOhm).
 	batt_esr_state_t st_sustained;
 	batt_esr_init(&st_sustained);
 	batt_esr_set_override(&st_sustained, true, 0.56f);
 	float v_sust_comp = 0.0f;
 	for (int k = 0; k < 1000; k++) {
-		v_sust_comp = batt_esr_step(&st_sustained, 12.2f, 5.0f, 0.01f);
+		v_sust_comp = batt_esr_step(&st_sustained, 21.2f, 5.0f, 0.01f);
 	}
-	ASSERT_NEAR(v_sust_comp, 15.0f, 0.05f);
+	ASSERT_NEAR(v_sust_comp, 24.0f, 0.05f);
+	ASSERT_TRUE(!st_sustained.comp_clamped);
 
 	// Physically implausible fitted slope (> r_max) is rejected instead of claiming confident clamped ESR.
 	batt_esr_state_t st_implaus;
@@ -516,13 +561,14 @@ static void test_startup_reset_override_poor_fit_and_edges(void) {
 	}
 	ASSERT_TRUE(!st_implaus.est_valid && !st_implaus.compensated);
 	ASSERT_TRUE((st_implaus.status_flags & BATT_ESR_STATUS_POOR_FIT) != 0U);
-	ASSERT_NEAR(batt_esr_get_resistance(&st_implaus), 0.0f, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&st_implaus), 0.0f, 1e-6f);
 
 	batt_esr_reset(&st);
 	ASSERT_TRUE(st.override_enabled);
-	ASSERT_NEAR(batt_esr_get_resistance(&st), 0.5f, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_override_resistance(&st), 0.5f, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_usable_resistance(&st, 48.0f), 0.5f, 1e-6f);
 	batt_esr_set_override(&st, false, 0.0f);
-	ASSERT_NEAR(batt_esr_get_resistance(&st), 0.0f, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_override_resistance(&st), 0.0f, 1e-6f);
 }
 
 static void test_esr_can_mode_and_discontinuity_holdoff(void) {
@@ -573,7 +619,7 @@ static void test_esr_can_mode_and_discontinuity_holdoff(void) {
 		}
 	}
 	ASSERT_TRUE(esr_can.est_valid);
-	ASSERT_NEAR(batt_esr_get_resistance(&esr_can), r_true, 0.01f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&esr_can), r_true, 0.01f);
 }
 
 static void test_ctrl_invalidation_vs_newer_override(void) {
@@ -592,7 +638,7 @@ static void test_ctrl_invalidation_vs_newer_override(void) {
 	published.override_gen++;
 	batt_esr_apply_ctrl(&esr, &timer_ctrl, &published);
 	ASSERT_TRUE(esr.override_enabled);
-	ASSERT_NEAR(batt_esr_get_resistance(&esr), 0.06f, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_override_resistance(&esr), 0.06f, 1e-6f);
 
 	// Subsequent pack config change without a newer override clears override.
 	published.override_enabled = false;
@@ -600,7 +646,7 @@ static void test_ctrl_invalidation_vs_newer_override(void) {
 	published.invalidate_gen++;
 	batt_esr_apply_ctrl(&esr, &timer_ctrl, &published);
 	ASSERT_TRUE(!esr.override_enabled);
-	ASSERT_NEAR(batt_esr_get_resistance(&esr), 0.0f, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_override_resistance(&esr), 0.0f, 1e-6f);
 
 	// Temporary telemetry dropout preserves learned resistance across discontinuity holdoff,
 	// whereas explicit reset clears learned resistance and est_valid.
@@ -614,13 +660,13 @@ static void test_ctrl_invalidation_vs_newer_override(void) {
 			batt_esr_step(&esr, 48.0f, 0.0f, 0.01f);
 		}
 	}
-	float learned = batt_esr_get_resistance(&esr);
+	float learned = batt_esr_get_learned_resistance(&esr);
 	ASSERT_TRUE(esr.est_valid && learned > 0.05f && batt_esr_get_r_squared(&esr) > 0.8f);
 	batt_esr_notify_discontinuity(&esr);
-	ASSERT_NEAR(batt_esr_get_resistance(&esr), learned, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&esr), learned, 1e-6f);
 	ASSERT_TRUE(esr.est_valid);
 	batt_esr_reset(&esr);
-	ASSERT_NEAR(batt_esr_get_resistance(&esr), 0.0f, 1e-6f);
+	ASSERT_NEAR(batt_esr_get_learned_resistance(&esr), 0.0f, 1e-6f);
 	ASSERT_TRUE(!esr.est_valid);
 }
 

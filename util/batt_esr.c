@@ -45,20 +45,26 @@ static float exact_alpha(float tau_s, float dt) {
 }
 
 static void advance_age(batt_esr_state_t *st, float dt) {
-	st->age_s += dt;
-	if (st->age_s > 86400.0f) {
-		st->age_s = 86400.0f;
+	if (isfinite(dt) && dt > 0.0f) {
+		st->age_s += dt;
 	}
 }
 
-static float active_resistance(const batt_esr_state_t *st) {
+static float voltage_ref_baseline(const batt_esr_state_t *st, float v_in) {
+	if (st && st->filter_valid && isfinite(st->v_slow) && st->v_slow > v_in) {
+		return st->v_slow;
+	}
+	return v_in;
+}
+
+static float selected_resistance_unclamped(const batt_esr_state_t *st) {
 	if (!st) {
 		return 0.0f;
 	}
 	if (st->override_enabled) {
-		return st->r_override_ohm;
+		return (isfinite(st->r_override_ohm) && st->r_override_ohm > 0.0f) ? st->r_override_ohm : 0.0f;
 	}
-	return st->est_valid ? st->r_ohm : 0.0f;
+	return (st->est_valid && isfinite(st->r_ohm) && st->r_ohm > 0.0f) ? st->r_ohm : 0.0f;
 }
 
 float batt_esr_max_ohm(float v_ref) {
@@ -131,8 +137,19 @@ void batt_esr_set_override(batt_esr_state_t *st, bool enable, float r_ohm) {
 	}
 }
 
-float batt_esr_get_resistance(const batt_esr_state_t *st) {
-	return active_resistance(st);
+float batt_esr_get_learned_resistance(const batt_esr_state_t *st) {
+	return (st && st->est_valid && isfinite(st->r_ohm) && st->r_ohm > 0.0f) ? st->r_ohm : 0.0f;
+}
+
+float batt_esr_get_override_resistance(const batt_esr_state_t *st) {
+	return (st && st->override_enabled && isfinite(st->r_override_ohm) && st->r_override_ohm > 0.0f) ?
+			st->r_override_ohm : 0.0f;
+}
+
+float batt_esr_get_usable_resistance(const batt_esr_state_t *st, float v_ref) {
+	float r_use = selected_resistance_unclamped(st);
+	utils_truncate_number(&r_use, 0.0f, batt_esr_max_ohm(v_ref));
+	return r_use;
 }
 
 float batt_esr_get_uncertainty(const batt_esr_state_t *st) {
@@ -147,58 +164,66 @@ float batt_esr_get_age_s(const batt_esr_state_t *st) {
 	return st ? st->age_s : 0.0f;
 }
 
-static float compensate_with_ref(const batt_esr_state_t *st, float v_in, float i_batt, float v_ref) {
+static float compensate_with_ref(const batt_esr_state_t *st, float v_in, float i_batt, float v_ref,
+		bool *compensated_out, bool *clamped_out) {
+	if (compensated_out) {
+		*compensated_out = false;
+	}
+	if (clamped_out) {
+		*clamped_out = false;
+	}
 	if (!isfinite(v_in) || v_in <= 0.0f) {
 		return 0.0f;
 	}
-	if (!st || !isfinite(i_batt)) {
+	if (!st || !isfinite(i_batt) || i_batt == 0.0f) {
 		return v_in;
 	}
 
-	float r_use = active_resistance(st);
-	utils_truncate_number(&r_use, 0.0f, batt_esr_max_ohm(v_ref));
+	const float r_raw = selected_resistance_unclamped(st);
+	const float r_max = batt_esr_max_ohm(v_ref);
+	bool clamped = false;
+	float r_use = r_raw;
+	if (r_use > r_max) {
+		r_use = r_max;
+		clamped = true;
+	}
 	if (r_use <= 0.0f) {
 		return v_in;
 	}
 
 	float delta_v = i_batt * r_use;
 	const float delta_max = BATT_ESR_MAX_COMP_FRAC * v_in;
-	utils_truncate_number(&delta_v, -delta_max, delta_max);
+	if (!isfinite(delta_v)) {
+		delta_v = (i_batt > 0.0f) ? delta_max : -delta_max;
+		clamped = true;
+	} else if (delta_v > delta_max) {
+		delta_v = delta_max;
+		clamped = true;
+	} else if (delta_v < -delta_max) {
+		delta_v = -delta_max;
+		clamped = true;
+	}
 
 	float v_comp = v_in + delta_v;
 	if (v_comp < 0.0f) {
 		v_comp = 0.0f;
+		clamped = true;
 	} else if (!isfinite(v_comp)) {
 		v_comp = v_in;
+		clamped = true;
+	}
+
+	if (compensated_out) {
+		*compensated_out = (v_comp != v_in);
+	}
+	if (clamped_out) {
+		*clamped_out = clamped;
 	}
 	return v_comp;
 }
 
-static float estimate_unsagged_ref(const batt_esr_state_t *st, float v_in) {
-	if (!st || !st->filter_valid || !isfinite(st->v_slow)) {
-		return v_in;
-	}
-
-	float v_slow_ocv = st->v_slow;
-	if (isfinite(st->i_slow) && st->i_slow > 0.0f) {
-		const float r_cur = active_resistance(st);
-		if (isfinite(r_cur) && r_cur > 0.0f) {
-			float v_rec = st->i_slow * r_cur;
-			const float v_cap = BATT_ESR_MAX_COMP_FRAC * st->v_slow;
-			if (!isfinite(v_rec) || v_rec > v_cap) {
-				v_rec = v_cap;
-			}
-			if (isfinite(v_slow_ocv + v_rec)) {
-				v_slow_ocv += v_rec;
-			}
-		}
-	}
-
-	return (v_slow_ocv > v_in) ? v_slow_ocv : v_in;
-}
-
 float batt_esr_compensate(const batt_esr_state_t *st, float v_in, float i_batt) {
-	return compensate_with_ref(st, v_in, i_batt, estimate_unsagged_ref(st, v_in));
+	return compensate_with_ref(st, v_in, i_batt, voltage_ref_baseline(st, v_in), NULL, NULL);
 }
 
 static void update_ewls_stats(batt_esr_state_t *st, float v_in, float i_batt, float dt,
@@ -256,6 +281,7 @@ static void update_ewls_stats(batt_esr_state_t *st, float v_in, float i_batt, fl
 		r2_cand = 1.0f;
 	}
 
+	// Fit-derived uncertainty proxy: heuristic slow-filter autocorrelation DOF (not calibrated for SOP bounds).
 	float dof = st->w_ex / tau_slow - 1.0f;
 	if (dof < 1.0f) {
 		dof = 1.0f;
@@ -263,9 +289,7 @@ static void update_ewls_stats(batt_esr_state_t *st, float v_in, float i_batt, fl
 	const float var_r = (s_ee / dof) / st->s_ii;
 	const float std_cand = sqrtf((var_r > 0.0f) ? var_r : 0.0f);
 
-	// Anchor plausibility ceiling on un-sagged baseline voltage so heavy discharge sag never
-	// shrinks R_max beneath a valid cold/aged pack estimate.
-	const float v_ref = estimate_unsagged_ref(st, v_in);
+	const float v_ref = voltage_ref_baseline(st, v_in);
 	const float r_max = batt_esr_max_ohm(v_ref);
 
 	if (st->s_iv > 0.0f && r2_cand >= BATT_ESR_MIN_R2 && isfinite(r_cand) &&
@@ -278,6 +302,7 @@ static void update_ewls_stats(batt_esr_state_t *st, float v_in, float i_batt, fl
 		st->update_count++;
 	} else {
 		advance_age(st, dt);
+		st->status_flags |= BATT_ESR_STATUS_POOR_FIT;
 		const bool contradicted = (st->s_iv <= 0.0f) || (r2_cand < BATT_ESR_CONTRA_R2) ||
 				!isfinite(r_cand) || (r_cand > r_max);
 		if (contradicted) {
@@ -285,9 +310,6 @@ static void update_ewls_stats(batt_esr_state_t *st, float v_in, float i_batt, fl
 			st->r_ohm = 0.0f;
 			st->r_std_ohm = std_cand;
 			st->r_sq = r2_cand;
-			st->status_flags |= BATT_ESR_STATUS_POOR_FIT;
-		} else if (!st->est_valid) {
-			st->status_flags |= BATT_ESR_STATUS_POOR_FIT;
 		}
 	}
 }
@@ -309,6 +331,7 @@ float batt_esr_step_can(batt_esr_state_t *st, float v_in, float i_batt, float dt
 		batt_esr_notify_discontinuity(st);
 		st->meas_valid = false;
 		st->compensated = false;
+		st->comp_clamped = false;
 		st->v_comp = 0.0f;
 		st->status_flags = BATT_ESR_STATUS_INVALID_VOLTAGE;
 		if (st->override_enabled) {
@@ -326,6 +349,7 @@ float batt_esr_step_can(batt_esr_state_t *st, float v_in, float i_batt, float dt
 		}
 		batt_esr_notify_discontinuity(st);
 		st->compensated = false;
+		st->comp_clamped = false;
 		st->v_comp = v_in;
 		st->status_flags |= !i_valid ? BATT_ESR_STATUS_INVALID_CURRENT : BATT_ESR_STATUS_DISCONTINUITY;
 		if (st->est_valid) {
@@ -361,11 +385,8 @@ float batt_esr_step_can(batt_esr_state_t *st, float v_in, float i_batt, float dt
 		update_ewls_stats(st, v_in, i_batt, dt, can_mode);
 	}
 
-	const float v_ref = estimate_unsagged_ref(st, v_in);
-	float r_eff = active_resistance(st);
-	utils_truncate_number(&r_eff, 0.0f, batt_esr_max_ohm(v_ref));
-	st->compensated = (r_eff > 0.0f);
-	st->v_comp = compensate_with_ref(st, v_in, i_batt, v_ref);
+	const float v_ref = voltage_ref_baseline(st, v_in);
+	st->v_comp = compensate_with_ref(st, v_in, i_batt, v_ref, &st->compensated, &st->comp_clamped);
 
 	if (st->est_valid) {
 		st->status_flags |= BATT_ESR_STATUS_EST_VALID;
@@ -375,6 +396,9 @@ float batt_esr_step_can(batt_esr_state_t *st, float v_in, float i_batt, float dt
 	}
 	if (st->compensated) {
 		st->status_flags |= BATT_ESR_STATUS_COMPENSATED;
+	}
+	if (st->comp_clamped) {
+		st->status_flags |= BATT_ESR_STATUS_COMP_CLAMPED;
 	}
 
 	return st->v_comp;
