@@ -108,15 +108,17 @@ typedef struct {
 	float v_ocv_est;
 	float i_batt_tot;
 	float r_learned_ohm;
-	float r_applied_ohm;
+	// Resistance selected for compensation before the voltage-compensation clamp.
+	float r_selected_ohm;
 	float r_uncertainty_proxy_ohm;
 	float r_sq;
-	float age_s;
+	float time_since_fit_s;
 	bool est_valid;
 	bool esr_override;
 	bool v_valid;
 	bool i_valid;
 	bool meas_valid;
+	// True when the OCV estimate is supported by a valid, unclamped ESR model.
 	bool ocv_valid;
 	bool compensated;
 	uint32_t status_flags;
@@ -156,6 +158,7 @@ float mc_interface_get_battery_wh_tot(void);
 void mc_interface_get_batt_soc_status(mc_batt_soc_status_t *out);
 void mc_interface_batt_esr_reset(void);
 float mc_interface_batt_esr_set_override(bool enable, float r_ohm);
+bool mc_interface_batt_conf_is_owner(void);
 void mc_interface_refresh_batt_conf(void);
 void mc_interface_batt_soc_set_mode(mc_batt_soc_mode_t mode);
 mc_batt_soc_mode_t mc_interface_batt_soc_get_mode(void);

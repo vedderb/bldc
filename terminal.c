@@ -113,21 +113,21 @@ static __attribute__((noinline)) void cmd_batt_soc(int argc, char **argv) {
 		commands_printf("I_batt_tot : %.2f A%s", (double)st.i_batt_tot,
 				st.i_valid ? "" : " (INVALID)");
 		if (st.esr_override) {
-			commands_printf("R_esr      : %.1f mOhm (override; learned %.1f +- %.1f mOhm, auto %s, R2=%.2f, age %.1fs, %lu upd)",
-					(double)(st.r_applied_ohm * 1e3f),
+			commands_printf("R_selected : %.1f mOhm (override; learned %.1f +- %.1f mOhm, auto %s, R2=%.2f, fit age %.1fs, %lu upd)",
+				(double)(st.r_selected_ohm * 1e3f),
 					(double)(st.r_learned_ohm * 1e3f),
 					(double)(st.r_uncertainty_proxy_ohm * 1e3f),
 					st.est_valid ? "valid" : "learning",
 					(double)st.r_sq,
-					(double)st.age_s,
+					(double)st.time_since_fit_s,
 					(unsigned long)st.esr_updates);
 		} else {
-			commands_printf("R_esr      : %.1f +- %.1f mOhm (auto %s, R2=%.2f, age %.1fs, %lu upd)",
+			commands_printf("R_learned : %.1f +- %.1f mOhm (auto %s, R2=%.2f, fit age %.1fs, %lu upd)",
 					(double)(st.r_learned_ohm * 1e3f),
 					(double)(st.r_uncertainty_proxy_ohm * 1e3f),
 					st.est_valid ? "valid" : "learning",
 					(double)st.r_sq,
-					(double)st.age_s,
+					(double)st.time_since_fit_s,
 					(unsigned long)st.esr_updates);
 		}
 		commands_printf("Status     : 0x%03lx%s%s%s",
@@ -201,8 +201,8 @@ static __attribute__((noinline)) void cmd_batt_soc(int argc, char **argv) {
 			float r_mohm = -1.0f;
 			char extra = 0;
 			if (sscanf(argv[3], "%f %c", &r_mohm, &extra) == 1 && isfinite(r_mohm) && r_mohm >= 0.0f) {
-				const float applied_ohm = mc_interface_batt_esr_set_override(true, r_mohm * 1e-3f);
-				commands_printf("ESR override: %.1f mOhm\n", (double)(applied_ohm * 1e3f));
+				const float requested_ohm = mc_interface_batt_esr_set_override(true, r_mohm * 1e-3f);
+				commands_printf("ESR override requested: %.1f mOhm\n", (double)(requested_ohm * 1e3f));
 			} else {
 				cmd_batt_soc_help();
 			}

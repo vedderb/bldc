@@ -23,6 +23,7 @@
 
 #include "batt_esr.h"
 #include "utils_math.h"
+#include <float.h>
 #include <math.h>
 #include <string.h>
 
@@ -44,9 +45,18 @@ static float exact_alpha(float tau_s, float dt) {
 	return 1.0f - expf(-x);
 }
 
-static void advance_age(batt_esr_state_t *st, float dt) {
+static void advance_fit_age(batt_esr_state_t *st, float dt) {
 	if (isfinite(dt) && dt > 0.0f) {
-		st->age_s += (double)dt;
+		if (dt >= 4294967.0f) {
+			st->time_since_fit_ms = UINT32_MAX;
+		} else {
+			const uint32_t dt_ms = (uint32_t)(dt * 1000.0f);
+			if (UINT32_MAX - st->time_since_fit_ms < dt_ms) {
+				st->time_since_fit_ms = UINT32_MAX;
+			} else {
+				st->time_since_fit_ms += dt_ms;
+			}
+		}
 	}
 }
 
@@ -80,12 +90,27 @@ float batt_esr_max_ohm(float v_ref) {
 	return (r > BATT_ESR_MIN_OHM_BOUND) ? r : BATT_ESR_MIN_OHM_BOUND;
 }
 
+static uint32_t build_status_flags(const batt_esr_state_t *st, uint32_t event_flags) {
+	uint32_t flags = event_flags;
+	if (!st->v_valid) flags |= BATT_ESR_STATUS_INVALID_VOLTAGE;
+	if (!st->i_valid) flags |= BATT_ESR_STATUS_INVALID_CURRENT;
+	if (st->meas_valid) flags |= BATT_ESR_STATUS_MEAS_VALID;
+	if (st->est_valid) flags |= BATT_ESR_STATUS_EST_VALID;
+	if (st->override_enabled) flags |= BATT_ESR_STATUS_OVERRIDE;
+	if (st->compensated) flags |= BATT_ESR_STATUS_COMPENSATED;
+	if (st->comp_clamped) flags |= BATT_ESR_STATUS_COMP_CLAMPED;
+	if (st->low_excitation) flags |= BATT_ESR_STATUS_LOW_EXCITATION;
+	if (st->poor_fit) flags |= BATT_ESR_STATUS_POOR_FIT;
+	return flags;
+}
+
 void batt_esr_init(batt_esr_state_t *st) {
 	if (!st) {
 		return;
 	}
 	memset(st, 0, sizeof(*st));
 	st->low_excitation = true;
+	st->status_flags = build_status_flags(st, BATT_ESR_STATUS_NONE);
 }
 
 void batt_esr_reset(batt_esr_state_t *st) {
@@ -98,6 +123,7 @@ void batt_esr_reset(batt_esr_state_t *st) {
 	st->low_excitation = true;
 	st->override_enabled = override_enabled;
 	st->r_override_ohm = r_override_ohm;
+	st->status_flags = build_status_flags(st, BATT_ESR_STATUS_NONE);
 }
 
 void batt_esr_apply_ctrl(batt_esr_state_t *st, batt_esr_ctrl_sync_t *cur,
@@ -170,8 +196,21 @@ float batt_esr_get_r_squared(const batt_esr_state_t *st) {
 	return st ? st->r_sq : 0.0f;
 }
 
-float batt_esr_get_age_s(const batt_esr_state_t *st) {
-	return st ? (float)st->age_s : 0.0f;
+float batt_esr_get_time_since_fit_s(const batt_esr_state_t *st) {
+	return st ? (float)st->time_since_fit_ms * 0.001f : 0.0f;
+}
+
+void batt_esr_voltage_estimate_step(float *estimate, bool *seeded, float voltage, float alpha) {
+	if (!estimate || !seeded || !isfinite(voltage) || voltage <= 0.0f ||
+			!isfinite(alpha) || alpha <= 0.0f || alpha > 1.0f) {
+		return;
+	}
+	if (!*seeded) {
+		*estimate = voltage;
+		*seeded = true;
+	} else {
+		*estimate += alpha * (voltage - *estimate);
+	}
 }
 
 static float compensate_with_ref(const batt_esr_state_t *st, float v_in, float i_batt, float v_ref,
@@ -236,7 +275,7 @@ float batt_esr_compensate(const batt_esr_state_t *st, float v_in, float i_batt) 
 	return compensate_with_ref(st, v_in, i_batt, voltage_ref_baseline(st, v_in), NULL, NULL);
 }
 
-static void update_ewls_stats(batt_esr_state_t *st, float v_in, float i_batt, float dt,
+static bool update_ewls_stats(batt_esr_state_t *st, float v_in, float i_batt, float dt,
 		bool can_mode) {
 	const float tau_fast = can_mode ? BATT_ESR_CAN_TAU_FAST_S : BATT_ESR_TAU_FAST_S;
 	const float tau_slow = can_mode ? BATT_ESR_CAN_TAU_SLOW_S : BATT_ESR_TAU_SLOW_S;
@@ -262,17 +301,15 @@ static void update_ewls_stats(batt_esr_state_t *st, float v_in, float i_batt, fl
 		st->filter_valid = false;
 		st->poor_fit = true;
 		st->low_excitation = true;
-		advance_age(st, dt);
-		return;
+		return false;
 	}
 
 	const float floor2 = BATT_ESR_EX_FLOOR_A * BATT_ESR_EX_FLOOR_A;
 	const bool active = (st->x2_env > floor2) || (xx > floor2);
 
 	if (!active) {
-		advance_age(st, dt);
 		st->low_excitation = true;
-		return;
+		return true;
 	}
 
 	const float forget = 1.0f - exact_alpha(BATT_ESR_MEM_TAU_S, dt);
@@ -288,15 +325,13 @@ static void update_ewls_stats(batt_esr_state_t *st, float v_in, float i_batt, fl
 		st->filter_valid = false;
 		st->poor_fit = true;
 		st->low_excitation = true;
-		advance_age(st, dt);
-		return;
+		return false;
 	}
 
-	if (st->w_ex < (2.0f * tau_slow) || st->s_ii <= BATT_ESR_MIN_EX_ENERGY_A2S ||
+	if (st->w_ex < BATT_ESR_MIN_WINDOW_S || st->s_ii <= BATT_ESR_MIN_EX_ENERGY_A2S ||
 			st->s_vv <= 1e-8f) {
-		advance_age(st, dt);
 		st->low_excitation = true;
-		return;
+		return true;
 	}
 
 	st->low_excitation = false;
@@ -332,10 +367,9 @@ static void update_ewls_stats(batt_esr_state_t *st, float v_in, float i_batt, fl
 		st->r_sq = r2_cand;
 		st->est_valid = true;
 		st->poor_fit = false;
-		st->age_s = 0.0;
+		st->time_since_fit_ms = 0U;
 		st->update_count++;
 	} else {
-		advance_age(st, dt);
 		st->poor_fit = true;
 		const bool contradicted = (st->s_iv <= 0.0f) || (r2_cand < BATT_ESR_CONTRA_R2) ||
 				!isfinite(r_cand) || (r_cand > r_max);
@@ -346,6 +380,7 @@ static void update_ewls_stats(batt_esr_state_t *st, float v_in, float i_batt, fl
 			st->r_sq = r2_cand;
 		}
 	}
+	return true;
 }
 
 float batt_esr_step_can(batt_esr_state_t *st, float v_in, float i_batt, float dt, bool can_mode) {
@@ -355,79 +390,42 @@ float batt_esr_step_can(batt_esr_state_t *st, float v_in, float i_batt, float dt
 	}
 
 	const bool dt_valid = isfinite(dt) && dt > 0.0f;
-	const bool i_valid = isfinite(i_batt);
+	// Keep even the first post-reset sample inside the range whose squared excursion
+	// and voltage-current products remain representable as finite floats.
+	const bool i_valid = isfinite(i_batt) && fabsf(i_batt) <= (0.5f * sqrtf(FLT_MAX));
 	st->status_flags = BATT_ESR_STATUS_NONE;
 	st->v_valid = v_valid;
 	st->i_valid = i_valid;
-
-	if (!v_valid) {
-		if (dt_valid) {
-			advance_age(st, dt);
-		}
-		batt_esr_notify_discontinuity(st);
-		st->meas_valid = false;
-		st->compensated = false;
-		st->comp_clamped = false;
-		st->v_comp = 0.0f;
-		st->status_flags = BATT_ESR_STATUS_INVALID_VOLTAGE;
-		if (!i_valid) {
-			st->status_flags |= BATT_ESR_STATUS_INVALID_CURRENT;
-		}
-		if (st->est_valid) {
-			st->status_flags |= BATT_ESR_STATUS_EST_VALID;
-		}
-		if (st->override_enabled) {
-			st->status_flags |= BATT_ESR_STATUS_OVERRIDE;
-		}
-		if (st->low_excitation) {
-			st->status_flags |= BATT_ESR_STATUS_LOW_EXCITATION;
-		}
-		if (st->poor_fit) {
-			st->status_flags |= BATT_ESR_STATUS_POOR_FIT;
-		}
-		return 0.0f;
+	if (dt_valid) {
+		advance_fit_age(st, dt);
 	}
 
-	if (!i_valid || !dt_valid) {
-		if (dt_valid) {
-			advance_age(st, dt);
-		}
+	if (!v_valid || !i_valid || !dt_valid) {
 		batt_esr_notify_discontinuity(st);
 		st->meas_valid = false;
 		st->compensated = false;
 		st->comp_clamped = false;
-		st->v_comp = v_in;
-		st->status_flags = !i_valid ? BATT_ESR_STATUS_INVALID_CURRENT :
-				(BATT_ESR_STATUS_MEAS_VALID | BATT_ESR_STATUS_DISCONTINUITY);
-		if (st->est_valid) {
-			st->status_flags |= BATT_ESR_STATUS_EST_VALID;
-		}
-		if (st->override_enabled) {
-			st->status_flags |= BATT_ESR_STATUS_OVERRIDE;
-		}
-		if (st->low_excitation) {
-			st->status_flags |= BATT_ESR_STATUS_LOW_EXCITATION;
-		}
-		if (st->poor_fit) {
-			st->status_flags |= BATT_ESR_STATUS_POOR_FIT;
-		}
-		return v_in;
+		st->v_comp = v_valid ? v_in : 0.0f;
+		const uint32_t events = (v_valid && i_valid) ? BATT_ESR_STATUS_DISCONTINUITY :
+				BATT_ESR_STATUS_NONE;
+		st->status_flags = build_status_flags(st, events);
+		return st->v_comp;
 	}
 
 	st->meas_valid = true;
 	st->status_flags = BATT_ESR_STATUS_MEAS_VALID;
 
+	bool sample_ok = true;
+	uint32_t event_flags = BATT_ESR_STATUS_NONE;
 	if (!st->filter_valid || dt > BATT_ESR_DT_MAX_S || st->holdoff_s > 0.0f) {
 		if (st->holdoff_s > 0.0f) {
 			st->holdoff_s -= dt;
 			if (st->holdoff_s < 0.0f) {
 				st->holdoff_s = 0.0f;
 			}
-			advance_age(st, dt);
-			st->status_flags |= BATT_ESR_STATUS_DISCONTINUITY;
+			event_flags |= BATT_ESR_STATUS_DISCONTINUITY;
 		} else if (dt > BATT_ESR_DT_MAX_S) {
-			advance_age(st, dt);
-			st->status_flags |= BATT_ESR_STATUS_DISCONTINUITY;
+			event_flags |= BATT_ESR_STATUS_DISCONTINUITY;
 		}
 		st->low_excitation = true;
 		st->v_fast = v_in;
@@ -437,30 +435,23 @@ float batt_esr_step_can(batt_esr_state_t *st, float v_in, float i_batt, float dt
 		st->x2_env = 0.0f;
 		st->filter_valid = true;
 	} else {
-		update_ewls_stats(st, v_in, i_batt, dt, can_mode);
+		if (!update_ewls_stats(st, v_in, i_batt, dt, can_mode)) {
+			sample_ok = false;
+			event_flags |= BATT_ESR_STATUS_DISCONTINUITY;
+		}
 	}
 
-	const float v_ref = voltage_ref_baseline(st, v_in);
-	st->v_comp = compensate_with_ref(st, v_in, i_batt, v_ref, &st->compensated, &st->comp_clamped);
-
-	if (st->est_valid) {
-		st->status_flags |= BATT_ESR_STATUS_EST_VALID;
+	st->meas_valid = sample_ok;
+	if (sample_ok) {
+		const float v_ref = voltage_ref_baseline(st, v_in);
+		st->v_comp = compensate_with_ref(st, v_in, i_batt, v_ref,
+				&st->compensated, &st->comp_clamped);
+	} else {
+		st->compensated = false;
+		st->comp_clamped = false;
+		st->v_comp = v_in;
 	}
-	if (st->override_enabled) {
-		st->status_flags |= BATT_ESR_STATUS_OVERRIDE;
-	}
-	if (st->compensated) {
-		st->status_flags |= BATT_ESR_STATUS_COMPENSATED;
-	}
-	if (st->comp_clamped) {
-		st->status_flags |= BATT_ESR_STATUS_COMP_CLAMPED;
-	}
-	if (st->low_excitation) {
-		st->status_flags |= BATT_ESR_STATUS_LOW_EXCITATION;
-	}
-	if (st->poor_fit) {
-		st->status_flags |= BATT_ESR_STATUS_POOR_FIT;
-	}
+	st->status_flags = build_status_flags(st, event_flags);
 
 	return st->v_comp;
 }
