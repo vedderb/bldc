@@ -46,11 +46,11 @@
 // Private variables
 static volatile bool m_dccal_done = false;
 static volatile bool m_init_done = false;
-static volatile motor_all_state_t m_motor_1;
+FOC_CCMRAM static volatile motor_all_state_t m_motor_1;
 #ifdef HW_HAS_DUAL_MOTORS
-static volatile motor_all_state_t m_motor_2;
+FOC_CCMRAM static volatile motor_all_state_t m_motor_2;
 #endif
-static volatile int m_isr_motor = 0;
+FOC_CCMRAM static volatile int m_isr_motor;
 
 // Private functions
 static void control_current(motor_all_state_t *motor, float dt);
@@ -62,7 +62,7 @@ static __attribute__((noinline)) void control_loop(motor_all_state_t *motor_now,
 static void stop_pwm_hw(motor_all_state_t *motor);
 
 // Parts of the control loop that are rarely used. They are not inlined, so that the
-// path that is used all the time stays small.
+// path that is used all the time stays small. That path runs from RAM, these stay in flash.
 static __attribute__((noinline)) void start_pwm_hw(motor_all_state_t *motor);
 static __attribute__((noinline)) void full_brake_hw(motor_all_state_t *motor);
 static __attribute__((noinline)) void control_loop_off(motor_all_state_t *motor_now, float dt,
@@ -2932,7 +2932,7 @@ void mcpwm_foc_tim_sample_int_handler(void) {
 	}
 }
 
-void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
+FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	(void)p;
 	(void)flags;
 
@@ -3060,7 +3060,7 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	control_loop(motor_now, is_second_motor, is_v7);
 }
 
-static void control_loop(motor_all_state_t *motor_now,
+FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		bool is_second_motor, bool is_v7) {
 	mc_configuration *conf_now = motor_now->m_conf;
 	motor_state_t *state_now = &motor_now->m_motor_state;
@@ -4306,7 +4306,7 @@ static THD_FUNCTION(pid_thread, arg) {
  * @param dt
  * The time step in seconds.
  */
-static void control_current(motor_all_state_t *motor, float dt) {
+FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	motor_state_t *state_m = &motor->m_motor_state;
 	mc_configuration *conf_now = motor->m_conf;
 
@@ -4529,7 +4529,7 @@ static void control_current(motor_all_state_t *motor, float dt) {
  * Add the HFI voltage pulse of this sample to the modulation and evaluate the current response
  * to the previous one. Called from control_current while HFI is active.
  */
-static void hfi_inject(motor_all_state_t *motor, float dt, float voltage_normalize) {
+FOC_ICODERAM static void hfi_inject(motor_all_state_t *motor, float dt, float voltage_normalize) {
 	motor_state_t *state_m = &motor->m_motor_state;
 	const mc_configuration *conf_now = motor->m_conf;
 	hfi_state_t *hfi = &motor->m_hfi;

@@ -87,7 +87,7 @@
  */
 
 #ifdef FOC_PROFILE_EN
-foc_profile g_foc_profile;
+FOC_CCMRAM foc_profile g_foc_profile;
 #endif
 
 __attribute__((section(".noinit"))) CrashInfo crash_info;
@@ -290,6 +290,46 @@ static bool should_reset_config(void) {
 	return res;
 }
 
+/**
+ * Clear the variables of the motor control interrupt that are not in .bss and set up
+ * the code that runs from RAM, see FOC_ICODERAM in conf_general.h.
+ *
+ * The code is linked to run at address 0 and up. After reset that is where the flash is
+ * mapped, here the main RAM is mapped there instead. Instructions are then fetched from
+ * the RAM over the instruction bus, the same way as from flash but without wait states.
+ * Running at the normal RAM address (0x20000000) would use the slower system bus.
+ *
+ * Nothing else uses the mapping at address 0: the vector table is set to the address of
+ * the flash before the mapping changes, and flash_helper_jump_to_bootloader maps the
+ * flash back.
+ */
+static void foc_memory_init(void) {
+	extern uint8_t __icoderam_start__[], __icoderam_end__[], __icoderam_load__[];
+	extern uint8_t __sram2_dma_start__[], __sram2_dma_end__[];
+	extern uint8_t __ram4_clear_start__[], __ram4_clear_end__[];
+
+	memset(__sram2_dma_start__, 0, __sram2_dma_end__ - __sram2_dma_start__);
+	memset(__ram4_clear_start__, 0, __ram4_clear_end__ - __ram4_clear_start__);
+
+	// Nothing runs from RAM with HW_FOC_ISR_IN_FLASH
+	const size_t icoderam_size = __icoderam_end__ - __icoderam_start__;
+	if (icoderam_size == 0) {
+		return;
+	}
+
+	// The code is linked to address 0, but it is written through the normal address of the RAM
+	uint8_t *ram = (uint8_t*)SRAM1_BASE + (uintptr_t)__icoderam_start__;
+	memcpy(ram, __icoderam_load__, icoderam_size);
+
+	__disable_irq();
+	SCB->VTOR = FLASH_BASE;
+	RCC_APB2PeriphClockCmd(RCC_APB2Periph_SYSCFG, ENABLE);
+	SYSCFG_MemoryRemapConfig(SYSCFG_MemoryRemap_SRAM);
+	__DSB();
+	__ISB();
+	__enable_irq();
+}
+
 int main(void) {
 	if (crash_info.magic != CRASH_INFO_MAGIC) {
 		// Erase the struct when the contents did not survive: first power-up
@@ -320,6 +360,10 @@ int main(void) {
 #ifdef HW_HAS_DRV8313
 	INIT_BR();
 #endif
+
+	// After halInit, which resets SYSCFG, and before anything uses the motor control
+	// code or its variables.
+	foc_memory_init();
 
 	HW_EARLY_INIT();
 

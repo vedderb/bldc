@@ -377,7 +377,8 @@ static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_stat
 
 // See http://cas.ensmp.fr/~praly/Telechargement/Journaux/2010-IEEE_TPEL-Lee-Hong-Nam-Ortega-Praly-Astolfi.pdf
 //
-// This one is not small, so the compiler has to be told to inline it.
+// This one is not small, so the compiler has to be told to inline it. Otherwise it
+// would be a function in flash that the control loop calls from RAM.
 static inline __attribute__((always_inline)) void foc_observer_update(float v_alpha, float v_beta,
 		float i_alpha, float i_beta, float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
 

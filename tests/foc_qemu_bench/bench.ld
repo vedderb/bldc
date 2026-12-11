@@ -23,6 +23,9 @@ SECTIONS
     {
         *(.text)
         *(.text.*)
+        /* The bench runs this code from flash, so its cycle estimate is for flash */
+        *(.icoderam)
+        *(.icoderam.*)
         *(.rodata)
         *(.rodata.*)
         *(.glue_7t)
@@ -58,6 +61,10 @@ SECTIONS
         _sbss = .;
         *(.bss)
         *(.bss.*)
+        *(.sram2_dma)
+        *(.sram2_dma.*)
+        *(.ram4_clear)
+        *(.ram4_clear.*)
         *(COMMON)
         . = ALIGN(4);
         _ebss = .;

@@ -270,6 +270,12 @@ void flash_helper_jump_to_bootloader(void) {
 
 	chSysDisable();
 
+	// Map the flash back to address 0, see foc_memory_init in main.c
+	SYSCFG_MemoryRemapConfig(SYSCFG_MemoryRemap_Flash);
+	SCB->VTOR = 0;
+	__DSB();
+	__ISB();
+
 	pFunction jump_to_bootloader;
 
 	// Variable that will be loaded with the start address of the application

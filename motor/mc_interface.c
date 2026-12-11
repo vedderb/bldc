@@ -54,9 +54,9 @@
 #define INPUT_VOLTAGE_CUTOFF_HZ	45.0
 
 // Global variables
-volatile uint16_t ADC_Value[HW_ADC_CHANNELS + HW_ADC_CHANNELS_EXTRA];
-volatile float ADC_curr_norm_value[6];
-volatile float ADC_curr_raw[6];
+FOC_SRAM2_DMA volatile uint16_t ADC_Value[HW_ADC_CHANNELS + HW_ADC_CHANNELS_EXTRA];
+FOC_CCMRAM volatile float ADC_curr_norm_value[6];
+FOC_CCMRAM volatile float ADC_curr_raw[6];
 
 typedef struct {
 	mc_configuration m_conf;
@@ -105,9 +105,9 @@ typedef struct {
 } motor_if_state_t;
 
 // Private variables
-static volatile motor_if_state_t m_motor_1;
+FOC_CCMRAM static volatile motor_if_state_t m_motor_1;
 #ifdef HW_HAS_DUAL_MOTORS
-static volatile motor_if_state_t m_motor_2;
+FOC_CCMRAM static volatile motor_if_state_t m_motor_2;
 #endif
 
 // Sampling variables
@@ -131,16 +131,16 @@ typedef struct {
 
 __attribute__((section(".ram4"))) static volatile adc_sample_t m_samples[ADC_SAMPLE_MAX_LEN];
 
-static volatile int m_sample_len;
-static volatile int m_sample_int;
-static volatile bool m_sample_raw;
-static volatile debug_sampling_mode m_sample_mode;
-static volatile debug_sampling_mode m_sample_mode_last;
+FOC_CCMRAM static volatile int m_sample_len;
+FOC_CCMRAM static volatile int m_sample_int;
+FOC_CCMRAM static volatile bool m_sample_raw;
+FOC_CCMRAM static volatile debug_sampling_mode m_sample_mode;
+FOC_CCMRAM static volatile debug_sampling_mode m_sample_mode_last;
 static volatile int m_sample_offset_last;
-static volatile int m_sample_now;
-static volatile int m_sample_trigger;
+FOC_CCMRAM static volatile int m_sample_now;
+FOC_CCMRAM static volatile int m_sample_trigger;
 static volatile float m_last_adc_duration_sample;
-static volatile bool m_sample_is_second_motor;
+FOC_CCMRAM static volatile bool m_sample_is_second_motor;
 static volatile gnss_data m_gnss = {0};
 static volatile bool m_wheel_speed_override = false;
 static volatile float m_wheel_speed_override_value = 0.0;
@@ -163,7 +163,7 @@ static volatile motor_if_state_t *motor_now(void);
 static void send_sample_block(int ind, int offset);
 
 // Function pointers
-static void(*pwn_done_func)(void) = 0;
+FOC_CCMRAM static void(*pwn_done_func)(void);
 static void(* volatile send_func_sample)(unsigned char *data, unsigned int len) = 0;
 
 // Threads
@@ -1918,7 +1918,7 @@ void mc_interface_fault_stop(mc_fault_code fault, bool is_second_motor, bool is_
 
 // The optimize pragma above disables -falign-functions=16 for the whole file,
 // even after pop_options. Align the hot functions explicitly.
-__attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor, float dt) {
+FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor, float dt) {
 	FOC_PROFILE_LINE_FINE()
 	ledpwm_update_pwm();
 	FOC_PROFILE_LINE_FINE()
@@ -1938,7 +1938,7 @@ __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor
 
 	// Check for faults that should stop the motor
 
-	static float wrong_voltage_integrator = 0.0;
+	FOC_CCMRAM static float wrong_voltage_integrator;
 	float voltage_diff_now = 0.0;
 
 	if (input_voltage < conf_now->l_min_vin) {

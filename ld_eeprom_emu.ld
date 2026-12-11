@@ -190,6 +190,31 @@ SECTIONS
         PROVIDE(_edata = .);
     } > DATA_RAM AT > flash2
 
+    /* Code that runs from RAM, see FOC_ICODERAM and foc_memory_init. It is in SRAM1
+       after .data, where .icoderam_sram reserves the space, but linked to the
+       addresses where it runs: SRAM1 mapped to address 0. */
+    __icoderam_sram_start__ = ALIGN(_edata, 16);
+    .icoderam (__icoderam_sram_start__ - ORIGIN(ram1)) : AT(ALIGN(LOADADDR(.data) + SIZEOF(.data), 4)) ALIGN(16)
+    {
+        PROVIDE(__icoderam_start__ = .);
+        *(.icoderam)
+        *(.icoderam.*)
+        . = ALIGN(4);
+        PROVIDE(__icoderam_end__ = .);
+    }
+    PROVIDE(__icoderam_load__ = LOADADDR(.icoderam));
+
+    .icoderam_sram __icoderam_sram_start__ (NOLOAD) : ALIGN(16)
+    {
+        . += SIZEOF(.icoderam);
+        . = ALIGN(4);
+    } > DATA_RAM
+
+    ASSERT(__icoderam_sram_start__ + SIZEOF(.icoderam) <= ORIGIN(ram1) + LENGTH(ram1),
+           ".icoderam does not fit in SRAM1")
+    ASSERT(LOADADDR(.icoderam) + SIZEOF(.icoderam) <= ORIGIN(flash2) + LENGTH(flash2),
+           ".icoderam does not fit in flash2")
+
     .bss : ALIGN(4)
     {
         . = ALIGN(4);
@@ -254,6 +279,12 @@ SECTIONS
         *(.ram4)
         *(.ram4.*)
         . = ALIGN(4);
+        /* Cleared at boot, see FOC_CCMRAM */
+        __ram4_clear_start__ = .;
+        *(.ram4_clear)
+        *(.ram4_clear.*)
+        . = ALIGN(4);
+        __ram4_clear_end__ = .;
         __ram4_free__ = .;
     } > ram4
     
@@ -289,9 +320,30 @@ SECTIONS
         . = ALIGN(4);
         __ram7_free__ = .;
     } > ram7
+
+    /* The end of ram0 is in SRAM2, which is on another bus slave than SRAM1 where
+       .icoderam is. What the motor control interrupt reads and writes here does not
+       wait for its instruction fetches. */
+    __sram2_dma_size__ = 128;
+
+    /* Small variables that are written with DMA, see FOC_SRAM2_DMA */
+    .sram2_dma (ORIGIN(ram0) + LENGTH(ram0) - __sram2_dma_size__) (NOLOAD) : AT(ADDR(.sram2_dma)) ALIGN(4)
+    {
+        . = ALIGN(4);
+        __sram2_dma_start__ = .;
+        *(.sram2_dma)
+        *(.sram2_dma.*)
+        . = ALIGN(4);
+        __sram2_dma_end__ = .;
+    }
+
+    ASSERT(__sram2_dma_end__ <= ORIGIN(ram0) + LENGTH(ram0),
+           ".sram2_dma is larger than __sram2_dma_size__")
+    ASSERT(__ram0_free__ <= __sram2_dma_start__,
+           "ram0 is full")
 }
 
 /* Heap default boundaries, it is defaulted to be the non-used part
-   of ram0 region.*/
+   of ram0 region below .sram2_dma.*/
 __heap_base__   = __ram0_free__;
-__heap_end__    = __ram0_end__;
+__heap_end__    = __sram2_dma_start__;
