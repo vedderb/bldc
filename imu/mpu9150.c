@@ -41,6 +41,7 @@ typedef struct {
 	uint8_t mag_cnt;       // decimation counter for the magnetometer
 	int16_t mag_raw[3];    // last magnetometer reading, reused between refreshes
 	bool use_magnetometer;
+	bool configured;
 } mpu_state_t;
 
 static mpu_state_t m_state;
@@ -90,6 +91,7 @@ static bool get_raw_mag(imu_device_t *dev, int16_t *mag) {
 
 static void reset_init_mpu(imu_device_t *dev) {
 	mpu_state_t *st = dev->priv;
+	st->configured = false;
 
 	transport_recover(dev->transport);
 
@@ -113,6 +115,7 @@ static void reset_init_mpu(imu_device_t *dev) {
 	if (ok && st->use_magnetometer) {
 		write_reg(dev, dev->dev_addr, MPU9150_INT_PIN_CFG, 0x02);
 	}
+	st->configured = ok;
 }
 
 static bool configure(imu_device_t *dev, IMU_FILTER filter, bool use_mag) {
@@ -127,7 +130,9 @@ static bool configure(imu_device_t *dev, IMU_FILTER filter, bool use_mag) {
 	reset_init_mpu(dev);
 
 	uint8_t who = 0;
-	read_reg(dev, dev->dev_addr, MPU9150_WHO_AM_I, &who, 1);
+	if (!st->configured || !read_reg(dev, dev->dev_addr, MPU9150_WHO_AM_I, &who, 1)) {
+		return false;
+	}
 	switch (who) {
 	case 0x68: dev->variant = "9150"; return true; // shared with the MPU-6050 die
 	case 0x71: dev->variant = "9250"; return true;
@@ -141,7 +146,7 @@ static bool read_sample(imu_device_t *dev, float accel[3], float gyro[3], float 
 	mpu_state_t *st = dev->priv;
 	int16_t raw[6];
 
-	if (!get_raw_accel_gyro(dev, raw)) {
+	if (!st->configured || !get_raw_accel_gyro(dev, raw)) {
 		return false;
 	}
 
