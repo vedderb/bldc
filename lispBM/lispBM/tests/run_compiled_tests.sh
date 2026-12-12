@@ -62,9 +62,9 @@ fi
 # branch), the on-device compiler, which the bc-compile tests use, and
 # coverage, so the release report includes the bytecode evaluator.
 if [[ "$(uname -s)" == "Darwin" ]]; then
-    MAKE_FEATURES="coverage 64 compiler"
+    MAKE_FEATURES="coverage 64 compiler compiler-lite"
 else
-    MAKE_FEATURES="coverage compiler"
+    MAKE_FEATURES="coverage compiler compiler-lite"
 fi
 cd ../repl
 make clean

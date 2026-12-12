@@ -40,6 +40,7 @@
 
 #include "extensions/array_extensions.h"
 #include "extensions/bc_compile_extensions.h"
+#include "extensions/bc_lite_extensions.h"
 #include "extensions/string_extensions.h"
 #include "extensions/math_extensions.h"
 #include "extensions/runtime_extensions.h"
@@ -1886,6 +1887,9 @@ int init_exts(void) {
   lbm_dyn_lib_init();
 #ifdef LBM_USE_BC_COMPILER
   lbm_bc_compile_extensions_init();
+#endif
+#ifdef LBM_USE_BC_LITE
+  lbm_bc_lite_extensions_init();
 #endif
   lbm_ttf_extensions_init();
   lbm_random_extensions_init();

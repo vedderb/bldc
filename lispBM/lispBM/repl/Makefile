@@ -85,6 +85,12 @@ ifneq (,$(filter compiler,$(FEATURES)))
 	REPL_SRC += $(LISPBM_BC_COMPILER_SRC)
 endif
 
+# Small on-device compiler: bc-lite-compile, bc-lite-compile-reason
+ifneq (,$(filter compiler-lite,$(FEATURES)))
+	LBMFLAGS += -DLBM_USE_BC_LITE
+	REPL_SRC += $(LISPBM_BC_LITE_SRC)
+endif
+
 # Coverage build or regular
 ifneq (,$(filter coverage,$(FEATURES)))
 	CCFLAGS += -g -coverage -O0 -Wall -Wconversion -Wsign-compare -pedantic -std=c11 $(LBMFLAGS)
