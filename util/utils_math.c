@@ -97,30 +97,6 @@ float utils_avg_angles_rad_fast(float *angles, float *weights, int angles_num) {
 }
 
 /**
- * Interpolate two angles in radians and normalize the result to
- * -pi to pi.
- *
- * @param a1
- * The first angle
- *
- * @param a2
- * The second angle
- *
- * @param weight_a1
- * The weight of the first angle. If this is 1.0 the result will
- * be a1 and if it is 0.0 the result will be a2.
- *
- */
-float utils_interpolate_angles_rad(float a1, float a2, float weight_a1) {
-	while ((a1 - a2) > M_PI) a2 += 2.0 * M_PI;
-	while ((a2 - a1) > M_PI) a1 += 2.0 * M_PI;
-
-	float res = a1 * weight_a1 + a2 * (1.0 - weight_a1);
-	utils_norm_angle_rad(&res);
-	return res;
-}
-
-/**
  * Get the middle value of three values
  *
  * @param a
@@ -176,43 +152,6 @@ int utils_middle_of_3_int(int a, int b, int c) {
 	return middle;
 }
 
-/**
- * Fast atan2
- *
- * See http://www.dspguru.com/dsp/tricks/fixed-point-atan2-with-self-normalization
- *
- * @param y
- * y
- *
- * @param x
- * x
- *
- * @return
- * The angle in radians
- */
-float utils_fast_atan2(float y, float x) {
-	float abs_y = fabsf(y) + 1e-20; // kludge to prevent 0/0 condition
-	float angle;
-
-	if (x >= 0) {
-		float r = (x - abs_y) / (x + abs_y);
-		float rsq = r * r;
-		angle = ((0.1963 * rsq) - 0.9817) * r + (M_PI / 4.0);
-	} else {
-		float r = (x + abs_y) / (abs_y - x);
-		float rsq = r * r;
-		angle = ((0.1963 * rsq) - 0.9817) * r + (3.0 * M_PI / 4.0);
-	}
-
-	UTILS_NAN_ZERO(angle);
-
-	if (y < 0) {
-		return(-angle);
-	} else {
-		return(angle);
-	}
-}
-
 float utils_fast_sin(float angle) {
 	while (angle < -M_PI) {
 		angle += 2.0 * M_PI;
@@ -222,15 +161,7 @@ float utils_fast_sin(float angle) {
 		angle -= 2.0 * M_PI;
 	}
 
-	float res = 0.0;
-
-	if (angle < 0.0) {
-		res = 1.27323954 * angle + 0.405284735 * angle * angle;
-	} else {
-		res = 1.27323954 * angle - 0.405284735 * angle * angle;
-	}
-
-	return res;
+	return utils_fast_sin_parabola(angle);
 }
 
 float utils_fast_cos(float angle) {
@@ -244,15 +175,7 @@ float utils_fast_cos(float angle) {
 		angle -= 2.0 * M_PI;
 	}
 
-	float res = 0.0;
-
-	if (angle < 0.0) {
-		res = 1.27323954 * angle + 0.405284735 * angle * angle;
-	} else {
-		res = 1.27323954 * angle - 0.405284735 * angle * angle;
-	}
-
-	return res;
+	return utils_fast_sin_parabola(angle);
 }
 
 /**
@@ -281,11 +204,7 @@ void utils_fast_sincos(float angle, float *sin, float *cos) {
 	}
 
 	// compute sine
-	if (angle < 0.0) {
-		*sin = 1.27323954 * angle + 0.405284735 * angle * angle;
-	} else {
-		*sin = 1.27323954 * angle - 0.405284735 * angle * angle;
-	}
+	*sin = utils_fast_sin_parabola(angle);
 
 	// compute cosine: sin(x + PI/2) = cos(x)
 	angle += 0.5 * M_PI;
@@ -294,126 +213,7 @@ void utils_fast_sincos(float angle, float *sin, float *cos) {
 		angle -= 2.0 * M_PI;
 	}
 
-	if (angle < 0.0) {
-		*cos = 1.27323954 * angle + 0.405284735 * angle * angle;
-	} else {
-		*cos = 1.27323954 * angle - 0.405284735 * angle * angle;
-	}
-}
-
-/**
- * Fast sine and cosine implementation.
- *
- * See http://lab.polygonal.de/?p=205
- *
- * @param angle
- * The angle in radians
- * WARNING: Don't use too large angles.
- *
- * @param sin
- * A pointer to store the sine value.
- *
- * @param cos
- * A pointer to store the cosine value.
- */
-void utils_fast_sincos_better(float angle, float *sin, float *cos) {
-	//always wrap input angle to -PI..PI
-	while (angle < -M_PI) {
-		angle += 2.0 * M_PI;
-	}
-
-	while (angle >  M_PI) {
-		angle -= 2.0 * M_PI;
-	}
-
-	//compute sine
-	if (angle < 0.0) {
-		*sin = 1.27323954 * angle + 0.405284735 * angle * angle;
-
-		if (*sin < 0.0) {
-			*sin = 0.225 * (*sin * -*sin - *sin) + *sin;
-		} else {
-			*sin = 0.225 * (*sin * *sin - *sin) + *sin;
-		}
-	} else {
-		*sin = 1.27323954 * angle - 0.405284735 * angle * angle;
-
-		if (*sin < 0.0) {
-			*sin = 0.225 * (*sin * -*sin - *sin) + *sin;
-		} else {
-			*sin = 0.225 * (*sin * *sin - *sin) + *sin;
-		}
-	}
-
-	// compute cosine: sin(x + PI/2) = cos(x)
-	angle += 0.5 * M_PI;
-	if (angle >  M_PI) {
-		angle -= 2.0 * M_PI;
-	}
-
-	if (angle < 0.0) {
-		*cos = 1.27323954 * angle + 0.405284735 * angle * angle;
-
-		if (*cos < 0.0) {
-			*cos = 0.225 * (*cos * -*cos - *cos) + *cos;
-		} else {
-			*cos = 0.225 * (*cos * *cos - *cos) + *cos;
-		}
-	} else {
-		*cos = 1.27323954 * angle - 0.405284735 * angle * angle;
-
-		if (*cos < 0.0) {
-			*cos = 0.225 * (*cos * -*cos - *cos) + *cos;
-		} else {
-			*cos = 0.225 * (*cos * *cos - *cos) + *cos;
-		}
-	}
-}
-
-/**
- * Calculate the values with the lowest magnitude.
- *
- * @param va
- * The first value.
- *
- * @param vb
- * The second value.
- *
- * @return
- * The value with the lowest magnitude.
- */
-float utils_min_abs(float va, float vb) {
-	float res;
-	if (fabsf(va) < fabsf(vb)) {
-		res = va;
-	} else {
-		res = vb;
-	}
-
-	return res;
-}
-
-/**
- * Calculate the values with the highest magnitude.
- *
- * @param va
- * The first value.
- *
- * @param vb
- * The second value.
- *
- * @return
- * The value with the highest magnitude.
- */
-float utils_max_abs(float va, float vb) {
-	float res;
-	if (fabsf(va) > fabsf(vb)) {
-		res = va;
-	} else {
-		res = vb;
-	}
-
-	return res;
+	*cos = utils_fast_sin_parabola(angle);
 }
 
 /**

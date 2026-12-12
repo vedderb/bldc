@@ -35,6 +35,9 @@ typedef enum {
 	THREAD_APP
 } WWDT_THREAD_TYPES;
 
+// Private to timeout.c. Only declared here for timeout_feed_WDT.
+extern volatile uint32_t timeout_feed_counter[MAX_THREADS_MONITOR];
+
 // Functions
 void timeout_init(void);
 void timeout_configure(systime_t timeout, float brake_current, KILL_SW_MODE kill_sw_mode);
@@ -46,7 +49,12 @@ systime_t timeout_get_timeout_msec(void);
 void timeout_configure_IWDT(void);
 void timeout_configure_IWDT_slowest(void);
 bool timeout_had_IWDG_reset(void);
-void timeout_feed_WDT(uint8_t index);
+
+// Inline as this is called from the FOC interrupt
+static inline void timeout_feed_WDT(uint8_t index) {
+	++timeout_feed_counter[index];
+}
+
 float timeout_get_brake_current(void);
 KILL_SW_MODE timeout_get_kill_sw_mode(void);
 void timeout_set_kill_sw_ext(bool kill_set);

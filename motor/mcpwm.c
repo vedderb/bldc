@@ -698,7 +698,8 @@ void mcpwm_set_brake_current(float current) {
  * @return
  * The current commutation step. Range [1 6]
  */
-int mcpwm_get_comm_step(void) {
+// In RAM, as mc_interface_mc_timer_isr calls it when it stores a sample
+FOC_ICODERAM int mcpwm_get_comm_step(void) {
 	return comm_step;
 }
 
@@ -2300,11 +2301,12 @@ int mcpwm_get_hall_detect_result(int8_t *table) {
  * @return
  * The phase read.
  */
-int mcpwm_read_hall_phase(void) {
+// In RAM, as mc_interface_mc_timer_isr calls it when it stores a sample
+FOC_ICODERAM int mcpwm_read_hall_phase(void) {
 	return hall_to_phase_table[read_hall() + (direction ? 8 : 0)];
 }
 
-static int read_hall(void) {
+FOC_ICODERAM static int read_hall(void) {
 	return READ_HALL1() | (READ_HALL2() << 1) | (READ_HALL3() << 2);
 }
 

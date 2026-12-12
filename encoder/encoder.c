@@ -46,7 +46,8 @@ typedef enum {
 } routine_rate_t;
 
 volatile routine_rate_t m_routine_rate = routine_rate_1k;
-static encoder_type_t m_encoder_type_now = ENCODER_TYPE_NONE;
+// Not static so that encoder_is_configured can be inlined
+encoder_type_t m_encoder_type_now = ENCODER_TYPE_NONE;
 static float m_enc_custom_pos = 0.0;
 
 static THD_WORKING_AREA(routine_thread_wa, 256);
@@ -582,10 +583,6 @@ void encoder_set_deg(float deg) {
 	} else if (m_encoder_type_now == ENCODER_TYPE_CUSTOM) {
 		m_enc_custom_pos = deg;
 	}
-}
-
-encoder_type_t encoder_is_configured(void) {
-	return m_encoder_type_now;
 }
 
 bool encoder_index_found(void) {

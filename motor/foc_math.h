@@ -21,12 +21,11 @@
 #define FOC_MATH_H_
 
 #include "datatypes.h"
+#include "utils_math.h"
+#include "ema.h"
 
 // Types
 typedef struct {
-	float va;
-	float vb;
-	float vc;
 	float v_mag_filter;
 	float mod_alpha_filter;
 	float mod_beta_filter;
@@ -61,7 +60,6 @@ typedef struct {
 	float vq;
 	float vd_int;
 	float vq_int;
-	uint32_t svm_sector;
 	bool is_using_phase_filters;
 } motor_state_t;
 
@@ -135,6 +133,12 @@ typedef enum {
 	FOC_PWM_FULL_BRAKE
 } foc_pwm_mode;
 
+// Dead time compensation as modulation
+typedef struct {
+	float alpha;
+	float beta;
+} foc_dt_comp_t;
+
 typedef struct {
 	mc_configuration *m_conf;
 	mc_state m_state;
@@ -163,11 +167,11 @@ typedef struct {
 	bool m_phase_observer_override;
 	float m_phase_now_encoder;
 	float m_phase_now_encoder_no_index;
+	float m_enc_ang_deg; // Encoder angle from this control loop iteration
 	observer_state m_observer_state;
 	float m_pll_phase;
 	float m_pll_speed;
 	float m_speed_est_fast;
-	float m_speed_est_fast_corrected; // Same as m_speed_est_fast, but always based on the corrected position
 	float m_speed_est_faster;
 	mc_sample_t m_samples;
 	int m_tachometer;
@@ -181,13 +185,9 @@ typedef struct {
 	float m_i_beta_sample_next;
 	float m_i_alpha_sample_with_offset;
 	float m_i_beta_sample_with_offset;
-	float m_i_alpha_beta_has_offset;
-	hfi_state_t m_hfi;
+	bool m_i_alpha_beta_has_offset;
 	int m_hfi_plot_en;
 	float m_hfi_plot_sample;
-
-	// Audio Modulation
-	mc_audio_state m_audio;
 
 	// For braking
 	float m_br_speed_before;
@@ -204,7 +204,6 @@ typedef struct {
 	float m_x1_prev;
 	float m_x2_prev;
 	float m_phase_before_speed_est;
-	float m_phase_before_speed_est_corrected;
 	int m_tacho_step_last;
 	float m_pid_div_angle_last;
 	float m_pid_div_angle_accumulator;
@@ -227,6 +226,7 @@ typedef struct {
 	float m_ang_hall_rate_limited;
 	float m_hall_dt_diff_last;
 	float m_hall_dt_diff_now;
+	float m_hall_rad_per_sec; // (pi / 3) / m_hall_dt_diff_last
 	bool m_motor_released;
 
 	// Resistance observer
@@ -241,6 +241,7 @@ typedef struct {
 	float p_lq;
 	float p_ld;
 	float p_inv_ld_lq; // (1.0/lq - 1.0/ld)
+	float p_inv_ld_lq_inv; // 1.0 / p_inv_ld_lq
 	float p_v2_v3_inv_avg_half; // (0.5/ld + 0.5/lq)
 	float p_duty_norm;
 	float p_fs;
@@ -251,21 +252,380 @@ typedef struct {
 	float p_alpha_mod_q;
 	float p_alpha_speed_fast;
 	float p_alpha_speed_faster;
+	foc_dt_comp_t p_dt_comp[8]; // Indexed with the signs of the phase currents, see foc_precalc_values
+	float p_sl_erpm_span_inv; // 1.0 / (sl_erpm - sl_erpm_start)
+	float p_pid_ang_div_inv; // 1.0 / p_pid_ang_div
+	float p_fw_backoff_gain; // fw_backoff / fw_current_max
+	float p_fw_ramp_rate; // Field weakening ramp rate in A/s
+	bool p_fw_enabled; // Field weakening is configured (see foc_run_fw)
+	bool p_pid_ang_div_active; // p_pid_ang_div is not 1.0
+
+	// Values from parameters that can be written directly to the active configuration, such
+	// as the limits. They are updated at 1 kHz, see foc_precalc_live_values.
+	float p_fw_duty_start; // Duty cycle where field weakening starts, 2.0 when foc_fw_duty_start turns it off
+	float p_fw_duty_span_inv; // 1.0 / (l_max_duty - p_fw_duty_start)
+	float p_hfi_voltage_slope; // Increase of the HFI voltage with the q-axis current in V/A
+	float p_sat_comp_gain; // foc_sat_comp / l_current_max
+	float p_flux_linkage_inv; // 1.0 / foc_motor_flux_linkage
+
+	// Values for foc_svm, see foc_precalc_svm
+	uint32_t p_svm_top; // Top value of the PWM timer
+	float p_svm_alpha_gain; // -1/3 * p_svm_top
+	float p_svm_beta_gain; // ONE_BY_SQRT3 * p_svm_top
+	int p_svm_t_max; // Highest compare value, from l_max_duty
+
+	// The large ones are last, so that the values above can be reached with
+	// the offset of a single load or store instruction.
+	hfi_state_t m_hfi;
+
+	// Audio Modulation
+	mc_audio_state m_audio;
 } motor_all_state_t;
 
 // Functions
-void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_beta,
-		float dt, observer_state *state, float *phase, motor_all_state_t *motor);
-void foc_pll_run(float phase, float dt, float *phase_var,
-		float *speed_var, mc_configuration *conf);
-void foc_svm(float alpha, float beta, float max_mod, uint32_t PWMFullDutyCycle,
-		uint32_t* tAout, uint32_t* tBout, uint32_t* tCout, uint32_t *svm_sector);
 void foc_run_pid_control_pos(bool index_found, float dt, motor_all_state_t *motor);
 void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *motor);
-float foc_correct_encoder(float obs_angle, float enc_angle, float speed, float sl_erpm, motor_all_state_t *motor);
 float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall_val);
 void foc_run_fw(motor_all_state_t *motor, float dt);
-void foc_hfi_adjust_angle(float ang_err, motor_all_state_t *motor, float dt);
 void foc_precalc_values(motor_all_state_t *motor);
+void foc_precalc_live_values(motor_all_state_t *motor);
+void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
+
+// The functions below are inlined as they are small and called from the FOC interrupt
+
+// Used in two places of the HFI injection, so the compiler has to be told to inline it.
+static inline __attribute__((always_inline)) void foc_hfi_adjust_angle(float ang_err,
+		motor_all_state_t *motor, float dt) {
+	mc_configuration *conf = motor->m_conf;
+	utils_truncate_number_abs(&ang_err, conf->foc_hfi_max_err);
+
+	// TODO: Check if ratio between these is sane or introduce separate gains
+	const float gain_int = 4000.0 * conf->foc_hfi_gain;
+	const float gain_int2 = 10.0 * conf->foc_hfi_gain;
+	motor->m_hfi.double_integrator += ang_err * gain_int2;
+	utils_truncate_number_abs(&motor->m_hfi.double_integrator, fabsf(motor->m_speed_est_fast));
+	motor->m_hfi.angle -= dt * (gain_int * ang_err + motor->m_hfi.double_integrator);
+	utils_norm_angle_rad((float*)&motor->m_hfi.angle);
+	motor->m_hfi.ready = true;
+}
+
+/**
+ * @brief svm Space vector modulation. Magnitude must not be larger than sqrt(3)/2, or 0.866 to avoid overmodulation.
+ *        See https://github.com/vedderb/bldc/pull/372#issuecomment-962499623 for a full description.
+ * @param alpha voltage
+ * @param beta Park transformed and normalized voltage
+ * @param motor has the values that depend on the peak value of the PWM counter, see foc_precalc_svm.
+ * @param tAout PWM duty cycle phase A (0 = off all of the time, the peak value = on all of the time)
+ * @param tBout PWM duty cycle phase B
+ * @param tCout PWM duty cycle phase C
+ */
+static inline void foc_svm(float alpha, float beta, const motor_all_state_t *motor,
+				uint32_t* tAout, uint32_t* tBout, uint32_t* tCout) {
+	// Inverse Clarke transform, scaled to timer counts. The difference between two
+	// phases is the on-time of the vector between them, e.g. va - vb = t1 in sector 1.
+	//   va = 2/3 * alpha
+	//   vb = -1/3 * alpha + 1/sqrt(3) * beta
+	//   vc = -1/3 * alpha - 1/sqrt(3) * beta
+	const float va_half_neg = alpha * motor->p_svm_alpha_gain;
+	const float vbc_diff_half = beta * motor->p_svm_beta_gain;
+	const float va = -2.0 * va_half_neg;
+	const float vb = va_half_neg + vbc_diff_half;
+	const float vc = va_half_neg - vbc_diff_half;
+
+	// Centre the pulses, so that the highest and the lowest phase are equally far from the
+	// ends of the PWM period. That splits the zero vectors V0 and V7 equally. As the phases
+	// sum to zero, -(max + min) is the middle one. vb and vc are equally far from va_half_neg
+	// on either side, so the middle one is va limited to the range between them.
+	// The comparisons are written so that NaN ends up in all three phases, which then
+	// get the compare value 0.
+	const float vbc_span = fabsf(vbc_diff_half);
+	const float middle_min = va_half_neg - vbc_span;
+	const float middle_max = va_half_neg + vbc_span;
+	float middle = va;
+	if (!(middle <= middle_max)) {
+		middle = middle_max;
+	}
+	if (!(middle >= middle_min)) {
+		middle = middle_min;
+	}
+	const float offset = 0.5 * ((float)motor->p_svm_top + middle);
+
+	// PWM timings
+	int tA = va + offset;
+	int tB = vb + offset;
+	int tC = vc + offset;
+
+	const int t_max = motor->p_svm_t_max;
+	utils_truncate_number_int(&tA, 0, t_max);
+	utils_truncate_number_int(&tB, 0, t_max);
+	utils_truncate_number_int(&tC, 0, t_max);
+
+	*tAout = tA;
+	*tBout = tB;
+	*tCout = tC;
+}
+
+/**
+ * Check if the modulation is zero, which is when both active vectors are on for less than
+ * one timer count. foc_svm rounds each phase to a count on its own, so its compare values
+ * are almost never all equal and cannot be compared for this.
+ *
+ * @param alpha voltage
+ * @param beta Park transformed and normalized voltage
+ * @param motor has the peak value of the PWM counter, see foc_precalc_svm.
+ * @return True if both active vectors are on for less than one timer count. Also for NaN,
+ *         which gives the compare value 0 for all phases.
+ */
+static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_state_t *motor) {
+	// The on-times of the two active vectors. The sectors are symmetric, so the absolute
+	// values give the times of the first two sectors.
+	const float x = fabsf(alpha);
+	const float y = ONE_BY_SQRT3 * fabsf(beta);
+	const float t1 = fabsf(x - y);
+	const float t2 = x > y ? 2.0 * y : x + y;
+	const float top = motor->p_svm_top;
+
+	return !(t1 * top >= 1.0 || t2 * top >= 1.0);
+}
+
+// See http://cas.ensmp.fr/~praly/Telechargement/Journaux/2010-IEEE_TPEL-Lee-Hong-Nam-Ortega-Praly-Astolfi.pdf
+//
+// This one is not small, so the compiler has to be told to inline it. Otherwise it
+// would be a function in flash that the control loop calls from RAM.
+static inline __attribute__((always_inline)) void foc_observer_update(float v_alpha, float v_beta,
+		float i_alpha, float i_beta, float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
+
+	mc_configuration *conf_now = motor->m_conf;
+
+	float R = conf_now->foc_motor_r;
+	float L = conf_now->foc_motor_l;
+	float lambda = conf_now->foc_motor_flux_linkage;
+
+	// Saturation compensation
+	switch(conf_now->foc_sat_comp_mode) {
+	case SAT_COMP_LAMBDA:
+		// Here we assume that the inductance drops by the same amount as the flux linkage. I have
+		// no idea if this is a valid or even a reasonable assumption.
+		if (conf_now->foc_observer_type >= FOC_OBSERVER_ORTEGA_LAMBDA_COMP ||
+				conf_now->foc_observer_type >= FOC_OBSERVER_MXLEMMING_LAMBDA_COMP ||
+				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP ||
+				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
+			L = L * state->lambda_est * motor->p_flux_linkage_inv;
+		}
+		break;
+
+	case SAT_COMP_FACTOR: {
+		const float comp_fact = motor->m_motor_state.i_abs_filter * motor->p_sat_comp_gain;
+		L -= L * comp_fact;
+		lambda -= lambda * comp_fact;
+	} break;
+
+	case SAT_COMP_LAMBDA_AND_FACTOR: {
+		if (conf_now->foc_observer_type >= FOC_OBSERVER_ORTEGA_LAMBDA_COMP ||
+				conf_now->foc_observer_type >= FOC_OBSERVER_MXLEMMING_LAMBDA_COMP ||
+				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP ||
+				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
+			L = L * state->lambda_est * motor->p_flux_linkage_inv;
+		}
+		const float comp_fact = motor->m_motor_state.i_abs_filter * motor->p_sat_comp_gain;
+		L -= L * comp_fact;
+	} break;
+
+	default:
+		break;
+	}
+
+	// Temperature compensation
+	if (conf_now->foc_temp_comp) {
+		R = motor->m_res_temp_comp;
+	}
+
+	float ld_lq_diff = conf_now->foc_motor_ld_lq_diff;
+	float id = motor->m_motor_state.id;
+	float iq = motor->m_motor_state.iq;
+
+	// Adjust inductance for saliency. This has no effect without saliency,
+	// so the division is skipped in that case.
+	if (ld_lq_diff != 0.0 && (fabsf(id) > 0.1 || fabsf(iq) > 0.1)) {
+		L = L - ld_lq_diff / 2.0 + ld_lq_diff * SQ(iq) / (SQ(id) + SQ(iq));
+	}
+
+	float L_ia = L * i_alpha;
+	float L_ib = L * i_beta;
+	const float R_ia = R * i_alpha;
+	const float R_ib = R * i_beta;
+	const float gamma_half = motor->m_gamma_now * 0.5;
+
+	// Work on local copies of the state so that it can stay in registers
+	float x1 = state->x1;
+	float x2 = state->x2;
+
+	switch (conf_now->foc_observer_type) {
+	case FOC_OBSERVER_ORTEGA_ORIGINAL: {
+		float err = SQ(lambda) - (SQ(x1 - L_ia) + SQ(x2 - L_ib));
+
+		// Forcing this term to stay negative helps convergence according to
+		//
+		// http://cas.ensmp.fr/Publications/Publications/Papers/ObserverPermanentMagnet.pdf
+		// and
+		// https://arxiv.org/pdf/1905.00833.pdf
+		if (err > 0.0) {
+			err = 0.0;
+		}
+
+		float x1_dot = v_alpha - R_ia + gamma_half * (x1 - L_ia) * err;
+		float x2_dot = v_beta - R_ib + gamma_half * (x2 - L_ib) * err;
+
+		x1 += x1_dot * dt;
+		x2 += x2_dot * dt;
+	} break;
+
+	case FOC_OBSERVER_MXLEMMING:
+	case FOC_OBSERVER_MXLEMMING_LAMBDA_COMP:
+		// LICENCE NOTE:
+		// This function deviates slightly from the BSD 3 clause licence.
+		// The work here is entirely original to the MESC FOC project, and not based
+		// on any appnotes, or borrowed from another project. This work is free to
+		// use, as granted in BSD 3 clause, with the exception that this note must
+		// be included in where this code is implemented/modified to use your
+		// variable names, structures containing variables or other minor
+		// rearrangements in place of the original names I have chosen, and credit
+		// to David Molony as the original author must be noted.
+
+		x1 += (v_alpha - R_ia) * dt - L * (i_alpha - state->i_alpha_last);
+		x2 += (v_beta - R_ib) * dt - L * (i_beta - state->i_beta_last);
+
+		if (conf_now->foc_observer_type == FOC_OBSERVER_MXLEMMING_LAMBDA_COMP) {
+			float err = SQ(state->lambda_est) - (SQ(x1) + SQ(x2));
+			state->lambda_est += 0.1 * gamma_half * state->lambda_est * -err * dt;
+			utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
+
+			utils_truncate_number_abs(&x1, state->lambda_est);
+			utils_truncate_number_abs(&x2, state->lambda_est);
+		} else {
+			utils_truncate_number_abs(&x1, lambda);
+			utils_truncate_number_abs(&x2, lambda);
+		}
+
+		// Set these to 0 to allow using the same atan2-code as for Ortega
+		L_ia = 0.0;
+		L_ib = 0.0;
+		break;
+
+	case FOC_OBSERVER_ORTEGA_LAMBDA_COMP: {
+		float err = SQ(state->lambda_est) - (SQ(x1 - L_ia) + SQ(x2 - L_ib));
+
+		// FLux linkage observer. See:
+		// https://cas.mines-paristech.fr/~praly/Telechargement/Conferences/2017_IFAC_Bernard-Praly.pdf
+		state->lambda_est += 0.2 * gamma_half * state->lambda_est * -err * dt;
+
+		// Clamp the observed flux linkage (not sure if this is needed)
+		utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
+
+		if (err > 0.0) {
+			err = 0.0;
+		}
+
+		float x1_dot = v_alpha - R_ia + gamma_half * (x1 - L_ia) * err;
+		float x2_dot = v_beta - R_ib + gamma_half * (x2 - L_ib) * err;
+
+		x1 += x1_dot * dt;
+		x2 += x2_dot * dt;
+	} break;
+
+	case FOC_OBSERVER_MXV:
+	case FOC_OBSERVER_MXV_LAMBDA_COMP:
+	case FOC_OBSERVER_MXV_LAMBDA_COMP_LIN: {
+		x1 += (v_alpha - R_ia) * dt;
+		x2 += (v_beta - R_ib) * dt;
+
+		// The flux magnitude is limited to lambda_limit below. The squared magnitudes are
+		// compared so that the square root and the division are only needed when limiting.
+		const float mag_sq = SQ(x1 - L_ia) + SQ(x2 - L_ib);
+		float lambda_limit = lambda;
+
+		if (conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
+			ema_step(&state->lambda_est, sqrtf(mag_sq), 0.1 * gamma_half * dt * SQ(state->lambda_est));
+			utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
+			lambda_limit = state->lambda_est;
+		} else if (conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP) {
+			float err = SQ(state->lambda_est) - mag_sq;
+			state->lambda_est += 0.2 * gamma_half * state->lambda_est * -err * dt;
+			utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
+			lambda_limit = state->lambda_est;
+		}
+
+		if (mag_sq > SQ(lambda_limit)) {
+			const float scale = lambda_limit / sqrtf(mag_sq);
+			x1 *= scale;
+			x2 *= scale;
+		}
+	} break;
+
+	default:
+		break;
+	}
+
+	state->i_alpha_last = i_alpha;
+	state->i_beta_last = i_beta;
+
+	UTILS_NAN_ZERO(x1);
+	UTILS_NAN_ZERO(x2);
+
+	// Prevent the magnitude from getting too low, as that makes the angle very unstable.
+	// Comparing the squared magnitude avoids the square root.
+	if ((SQ(x1) + SQ(x2)) < SQ(lambda * 0.5)) {
+		x1 *= 1.1;
+		x2 *= 1.1;
+	}
+
+	state->x1 = x1;
+	state->x2 = x2;
+
+	if (phase) {
+		*phase = utils_fast_atan2(x2 - L_ib, x1 - L_ia);
+	}
+
+	// Can we clamp the flux in dq with q flux = 0 and d flux is lambda
+	// Then the state->x1 and state->x2 (which are the alpha and beta fluxes) are set as lambda*sin and lambda*cos
+	// The d flux each time would have a residual after transform from ab to dq. This can be used as an input to the flux estimator
+}
+
+static inline void foc_pll_run(float phase, float dt, float *phase_var,
+					float *speed_var, mc_configuration *conf) {
+	// Work on local copies of the state so that it can stay in registers
+	float phase_now = *phase_var;
+	float speed_now = *speed_var;
+
+	UTILS_NAN_ZERO(phase_now);
+	float delta_theta = phase - phase_now;
+	utils_norm_angle_rad(&delta_theta);
+	UTILS_NAN_ZERO(speed_now);
+	phase_now += (speed_now + conf->foc_pll_kp * delta_theta) * dt;
+	utils_norm_angle_rad(&phase_now);
+	speed_now += conf->foc_pll_ki * delta_theta * dt;
+
+	*phase_var = phase_now;
+	*speed_var = speed_now;
+}
+
+static inline float foc_correct_encoder(float obs_angle, float enc_angle, float speed,
+							 float sl_erpm, motor_all_state_t *motor) {
+	float rpm_abs = fabsf(RADPS2RPM_f(speed));
+
+	// Hysteresis 5 % of total speed
+	float hyst = sl_erpm * 0.05;
+	if (motor->m_using_encoder) {
+		if (rpm_abs > (sl_erpm + hyst)) {
+			motor->m_using_encoder = false;
+		}
+	} else {
+		if (rpm_abs < (sl_erpm- hyst)) {
+			motor->m_using_encoder = true;
+		}
+	}
+
+	return motor->m_using_encoder ? enc_angle : obs_angle;
+}
 
 #endif /* FOC_MATH_H_ */

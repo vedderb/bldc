@@ -62,7 +62,8 @@ typedef struct {
 
 // Threads
 __attribute__((section(".ram4"))) static THD_WORKING_AREA(cancom_read_thread_wa, 256);
-__attribute__((section(".ram4"))) static THD_WORKING_AREA(cancom_process_thread_wa, 2048);
+// Not in .ram4, as that is needed for the state of the motor control interrupt
+static THD_WORKING_AREA(cancom_process_thread_wa, 2048);
 __attribute__((section(".ram4"))) static THD_WORKING_AREA(cancom_status_thread_wa, 512);
 __attribute__((section(".ram4"))) static THD_WORKING_AREA(cancom_status_thread_2_wa, 512);
 static THD_FUNCTION(cancom_read_thread, arg);

@@ -33,7 +33,7 @@ static volatile KILL_SW_MODE timeout_kill_sw_mode;
 static volatile bool has_timeout;
 static volatile bool kill_sw_active;
 static volatile bool kill_sw_ext_set = false;
-static volatile uint32_t feed_counter[MAX_THREADS_MONITOR];
+volatile uint32_t timeout_feed_counter[MAX_THREADS_MONITOR];
 
 // Threads
 static THD_WORKING_AREA(timeout_thread_wa, 256);
@@ -120,10 +120,6 @@ KILL_SW_MODE timeout_get_kill_sw_mode(void) {
 
 void timeout_set_kill_sw_ext(bool kill_set) {
 	kill_sw_ext_set = kill_set;
-}
-
-void timeout_feed_WDT(uint8_t index) {
-	++feed_counter[index];
 }
 
 void timeout_configure_IWDT_slowest(void) {
@@ -275,18 +271,18 @@ static THD_FUNCTION(timeout_thread, arg) {
 		// Monitored threads (foc, can, timer) must report at least one iteration,
 		// otherwise the watchdog won't be feed and MCU will reset. All threads should
 		// be monitored
-		if(feed_counter[THREAD_MCPWM] < MIN_THREAD_ITERATIONS) {
+		if(timeout_feed_counter[THREAD_MCPWM] < MIN_THREAD_ITERATIONS) {
 			threads_ok = false;
 		}
 
 #if CAN_ENABLE
-		if(feed_counter[THREAD_CANBUS] < MIN_THREAD_ITERATIONS) {
+		if(timeout_feed_counter[THREAD_CANBUS] < MIN_THREAD_ITERATIONS) {
 			threads_ok = false;
 		}
 #endif
 
 		for( int i = 0; i < MAX_THREADS_MONITOR; i++) {
-			feed_counter[i] = 0;
+			timeout_feed_counter[i] = 0;
 		}
 
 		if (threads_ok == true) {

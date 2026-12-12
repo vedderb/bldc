@@ -11,7 +11,7 @@
 #define DATA_QML_HW_SIZE		5905
 
 // Variables
-extern uint8_t data_qml_hw[];
+extern const uint8_t data_qml_hw[];
 
 // QMLUI_LUNA_BBSHD_H_
 #endif
