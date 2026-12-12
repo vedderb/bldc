@@ -274,8 +274,23 @@ void timeout_configure_IWDT_slowest(void) {
 	SHUTDOWN_SET_SAMPLING_DISABLED(true);
 
 	syssts_t sts = chSysGetStatusAndLockX();
-	if (!wdt_iwdg_slow && iwdg_configure(IWDG_Prescaler_256, 4000)) {
-		wdt_iwdg_slow = true;
+	if (!wdt_iwdg_slow) {
+		bool all_recovered = true;
+		if (!wdt_channels_healthy(&all_recovered)) {
+			chSysHalt("Watchdog stale");
+		} else {
+			// Allow re-entry while recovery is still within its non-renewable
+			// SysTick deadline (needed for back-to-back flash writes such as
+			// app config + backup). Under CORTEX_SIMPLIFIED_PRIORITY, SysTick
+			// freezes while utils_sys_lock_cnt() is held, so wedged-burst
+			// termination relies on unlocked SysTick delivery between writes.
+			if (wdt_recovering && all_recovered) {
+				wdt_recovering = false;
+			}
+			if (iwdg_configure(IWDG_Prescaler_256, 4000)) {
+				wdt_iwdg_slow = true;
+			}
+		}
 	}
 	chSysRestoreStatusX(sts);
 }
@@ -417,9 +432,9 @@ static THD_FUNCTION(wdt_supervisor_thread, arg) {
 	systime_t prev = chVTGetSystemTimeX();
 
 	for (;;) {
-		// Monitored subsystems must report progress within their rolling
-		// deadlines, otherwise the watchdog won't be reloaded and the MCU
-		// will reset (reported as FAULT_CODE_BOOTING_FROM_WATCHDOG_RESET).
+		// Stop reloading while any monitored channel is overdue.
+		// A persistent stall causes an IWDG reset, reported as
+		// FAULT_CODE_BOOTING_FROM_WATCHDOG_RESET.
 		wdt_supervisor_check_and_kick();
 		prev = wdt_supervisor_sleep_step(prev);
 	}
