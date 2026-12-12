@@ -3607,16 +3607,20 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	int step = (int)((ph_tmp + M_PI) * (6.0 / (2.0 * M_PI)));
 	utils_truncate_number_int(&step, 0, 5);
 	int diff = step - motor_now->m_tacho_step_last;
-	motor_now->m_tacho_step_last = step;
 
-	if (diff > 3) {
-		diff -= 6;
-	} else if (diff < -2) {
-		diff += 6;
+	// The step only changes six times per electrical revolution
+	if (diff != 0) {
+		motor_now->m_tacho_step_last = step;
+
+		if (diff > 3) {
+			diff -= 6;
+		} else if (diff < -2) {
+			diff += 6;
+		}
+
+		motor_now->m_tachometer += diff;
+		motor_now->m_tachometer_abs += abs(diff);
 	}
-
-	motor_now->m_tachometer += diff;
-	motor_now->m_tachometer_abs += abs(diff);
 
 	// Track position control angle
 	float angle_now = 0.0;
