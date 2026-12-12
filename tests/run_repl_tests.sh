@@ -13,10 +13,10 @@ timeout_val=10
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
     TIMEOUT_CMD="gtimeout"
-    MAKE_FEATURES="coverage 64 compiler"
+    MAKE_FEATURES="coverage 64 compiler compiler-lite"
 else
     TIMEOUT_CMD="timeout"
-    MAKE_FEATURES="coverage compiler"
+    MAKE_FEATURES="coverage compiler compiler-lite"
 fi    
 
 cd ../repl

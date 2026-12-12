@@ -112,6 +112,9 @@ LISPBM_BC_COMPILER_SRC = $(LISPBM)/utils/lbmc/lbmc.c \
                          $(LISPBM)/utils/lbmc/lbmc_disasm.c \
                          $(LISPBM)/src/extensions/bc_compile_extensions.c
 
+## Small on-device compiler for a subset (LBM_USE_BC_LITE, needs LBM_USE_BYTECODE).
+LISPBM_BC_LITE_SRC = $(LISPBM)/src/extensions/bc_lite_extensions.c
+
 LISPBM_INC = -I$(LISPBM)/utils/lbmc \
              -I$(LISPBM)/include \
              -I$(LISPBM)/include/extensions \
