@@ -196,8 +196,7 @@ typedef struct {
 
 static bool batt_tel_eval_voltage(const batt_esr_telemetry_t *tel, float *v_eval_out) {
 	const bool have_display_voltage = isfinite(tel->v_ocv_est) && tel->v_ocv_est > 0.0f;
-	float v_eval = have_display_voltage &&
-			(tel->v_valid || tel->r_selected_ohm > 0.0f) ? tel->v_ocv_est : tel->v_term_filt;
+	float v_eval = have_display_voltage ? tel->v_ocv_est : tel->v_term_filt;
 	if (!isfinite(v_eval) || v_eval <= 0.0f) {
 		v_eval = tel->v_in;
 	}
@@ -4068,7 +4067,7 @@ static __attribute__((noinline)) void run_batt_esr_task(void) {
 #endif
 
 	float v_comp = batt_esr_step_can(&m_batt_esr, v_in, i_batt_tot, dt, can_active > 0);
-	if (m_batt_esr.v_valid) {
+	if (m_batt_esr.meas_valid) {
 		m_batt_v_comp_last = v_comp;
 		if (!m_batt_v_ocv_seeded) {
 			batt_esr_voltage_estimate_step(&m_batt_v_ocv_est,
@@ -4235,7 +4234,7 @@ static void run_timer_tasks(volatile motor_if_state_t *motor) {
 			UTILS_LP_FAST(motor->m_input_voltage_filtered_slower, v_filt_now, voltage_fc);
 		}
 	}
-	if (is_motor_1 && m_batt_esr.v_valid) {
+	if (is_motor_1 && m_batt_esr.meas_valid) {
 		batt_esr_voltage_estimate_step(&m_batt_v_ocv_est, &m_batt_v_ocv_seeded,
 				m_batt_v_comp_last, voltage_fc);
 	}
