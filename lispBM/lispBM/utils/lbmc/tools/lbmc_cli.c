@@ -370,6 +370,9 @@ static bool sk_datum(void *o, lbmc_node d) {
   return cappend((sink_t*)o, n->src, n->src_len);
 }
 
+static bool sk_list_begin(void *o) { return cappend((sink_t*)o, "(", 1); }
+static bool sk_list_end(void *o)   { return cappend((sink_t*)o, ")", 1); }
+
 static void print_consts(sink_t *s) {
   if (s->clen == 0) fprintf(s->out, "nil");
   else fprintf(s->out, "[| %.*s|]", (int)s->clen, s->consts);
@@ -557,7 +560,8 @@ int main(int argc, char **argv) {
     fe_kind, fe_list_begin, fe_list_next, fe_symbol_name, fe_number,
     fe_location, fe_classify
   };
-  lbmc_sink_t sk = { sk_begin, sk_number, sk_symbol, sk_datum, sk_end, sk_passthrough };
+  lbmc_sink_t sk = { sk_begin, sk_number, sk_symbol, sk_datum, sk_end, sk_passthrough,
+                     sk_list_begin, sk_list_end };
   lbmc_env_t env = { c_alloc, c_free, NULL, 200 };
 
   unsigned int compiled = 0, total = 0;

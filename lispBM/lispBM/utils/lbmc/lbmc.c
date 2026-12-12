@@ -76,7 +76,7 @@ typedef struct {
   loop_t      *loop;
 } binding_t;
 
-typedef enum { CONST_NUM, CONST_SYM, CONST_DATUM } const_kind_t;
+typedef enum { CONST_NUM, CONST_SYM, CONST_DATUM, CONST_RECV } const_kind_t;
 
 typedef struct {
   const_kind_t  kind;
@@ -84,6 +84,8 @@ typedef struct {
   const char   *name;
   size_t        len;
   lbmc_node     node;
+  lbmc_node    *elems;      /* CONST_RECV: the recv form's elements */
+  unsigned int  nelems, first;
 } const_t;
 
 typedef struct {
@@ -120,6 +122,7 @@ typedef struct {
   lbmc_node   *pending;     /* var/let patterns whose values are being compiled */
   unsigned int npending;
   unsigned int pending_cap;
+  bool         const_lists; /* the sink takes list constants */
 } comp_t;
 
 /* ------------------------------------------------------------------ */
@@ -888,11 +891,6 @@ static void pattern_vars(comp_t *c, lbmc_node p, lbmc_node **vs, unsigned int *n
   }
 }
 
-static void list_call(comp_t *c, unsigned int n, lbmc_node at) {
-  if (n > MAX_ARGS) fail(c, LBMC_LIMIT, at);
-  emit2(c, LBM_BC_CALL_FUND, const_sym(c, "list", 4, at), n);
-  adjust(c, 1 - (int)n);
-}
 
 /* (recv (pattern expr) ...) and (recv-to timeout (pattern expr) ...). Only
    the evaluator can block and take messages from the mailbox, so it gets
@@ -901,24 +899,30 @@ static void list_call(comp_t *c, unsigned int n, lbmc_node at) {
 static void comp_recv(comp_t *c, lbmc_node *e, unsigned int k, bool tail, bool to) {
   unsigned int first = to ? 2 : 1;
   if (k <= first || k - first > 127) fail(c, LBMC_SYNTAX, e[0]);
+  if (!c->const_lists) fail(c, LBMC_UNSUPPORTED_FORM, e[0]);
+  for (unsigned int i = first; i < k; i ++) {
+    lbmc_node *cl;
+    if (list_elems(c, e[i], &cl) != 2) fail(c, LBMC_SYNTAX, e[i]);
+  }
+  // The rewritten clauses are one constant, so only a timeout is consed at run time
+  const_t q;
+  memset(&q, 0, sizeof(q));
+  q.kind = CONST_RECV;
+  q.elems = e;
+  q.nelems = k;
+  q.first = first;
   emit0(c, LBM_BC_PUSH_NIL);
   adjust(c, 1);
-  push_datum(c, e[0]);
-  if (to) comp(c, e[1], false);
-  for (unsigned int i = first; i < k; i ++) {
-    lbmc_node *cl, *vs = NULL;
-    unsigned int nvs = 0, cap = 0;
-    if (list_elems(c, e[i], &cl) != 2) fail(c, LBMC_SYNTAX, e[i]);
-    pattern_vars(c, cl[0], &vs, &nvs, &cap);
-    push_datum(c, cl[0]);
-    emit_push_const(c, const_sym(c, "list", 4, e[i]));
-    emit1(c, LBM_BC_PUSH_I8, i - first);
-    adjust(c, 1);
-    for (unsigned int j = 0; j < nvs; j ++) push_datum(c, vs[j]);
-    list_call(c, 2 + nvs, e[i]);
-    list_call(c, 2, e[i]);
+  if (to) {
+    push_datum(c, e[0]);
+    comp(c, e[1], false);
   }
-  list_call(c, k, e[0]);
+  emit_push_const(c, add_const(c, &q, e[0]));
+  if (to) {
+    emit0(c, LBM_BC_CONS);
+    emit0(c, LBM_BC_CONS);
+    adjust(c, -2);
+  }
   transient(c, CALL_EXIT_EXTRA);
   emit2(c, LBM_BC_CALL_APPFUN, const_sym(c, "eval", 4, e[0]), 2);
   adjust(c, -1);
@@ -1599,6 +1603,27 @@ static bool function_def(comp_t *c, lbmc_node form, lbmc_node *name,
          kind_of(c, *params) == LBMC_NODE_LIST;
 }
 
+/* The clauses ((pat (list i binders...)) ...), headed by recv when
+   there is no timeout to put in between. */
+static bool deliver_recv(comp_t *c, const lbmc_sink_t *sink, void *out, const const_t *k) {
+  bool ok = sink->list_begin(out);
+  if (k->first == 1) ok = ok && sink->const_datum(out, k->elems[0]);
+  for (unsigned int i = k->first; ok && i < k->nelems; i ++) {
+    lbmc_node *cl, *vs = NULL;
+    unsigned int nvs = 0, cap = 0;
+    lbmc_number_t ix;
+    ix.type = LBMC_NUM_I;
+    ix.v.i = i - k->first;
+    list_elems(c, k->elems[i], &cl);
+    pattern_vars(c, cl[0], &vs, &nvs, &cap);
+    ok = sink->list_begin(out) && sink->const_datum(out, cl[0]) && sink->list_begin(out) &&
+         sink->const_symbol(out, "list", 4) && sink->const_number(out, &ix);
+    for (unsigned int j = 0; ok && j < nvs; j ++) ok = sink->const_datum(out, vs[j]);
+    ok = ok && sink->list_end(out) && sink->list_end(out);
+  }
+  return ok && sink->list_end(out);
+}
+
 static bool deliver(comp_t *c, const lbmc_sink_t *sink, void *out,
                     const char *name, size_t name_len) {
   if (!sink->begin_function(out, name, name_len)) return false;
@@ -1609,6 +1634,7 @@ static bool deliver(comp_t *c, const lbmc_sink_t *sink, void *out,
     case CONST_NUM:   ok = sink->const_number(out, &k->num); break;
     case CONST_SYM:   ok = sink->const_symbol(out, k->name, k->len); break;
     case CONST_DATUM: ok = sink->const_datum(out, k->node); break;
+    case CONST_RECV:  ok = deliver_recv(c, sink, out, k); break;
     }
     if (!ok) return false;
   }
@@ -1672,8 +1698,11 @@ static void end_function(comp_t *c, unsigned int np, lbmc_node at) {
   c->code[LBM_BC_HDR_CODE_LEN + 1]  = (uint8_t)(ilen >> 8);
 }
 
-static void init_comp(comp_t *c, const lbmc_ast_api_t *ast, void *fe, const lbmc_env_t *env) {
+static void init_comp(comp_t *c, const lbmc_ast_api_t *ast, void *fe, const lbmc_env_t *env,
+                      const lbmc_sink_t *sink) {
   memset(c, 0, sizeof(*c));
+  // A sink written before list_begin existed leaves it NULL
+  c->const_lists = sink->list_begin && sink->list_end;
   c->ast = ast;
   c->fe = fe;
   c->env = env;
@@ -1696,7 +1725,7 @@ lbmc_reason_t lbmc_compile_toplevel(const lbmc_ast_api_t *ast, void *fe,
                                     const lbmc_sink_t *sink, void *out,
                                     const lbmc_env_t *env) {
   comp_t c;
-  init_comp(&c, ast, fe, env);
+  init_comp(&c, ast, fe, env, sink);
   lbmc_reason_t result;
   if (setjmp(c.jb) == 0) {
     lbmc_node name, params, body;
@@ -1721,7 +1750,7 @@ lbmc_reason_t lbmc_compile_function(const lbmc_ast_api_t *ast, void *fe,
                                     const lbmc_sink_t *sink, void *out,
                                     const lbmc_env_t *env) {
   comp_t c;
-  init_comp(&c, ast, fe, env);
+  init_comp(&c, ast, fe, env, sink);
   lbmc_reason_t result;
   if (setjmp(c.jb) == 0) {
     if (kind_of(&c, params) != LBMC_NODE_LIST) fail(&c, LBMC_SYNTAX, params);
@@ -1739,7 +1768,7 @@ lbmc_reason_t lbmc_compile_thread(const lbmc_ast_api_t *ast, void *fe,
                                   const lbmc_sink_t *sink, void *out,
                                   const lbmc_env_t *env) {
   comp_t c;
-  init_comp(&c, ast, fe, env);
+  init_comp(&c, ast, fe, env, sink);
   lbmc_reason_t result;
   if (setjmp(c.jb) == 0) {
     lbmc_node *e;
