@@ -155,10 +155,18 @@ typedef struct {
   lbm_value      result;
   lbmc_reason_t  reason;
   bool           merror;
+  lbm_value      open[4];     /* constant lists being built, reversed */
+  unsigned int   nopen;
 } heap_sink_t;
 
 static bool add_const(heap_sink_t *s, lbm_value v) {
   if (lbm_is_symbol_merror(v)) { s->merror = true; return false; }
+  if (s->nopen > 0) {
+    lbm_value l = lbm_cons(v, s->open[s->nopen - 1]);
+    if (lbm_is_symbol_merror(l)) { s->merror = true; return false; }
+    s->open[s->nopen - 1] = l;
+    return true;
+  }
   if (s->nconsts >= BC_COMPILE_MAX_CONSTS) return false;
   s->consts[s->nconsts++] = v;
   return true;
@@ -200,6 +208,20 @@ static bool hs_datum(void *o, lbmc_node d) {
   return add_const((heap_sink_t*)o, node_val(d));   /* the original value */
 }
 
+static bool hs_list_begin(void *o) {
+  heap_sink_t *s = (heap_sink_t*)o;
+  if (s->nopen >= sizeof(s->open) / sizeof(s->open[0])) return false;
+  s->open[s->nopen++] = ENC_SYM_NIL;
+  return true;
+}
+
+static bool hs_list_end(void *o) {
+  heap_sink_t *s = (heap_sink_t*)o;
+  if (s->nopen == 0) return false;
+  s->nopen --;
+  return add_const(s, lbm_list_destructive_reverse(s->open[s->nopen]));
+}
+
 static bool hs_end(void *o, const uint8_t *code, size_t len) {
   heap_sink_t *s = (heap_sink_t*)o;
   lbm_value code_arr;
@@ -231,7 +253,8 @@ static bool hs_passthrough(void *o, lbmc_node form, lbmc_reason_t why, lbmc_node
 }
 
 static const lbmc_sink_t heap_sink = {
-  hs_begin, hs_number, hs_symbol, hs_datum, hs_end, hs_passthrough
+  hs_begin, hs_number, hs_symbol, hs_datum, hs_end, hs_passthrough,
+  hs_list_begin, hs_list_end
 };
 
 /* ------------------------------------------------------------------ */

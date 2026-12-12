@@ -140,6 +140,10 @@ typedef struct {
   bool (*end_function)(void *out, const uint8_t *code, size_t len);
   /* The form was not compiled. at is the offending sub-form (or form). */
   bool (*passthrough)(void *out, lbmc_node form, lbmc_reason_t why, lbmc_node at);
+  /* A constant list: the const_* and nested lists delivered between
+     list_begin and list_end are its elements. */
+  bool (*list_begin)(void *out);
+  bool (*list_end)(void *out);
 } lbmc_sink_t;
 
 /* ------------------------------------------------------------------ */
