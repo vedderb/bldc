@@ -172,19 +172,20 @@ unsigned char i2c_bb_read_byte(i2c_bb_state *s, bool nack, bool send_stop) {
 }
 
 static void i2c_start_cond(i2c_bb_state *s) {
+	const float delay = rate2secs(s);
+
 	if (s->has_started) {
 		// if started, do a restart condition
 		SDA_HIGH();
-		i2c_delay(rate2secs(s));
-		SCL_HIGH();
-
-		if (!clock_stretch_timeout(s)) {
-			return;
-		}
-
-		// Repeated start setup time, minimum 4.7us
-		i2c_delay(rate2secs(s));
+		i2c_delay(delay);
 	}
+
+	// SCL can still be held low after a timed-out STOP.
+	SCL_HIGH();
+	if (!clock_stretch_timeout(s)) {
+		return;
+	}
+	i2c_delay(delay);
 
 	if (READ_SDA() == 0) {
 //		arbitration_lost();
@@ -193,7 +194,7 @@ static void i2c_start_cond(i2c_bb_state *s) {
 
 	// SCL is high, set SDA from 1 to 0.
 	SDA_LOW();
-	i2c_delay(rate2secs(s));
+	i2c_delay(delay);
 	SCL_LOW();
 	s->has_started = true;
 }
