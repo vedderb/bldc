@@ -2247,7 +2247,7 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 
 			s->vzero = zero;
 			s->curr_fir = (int16_t)(current * (8.0 / FAC_CURRENT));
-			s->f_sw = (int16_t)(0.1 / dt / m_sample_int);
+			s->f_sw = (int16_t)(0.1 / (dt * m_sample_int));
 			s->status = mcpwm_get_comm_step() | (mcpwm_read_hall_phase() << 3);
 
 			m_sample_now = ind + 1;
