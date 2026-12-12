@@ -3592,17 +3592,10 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		ema_step(&motor_now->m_speed_est_faster, diff * fs, motor_now->p_alpha_speed_faster);
 		UTILS_NAN_ZERO(motor_now->m_speed_est_faster);
 
-		float diff_corr = utils_angle_difference_rad(state_now->phase, motor_now->m_phase_before_speed_est_corrected);
-		utils_truncate_number(&diff_corr, -M_PI / 3.0, M_PI / 3.0);
-
-		ema_step(&motor_now->m_speed_est_fast_corrected, diff_corr * fs, motor_now->p_alpha_speed_fast);
-		UTILS_NAN_ZERO(motor_now->m_speed_est_fast_corrected);
-
 		// pll wind-up protection
 		utils_truncate_number_abs((float*)&motor_now->m_pll_speed, fabsf(motor_now->m_speed_est_fast) * 3.0);
 
 		motor_now->m_phase_before_speed_est = phase_for_speed_est;
-		motor_now->m_phase_before_speed_est_corrected = state_now->phase;
 	}
 
 	FOC_PROFILE_LINE_FINE();
