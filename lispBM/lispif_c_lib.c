@@ -28,6 +28,8 @@
 #include "comm_can.h"
 #include "lispif.h"
 #include "lispbm.h"
+#include "lbm_bc_format.h"
+#include "extensions/lbm_dyn_lib.h"
 #include "utils.h"
 #include "c_libs/vesc_c_if.h"
 #include "worker.h"
@@ -1089,6 +1091,14 @@ lbm_value ext_load_native_lib(lbm_value *args, lbm_uint argn) {
 
 		// 7.00
 		cif.cif.foc_set_fw_override = mcpwm_foc_set_fw_override;
+
+#ifdef LBM_USE_BYTECODE
+		cif.cif.lbm_bc_format = LBM_BC_FORMAT_VERSION;
+#endif
+		cif.cif.lbm_global_env_lookup = lbm_global_env_lookup;
+		cif.cif.lbm_create_lisp_array = lbm_heap_allocate_lisp_array;
+		cif.cif.lbm_get_name_by_symbol = lbm_get_name_by_symbol;
+		cif.cif.lbm_dyn_lib_find = lbm_dyn_lib_find;
 
 		lib_init_done = true;
 	}
