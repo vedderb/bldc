@@ -200,26 +200,52 @@ static void i2c_start_cond(i2c_bb_state *s) {
 }
 
 static void i2c_stop_cond(i2c_bb_state *s) {
-	SDA_LOW();
-	i2c_delay(rate2secs(s));
+	const float delay = rate2secs(s);
 
-	SCL_HIGH();
+	// If SDA is still low after the STOP, clock SCL until the slave releases it
+	// (up to nine pulses per I2C bus clear) and retry STOP once.
+	for (int attempt = 0; attempt < 2; attempt++) {
+		if (attempt > 0) {
+			s->has_error = true;
+			for (int i = 0; i < 9; i++) {
+				SCL_LOW();
+				i2c_delay(delay);
+				if (READ_SDA()) {
+					break;
+				}
+				SCL_HIGH();
+				if (!clock_stretch_timeout(s)) {
+					s->has_started = false;
+					return;
+				}
+				i2c_delay(delay);
+			}
+		}
 
-	if (!clock_stretch_timeout(s)) {
-		return;
-	}
+		// Ensure SCL is low before pulling SDA low so a timed-out bit transfer
+		// does not emit a spurious START immediately before STOP.
+		if (READ_SCL()) {
+			SCL_LOW();
+			i2c_delay(delay);
+		}
 
-	// Stop bit setup time, minimum 4us
-	i2c_delay(rate2secs(s));
+		SDA_LOW();
+		i2c_delay(delay);
+		SCL_HIGH();
 
-	// SCL is high, set SDA from 0 to 1
-	SDA_HIGH();
+		if (!clock_stretch_timeout(s)) {
+			SDA_HIGH();
+			s->has_started = false;
+			return;
+		}
 
-	i2c_delay(rate2secs(s));
+		i2c_delay(delay);
+		SDA_HIGH();
+		i2c_delay(delay);
 
-	if (READ_SDA() == 0) {
-//		arbitration_lost();
-		s->has_error = true;
+		if (READ_SDA()) {
+			break;
+		}
 	}
 
 	s->has_started = false;
