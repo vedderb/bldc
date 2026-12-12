@@ -1629,11 +1629,14 @@ static void test_ocv_collect_rest_drift_and_chemistry(void) {
 		ASSERT_TRUE(batt_ocv_collect_is_rest_qualified(&col_d));
 	}
 
-	// Irregular 6 s dt at constant voltage with 30 s dwell must qualify at 30 s (5 ticks), not 36 s.
+	// A gap over one second breaks rest. Require a full new 30 s of valid samples.
 	batt_ocv_collect_reset(&col_d);
-	step_collect_const(&col_d, &lrn, &in, 24.0f, 6.0f, 3.700f, 3.700f, 0.0f, &em);
-	ASSERT_TRUE(!batt_ocv_collect_is_rest_qualified(&col_d));
+	step_collect_const(&col_d, &lrn, &in, 24.0f, 1.0f, 3.700f, 3.700f, 0.0f, &em);
 	step_collect_const(&col_d, &lrn, &in, 6.0f, 6.0f, 3.700f, 3.700f, 0.0f, &em);
+	ASSERT_TRUE(!batt_ocv_collect_is_rest_qualified(&col_d));
+	step_collect_const(&col_d, &lrn, &in, 29.0f, 1.0f, 3.700f, 3.700f, 0.0f, &em);
+	ASSERT_TRUE(!batt_ocv_collect_is_rest_qualified(&col_d));
+	step_collect_const(&col_d, &lrn, &in, 1.0f, 0.5f, 3.700f, 3.700f, 0.0f, &em);
 	ASSERT_TRUE(batt_ocv_collect_is_rest_qualified(&col_d));
 
 	// Dwell clamping + quiescent 0.15 A idle draw must not trigger in_trip.
@@ -1925,7 +1928,7 @@ static void test_ocv_collect_aborts_and_interval_gates(void) {
 	in.i_batt_tot = 0.0f;
 	step_collect_const(&col, &lrn, &in, 65.0f, 1.0f, 3.84f, 3.84f, 0.0f, &em);
 	ASSERT_TRUE(col.in_trip);
-	step_collect_const(&col, &lrn, &in, 7100.0f, 10.0f, 3.84f, 3.84f, 0.0f, &em);
+	step_collect_const(&col, &lrn, &in, 7100.0f, 1.0f, 3.84f, 3.84f, 0.0f, &em);
 	ASSERT_TRUE(!col.in_trip);
 	ASSERT_TRUE(col.has_anchor);
 	ASSERT_NEAR(col.v_start_cell, 3.84f, 0.002f);
