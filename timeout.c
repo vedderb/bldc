@@ -24,6 +24,19 @@
 #include "utils.h"
 #include "main.h"
 
+// Watchdog supervisor configuration.
+// Runs above CAN RX (NORMALPRIO + 1), encoder routine_thread (NORMALPRIO + 5),
+// and max LispBM native library priority (NORMALPRIO + 5), while staying below
+// fault_stop_thread (HIGHPRIO - 3) and USB OTG (HIGHPRIO - 1).
+#define WDT_SUPERVISOR_PRIO			(NORMALPRIO + 6)
+#define WDT_SUPERVISOR_PERIOD		MS2ST(1)
+#define WDT_DEADLINE_MCPWM			MS2ST(10)
+#define WDT_DEADLINE_CANBUS			MS2ST(25)
+#define WDT_DEADLINE_TIMEOUT		MS2ST(20)
+// RM0090 §21.3.3: IWDG PVU/RVU clear within 5 LSI cycles (~294 us at 17 kHz min).
+// Cap polling so a stuck status flag cannot hang or feed IWDG indefinitely.
+#define IWDG_SR_POLL_LIMIT			100000U
+
 // Private variables
 static volatile bool init_done = false;
 static volatile systime_t timeout_msec;
@@ -33,11 +46,130 @@ static volatile KILL_SW_MODE timeout_kill_sw_mode;
 static volatile bool has_timeout;
 static volatile bool kill_sw_active;
 static volatile bool kill_sw_ext_set = false;
-FOC_CCMRAM volatile uint32_t timeout_feed_counter[MAX_THREADS_MONITOR];
+FOC_CCMRAM systime_t timeout_feed_timestamp[MAX_THREADS_MONITOR];
+static systime_t timeout_thread_timestamp;
+
+typedef struct {
+	const systime_t *ts;
+	systime_t deadline;
+} wdt_channel_cfg_t;
+
+static const wdt_channel_cfg_t wdt_channels[] = {
+	{ &timeout_feed_timestamp[THREAD_MCPWM], WDT_DEADLINE_MCPWM },
+#if CAN_ENABLE
+	{ &timeout_feed_timestamp[THREAD_CANBUS], WDT_DEADLINE_CANBUS },
+#endif
+	{ &timeout_thread_timestamp, WDT_DEADLINE_TIMEOUT },
+};
+
+#define WDT_NUM_CHANNELS			(sizeof(wdt_channels) / sizeof(wdt_channels[0]))
+
+static bool wdt_iwdg_slow = false;
+static bool wdt_recovering = false;
+static systime_t wdt_recovery_start = 0;
+static systime_t wdt_recovery_baseline[WDT_NUM_CHANNELS];
 
 // Threads
 static THD_WORKING_AREA(timeout_thread_wa, 256);
+static THD_WORKING_AREA(wdt_supervisor_thread_wa, 256);
 static THD_FUNCTION(timeout_thread, arg);
+static THD_FUNCTION(wdt_supervisor_thread, arg);
+
+static inline void wdt_publish(systime_t *slot) {
+	systime_t now = chVTGetSystemTimeX();
+	__atomic_signal_fence(__ATOMIC_RELEASE);
+	__atomic_store_n(slot, now, __ATOMIC_RELAXED);
+}
+
+static void wdt_reset_feed_timestamps(void) {
+	systime_t now = chVTGetSystemTimeX();
+	__atomic_signal_fence(__ATOMIC_RELEASE);
+	for (int i = 0; i < MAX_THREADS_MONITOR; i++) {
+		__atomic_store_n(&timeout_feed_timestamp[i], now, __ATOMIC_RELAXED);
+	}
+	__atomic_store_n(&timeout_thread_timestamp, now, __ATOMIC_RELAXED);
+}
+
+static bool wdt_channels_healthy(bool *all_recovered_out) {
+	bool all_recovered = true;
+
+	for (size_t i = 0; i < WDT_NUM_CHANNELS; i++) {
+		// Load producer timestamp before reading now so an ISR preempting
+		// between the reads can only advance now, keeping (now - last) valid
+		// across 32-bit tick wraparound on single-core Cortex-M4.
+		systime_t last = __atomic_load_n(wdt_channels[i].ts, __ATOMIC_RELAXED);
+		__atomic_signal_fence(__ATOMIC_ACQUIRE);
+		systime_t now = chVTGetSystemTimeX();
+		systime_t age = (systime_t)(now - last);
+
+		if (wdt_recovering && last == wdt_recovery_baseline[i]) {
+			age = (systime_t)(now - wdt_recovery_start);
+			all_recovered = false;
+		}
+
+		if (age >= wdt_channels[i].deadline) {
+			return false;
+		}
+	}
+
+	if (all_recovered_out != NULL) {
+		*all_recovered_out = all_recovered;
+	}
+	return true;
+}
+
+static bool wdt_supervisor_check_and_kick(void) {
+	syssts_t sts = chSysGetStatusAndLockX();
+	bool all_recovered = true;
+	bool ok = wdt_channels_healthy(&all_recovered);
+	if (ok) {
+		if (wdt_recovering && all_recovered) {
+			wdt_recovering = false;
+		}
+		IWDG_ReloadCounter();
+	}
+	chSysRestoreStatusX(sts);
+	return ok;
+}
+
+static bool iwdg_wait_sr_clear(void) {
+	for (uint32_t i = 0; i < IWDG_SR_POLL_LIMIT; i++) {
+		if ((IWDG->SR & (IWDG_SR_RVU | IWDG_SR_PVU)) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool iwdg_configure(uint8_t prescaler, uint16_t reload) {
+	// Reload once before waiting so a stuck PVU/RVU flag cannot keep
+	// feeding the watchdog forever inside a polling loop.
+	IWDG_ReloadCounter();
+	if (!iwdg_wait_sr_clear()) {
+		chSysHalt("IWDG config timeout");
+		return false;
+	}
+
+	IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
+	IWDG_SetReload(reload);
+	IWDG_SetPrescaler(prescaler);
+
+	if (!iwdg_wait_sr_clear()) {
+		chSysHalt("IWDG config timeout");
+		return false;
+	}
+
+	IWDG_ReloadCounter();
+	return true;
+}
+
+static systime_t wdt_supervisor_sleep_step(systime_t prev) {
+	systime_t now = chVTGetSystemTimeX();
+	if ((systime_t)(now - prev) >= WDT_SUPERVISOR_PERIOD) {
+		prev = now;
+	}
+	return chThdSleepUntilWindowed(prev, prev + WDT_SUPERVISOR_PERIOD);
+}
 
 void timeout_init(void) {
 	timeout_msec = 1000;
@@ -46,7 +178,13 @@ void timeout_init(void) {
 	timeout_kill_sw_mode = KILL_SW_MODE_DISABLED;
 	has_timeout = false;
 	kill_sw_active = false;
-	init_done = true;
+	wdt_reset_feed_timestamps();
+	wdt_iwdg_slow = false;
+	wdt_recovering = false;
+	wdt_recovery_start = 0;
+	for (size_t i = 0; i < WDT_NUM_CHANNELS; i++) {
+		wdt_recovery_baseline[i] = 0;
+	}
 
 	IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
 
@@ -60,9 +198,9 @@ void timeout_init(void) {
 	 * so reload time must ensure watchdog will work correctly under
 	 * all conditions.
 	 *
-	 * Timeout threads runs every 10ms. Take 20% margin so wdt should
-	 * be fed every 12ms. The worst condition occurs when the wdt clock
-	 * runs at the max freq (47KHz) due to oscillator tolerances.
+	 * Watchdog supervisor runs every 1ms at WDT_SUPERVISOR_PRIO, giving
+	 * 11ms nominal margin against the 12ms worst-case timeout when the
+	 * wdt clock runs at max freq (47KHz) due to oscillator tolerances.
 	 *
 	 * t_IWDG(ms) = t_LSI(ms) * 4 * 2^(IWDG_PR[2:0]) * (IWDG_RLR[11:0] + 1)
 	 * t_LSI(ms) [MAX] = 0.021276ms
@@ -79,9 +217,12 @@ void timeout_init(void) {
 	/* Enable IWDG (the LSI oscillator will be enabled by hardware) */
 	IWDG_Enable();
 
-	chThdSleepMilliseconds(10);
+	init_done = true;
 
-	chThdCreateStatic(timeout_thread_wa, sizeof(timeout_thread_wa), NORMALPRIO, timeout_thread, NULL);
+	chThdCreateStatic(wdt_supervisor_thread_wa, sizeof(wdt_supervisor_thread_wa),
+			WDT_SUPERVISOR_PRIO, wdt_supervisor_thread, NULL);
+	chThdCreateStatic(timeout_thread_wa, sizeof(timeout_thread_wa),
+			NORMALPRIO, timeout_thread, NULL);
 }
 
 void timeout_configure(systime_t timeout, float brake_current, KILL_SW_MODE kill_sw_mode) {
@@ -122,6 +263,7 @@ void timeout_set_kill_sw_ext(bool kill_set) {
 	kill_sw_ext_set = kill_set;
 }
 
+
 void timeout_configure_IWDT_slowest(void) {
 	if (!init_done) {
 		return;
@@ -131,22 +273,11 @@ void timeout_configure_IWDT_slowest(void) {
 	// as that can cause a shutdown.
 	SHUTDOWN_SET_SAMPLING_DISABLED(true);
 
-	while(((IWDG->SR & IWDG_SR_RVU) != 0) || ((IWDG->SR & IWDG_SR_PVU) != 0)) {
-		// Continue to kick the dog
-		IWDG_ReloadCounter();
+	syssts_t sts = chSysGetStatusAndLockX();
+	if (!wdt_iwdg_slow && iwdg_configure(IWDG_Prescaler_256, 4000)) {
+		wdt_iwdg_slow = true;
 	}
-
-	// Unlock register
-	IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
-	// Update configuration
-	IWDG_SetReload(4000);
-	IWDG_SetPrescaler(IWDG_Prescaler_256);
-
-	// Wait for the new configuration to be taken into account
-	while(((IWDG->SR & IWDG_SR_RVU) != 0) || ((IWDG->SR & IWDG_SR_PVU) != 0)) {
-		// Continue to kick the dog
-		IWDG_ReloadCounter();
-	}
+	chSysRestoreStatusX(sts);
 }
 
 void timeout_configure_IWDT(void) {
@@ -154,23 +285,27 @@ void timeout_configure_IWDT(void) {
 		return;
 	}
 
-	SHUTDOWN_SET_SAMPLING_DISABLED(false);
-
-	while(((IWDG->SR & IWDG_SR_RVU) != 0) || ((IWDG->SR & IWDG_SR_PVU) != 0)) {
-		// Continue to kick the dog
-		IWDG_ReloadCounter();
+	syssts_t sts = chSysGetStatusAndLockX();
+	bool restored = false;
+	if (wdt_iwdg_slow && iwdg_configure(IWDG_Prescaler_4, 140)) {
+		wdt_iwdg_slow = false;
+		restored = true;
+		// Start one non-renewable recovery window across a burst of writes so
+		// threads blocked during flash get their normal deadline to check in
+		// once without letting repeated writes mask a stalled subsystem.
+		if (!wdt_recovering) {
+			for (size_t i = 0; i < WDT_NUM_CHANNELS; i++) {
+				wdt_recovery_baseline[i] = __atomic_load_n(wdt_channels[i].ts, __ATOMIC_RELAXED);
+			}
+			__atomic_signal_fence(__ATOMIC_ACQUIRE);
+			wdt_recovery_start = chVTGetSystemTimeX();
+			wdt_recovering = true;
+		}
 	}
+	chSysRestoreStatusX(sts);
 
-	// Unlock register
-	IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
-	// Update configuration
-	IWDG_SetReload(140);
-	IWDG_SetPrescaler(IWDG_Prescaler_4);
-
-	// Wait for the new configuration to be taken into account
-	while(((IWDG->SR & IWDG_SR_RVU) != 0) || ((IWDG->SR & IWDG_SR_PVU) != 0)) {
-		// Continue to kick the dog
-		IWDG_ReloadCounter();
+	if (restored) {
+		SHUTDOWN_SET_SAMPLING_DISABLED(false);
 	}
 }
 
@@ -265,35 +400,27 @@ static THD_FUNCTION(timeout_thread, arg) {
 		EXTI->IMR |= EXTI_Line16;
 		chSysUnlock();
 
-
-		bool threads_ok = true;
-
-		// Monitored threads (foc, can, timer) must report at least one iteration,
-		// otherwise the watchdog won't be feed and MCU will reset. All threads should
-		// be monitored
-		if(timeout_feed_counter[THREAD_MCPWM] < MIN_THREAD_ITERATIONS) {
-			threads_ok = false;
-		}
-
-#if CAN_ENABLE
-		if(timeout_feed_counter[THREAD_CANBUS] < MIN_THREAD_ITERATIONS) {
-			threads_ok = false;
-		}
-#endif
-
-		for( int i = 0; i < MAX_THREADS_MONITOR; i++) {
-			timeout_feed_counter[i] = 0;
-		}
-
-		if (threads_ok == true) {
-			// Feed WDT
-			IWDG_ReloadCounter();	// must reload in <12ms
-		} else {
-			// not reloading the watchdog will produce a reset.
-			// This can be checked from the GUI logs as
-			// "FAULT_CODE_BOOTING_FROM_WATCHDOG_RESET"
-		}
+		// Publish progress only after kill-switch, motor timeout braking, and PVD
+		// re-arming have completed so a stalled timeout_thread is caught by
+		// wdt_supervisor_thread.
+		wdt_publish(&timeout_thread_timestamp);
 
 		chThdSleepMilliseconds(10);
+	}
+}
+
+static THD_FUNCTION(wdt_supervisor_thread, arg) {
+	(void)arg;
+
+	chRegSetThreadName("WDT sup");
+
+	systime_t prev = chVTGetSystemTimeX();
+
+	for (;;) {
+		// Monitored subsystems must report progress within their rolling
+		// deadlines, otherwise the watchdog won't be reloaded and the MCU
+		// will reset (reported as FAULT_CODE_BOOTING_FROM_WATCHDOG_RESET).
+		wdt_supervisor_check_and_kick();
+		prev = wdt_supervisor_sleep_step(prev);
 	}
 }

@@ -60,7 +60,7 @@ mc_configuration *mempools_alloc_mcconf(void) { return calloc(1, sizeof(mc_confi
 void mempools_free_mcconf(mc_configuration *conf) { free(conf); }
 
 // The app timeout
-volatile uint32_t timeout_feed_counter[MAX_THREADS_MONITOR];
+systime_t timeout_feed_timestamp[MAX_THREADS_MONITOR];
 static systime_t m_timeout = 1000;
 static float m_timeout_current;
 static KILL_SW_MODE m_kill_sw;
