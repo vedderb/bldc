@@ -159,6 +159,30 @@
 #define FOC_CONTROL_LOOP_FREQ_DIVIDER	1
 #endif
 
+/*
+ * Memory placement for the motor control interrupt. Flash is read with 5 wait states
+ * at 168 MHz, so the interrupt is faster when its code and data are in RAM.
+ *
+ * FOC_ICODERAM: Function that is copied to RAM at boot and runs from there, see
+ * foc_memory_init in main.c. Calls from it to functions in flash work, but are slow.
+ * This takes about 12 kB of RAM. A hardware that does not have that much left can
+ * define HW_FOC_ISR_IN_FLASH, which leaves these functions in flash.
+ *
+ * FOC_CCMRAM: Variable in the core coupled memory, which is on a bus of its own. Reading
+ * it does not wait for the instructions that are fetched from the main RAM. Cleared at
+ * boot like .bss, but an initializer other than 0 is not applied.
+ *
+ * FOC_SRAM2_DMA: Small variable that is written with DMA and read in the interrupt. It is
+ * placed in SRAM2, away from the code. Cleared at boot.
+ */
+#ifdef HW_FOC_ISR_IN_FLASH
+#define FOC_ICODERAM
+#else
+#define FOC_ICODERAM				__attribute__((section(".icoderam")))
+#endif
+#define FOC_CCMRAM					__attribute__((section(".ram4_clear")))
+#define FOC_SRAM2_DMA				__attribute__((section(".sram2_dma")))
+
 // Global configuration variables
 extern bool conf_general_permanent_nrf_found;
 extern volatile backup_data g_backup;
@@ -188,16 +212,18 @@ extern foc_profile g_foc_profile;
 #define FOC_PROFILE_TRIGGER() g_foc_profile.trigger_start = true;
 
 #define FOC_PROFILE_BEGIN() \
-		g_foc_profile.running = false; \
-		if (g_foc_profile.trigger_start && !is_v7) { \
-			g_foc_profile.t_start = timer_time_now(); \
-			g_foc_profile.running = true; \
-			g_foc_profile.trigger_start = false; \
-			g_foc_profile.ind = 0; \
+		if (__builtin_expect(g_foc_profile.running || g_foc_profile.trigger_start, 0)) { \
+			g_foc_profile.running = false; \
+			if (g_foc_profile.trigger_start && !is_v7) { \
+				g_foc_profile.t_start = timer_time_now(); \
+				g_foc_profile.running = true; \
+				g_foc_profile.trigger_start = false; \
+				g_foc_profile.ind = 0; \
+			} \
 		}
 
 #define FOC_PROFILE_LINE() \
-		if (g_foc_profile.running) { \
+		if (__builtin_expect(g_foc_profile.running, 0)) { \
 			g_foc_profile.line[g_foc_profile.ind] = __LINE__; \
 			g_foc_profile.time[g_foc_profile.ind++] = timer_time_now(); \
 		}

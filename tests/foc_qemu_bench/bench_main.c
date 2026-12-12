@@ -1,0 +1,578 @@
+/*
+ * Comprehensive QEMU Cortex-M4F FOC Interrupt Benchmark & Numerical Verification Suite.
+ *
+ * Drives the real production `mcpwm_foc_adc_int_handler(NULL, 0)` across 17 realistic
+ * and worst-case motor configurations (both single-motor VESC Pronto and dual-motor
+ * VESC Duet XS60 builds), printing per-configuration numerical fingerprints so every
+ * optimization is verified for correctness while prof_plugin.dylib collects exact
+ * instruction counts, Cortex-M4F TRM cycle counts, STM32F405 ART Flash cache timings,
+ * and per-function / per-category breakdowns.
+ */
+#include "ch.h"
+#include "hal.h"
+#include "stm32f4xx_conf.h"
+#include "hw.h"
+#include "conf_general.h"
+#include "confgenerator.h"
+#include "mc_interface.h"
+#include "mcpwm_foc.h"
+#include "foc_math.h"
+#include "utils_math.h"
+#include "ledpwm.h"
+#include "encoder/encoder.h"
+#include "encoder/encoder_cfg.h"
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <math.h>
+
+extern void bench_stubs_init(void);
+
+/* Profiling markers intercepted by prof_plugin.dylib */
+__attribute__((noinline, used))
+void bench_mark_start(uint32_t cfg_id) {
+    __asm__ volatile("" : : "r"(cfg_id) : "memory");
+}
+
+__attribute__((noinline, used))
+void bench_mark_end(uint32_t cfg_id) {
+    __asm__ volatile("" : : "r"(cfg_id) : "memory");
+}
+
+#define WARMUP_ITERS 32
+#define BENCH_ITERS  64
+
+static const float audio_sine_tbl[32] = {
+    0.000000f, 0.195090f, 0.382683f, 0.555570f, 0.707107f, 0.831470f, 0.923880f, 0.980785f,
+    1.000000f, 0.980785f, 0.923880f, 0.831470f, 0.707107f, 0.555570f, 0.382683f, 0.195090f,
+    0.000000f,-0.195090f,-0.382683f,-0.555570f,-0.707107f,-0.831470f,-0.923880f,-0.980785f,
+   -1.000000f,-0.980785f,-0.923880f,-0.831470f,-0.707107f,-0.555570f,-0.382683f,-0.195090f
+};
+
+/* Valid 6-step hall sequence (H1=bit0, H2=bit1, H3=bit2) */
+static const uint8_t hall_seq[6] = { 1, 3, 2, 6, 4, 5 };
+
+static void set_hall_gpio(uint8_t state) {
+    /* Hall sensor inputs of motor 1, and of motor 2 on dual motor hardware */
+    uint32_t idr = 0;
+#ifdef HW_HALL_ENC_PIN1
+    if (state & 1) idr |= (1U << HW_HALL_ENC_PIN1);
+    if (state & 2) idr |= (1U << HW_HALL_ENC_PIN2);
+    if (state & 4) idr |= (1U << HW_HALL_ENC_PIN3);
+    HW_HALL_ENC_GPIO1->IDR = idr;
+#endif
+#ifdef HW_HALL_ENC_GPIO4
+    uint32_t idr2 = 0;
+    if (state & 1) idr2 |= (1U << HW_HALL_ENC_PIN4);
+    if (state & 2) idr2 |= (1U << HW_HALL_ENC_PIN5);
+    if (state & 4) idr2 |= (1U << HW_HALL_ENC_PIN6);
+    HW_HALL_ENC_GPIO4->IDR = idr2;
+#endif
+}
+
+/* Synthesize realistic 3-phase ADC currents, phase voltages, Vbus, and encoder signals */
+static void feed_stimulus(int iter, float elec_speed_rad_s, float dt,
+                          float i_mag_a, float v_bus_v, bool high_duty_ccr,
+                          bool v7_cycle, bool sincos_active) {
+    float theta = -3.0f + (float)iter * (elec_speed_rad_s * dt);
+    while (theta >= (float)M_PI) theta -= 2.0f * (float)M_PI;
+    while (theta < -(float)M_PI) theta += 2.0f * (float)M_PI;
+
+    float s = sinf(theta);
+    float c = cosf(theta);
+
+    /* Balanced 3-phase currents around 2048 midpoint */
+    float ia = i_mag_a * (-s);
+    float ib = i_mag_a * (0.5f * s + 0.8660254f * c);
+    float ic = -(ia + ib);
+
+    /* Scale amps -> ADC counts (FAC_CURRENT is in A/count) */
+    float inv_fac = 1.0f / (float)FAC_CURRENT1;
+    int c1 = 2048 + (int)(ia * inv_fac);
+    int c2 = 2048 + (int)(ib * inv_fac);
+    int c3 = 2048 + (int)(ic * inv_fac);
+    if (c1 < 10) c1 = 10;
+    if (c1 > 4085) c1 = 4085;
+    if (c2 < 10) c2 = 10;
+    if (c2 > 4085) c2 = 4085;
+    if (c3 < 10) c3 = 10;
+    if (c3 > 4085) c3 = 4085;
+
+    ADC_Value[ADC_IND_CURR1] = (uint16_t)c1;
+    ADC_Value[ADC_IND_CURR2] = (uint16_t)c2;
+#ifdef HW_HAS_3_SHUNTS
+    ADC_Value[ADC_IND_CURR3] = (uint16_t)c3;
+#endif
+#ifdef HW_HAS_DUAL_MOTORS
+    ADC_Value[ADC_IND_CURR4] = (uint16_t)c1;
+    ADC_Value[ADC_IND_CURR5] = (uint16_t)c2;
+    ADC_Value[ADC_IND_CURR6] = (uint16_t)c3;
+#endif
+
+    /* Bus voltage ADC value */
+    float vin_scale = ((float)V_REG / 4095.0f) * (((float)VIN_R1 + (float)VIN_R2) / (float)VIN_R2);
+    uint16_t vin_adc = (uint16_t)(v_bus_v / vin_scale);
+    ADC_Value[ADC_IND_VIN_SENS] = vin_adc;
+
+    /* 3-phase voltage sense (BEMF + modulation around Vbus/2) */
+    float v_amp = v_bus_v * 0.35f;
+    float va = v_bus_v * 0.5f + v_amp * c;
+    float vb = v_bus_v * 0.5f + v_amp * (-0.5f * c + 0.8660254f * s);
+    float vc = v_bus_v * 0.5f + v_amp * (-0.5f * c - 0.8660254f * s);
+    float vph_scale = ((float)V_REG / 4096.0f) * (((float)VIN_R1 + (float)VIN_R2) / (float)VIN_R2);
+    ADC_Value[ADC_IND_SENS1] = (uint16_t)(va / vph_scale);
+    ADC_Value[ADC_IND_SENS2] = (uint16_t)(vb / vph_scale);
+    ADC_Value[ADC_IND_SENS3] = (uint16_t)(vc / vph_scale);
+#ifdef HW_HAS_DUAL_MOTORS
+    ADC_Value[ADC_IND_SENS4] = (uint16_t)(va / vph_scale);
+    ADC_Value[ADC_IND_SENS5] = (uint16_t)(vb / vph_scale);
+    ADC_Value[ADC_IND_SENS6] = (uint16_t)(vc / vph_scale);
+#endif
+
+    /* Sin/Cos encoder ADC inputs on EXT / EXT2 (1.65V +/- 1.0V) */
+    if (sincos_active) {
+        float v_sin = 1.65f + 1.0f * s;
+        float v_cos = 1.65f + 1.0f * c;
+        ADC_Value[ADC_IND_EXT]  = (uint16_t)(v_sin * 4096.0f / (float)V_REG);
+        ADC_Value[ADC_IND_EXT2] = (uint16_t)(v_cos * 4096.0f / (float)V_REG);
+    }
+
+    /* ABI encoder hardware timer count (~6300 ERPM with ratio=7 at 30kHz) */
+    HW_ENC_TIM->CNT = (uint32_t)((iter * 5) % 10000);
+
+    /* Hall sensors transitioning every 20 iterations (~15000 ERPM at 30kHz -> triggers transitions + interp + blend) */
+    set_hall_gpio(hall_seq[(iter / 20) % 6]);
+
+    /* TIM5 monotonic microsecond-ish clock (14 MHz -> ~467 ticks per 33.3us ISR) */
+    TIM5->CNT += 467U;
+
+    /* TIM1 direction bit: DIR=1 -> V0 (or M1 on dual); DIR=0 -> V7 (or M2 on dual) */
+    if (v7_cycle) {
+        TIM1->CR1 &= ~TIM_CR1_DIR;
+    } else {
+        TIM1->CR1 |= TIM_CR1_DIR;
+    }
+
+    /* Optionally force one CCR near ARR to exercise longest-zero shunt reconstruction */
+    if (high_duty_ccr && (iter & 1)) {
+        uint32_t arr = TIM1->ARR ? TIM1->ARR : 5600U;
+        if (v7_cycle) {
+            TIM1->CCR1 = 200U;
+            TIM1->CCR2 = arr / 2;
+            TIM1->CCR3 = arr / 2;
+        } else {
+            TIM1->CCR1 = arr - 200U;
+            TIM1->CCR2 = arr / 2;
+            TIM1->CCR3 = arr / 2;
+        }
+    }
+}
+
+static void init_base_conf(mc_configuration *c) {
+    confgenerator_set_defaults_mcconf(c);
+    c->motor_type = MOTOR_TYPE_FOC;
+    c->foc_offsets_cal_mode = 0;
+    c->foc_f_zv = 30000.0f;
+    c->foc_motor_r = 0.025f;
+    c->foc_motor_l = 0.000030f;
+    c->foc_motor_ld_lq_diff = 0.0f;
+    c->foc_motor_flux_linkage = 0.0050f;
+    c->foc_observer_gain = 2.0e6f;
+    c->foc_current_kp = 0.03f;
+    c->foc_current_ki = 50.0f;
+    c->foc_offsets_current[0] = 2048.0f;
+    c->foc_offsets_current[1] = 2048.0f;
+    c->foc_offsets_current[2] = 2048.0f;
+    c->l_current_max = 80.0f;
+    c->l_current_min = -80.0f;
+    c->l_in_current_max = 60.0f;
+    c->l_in_current_min = -40.0f;
+    c->l_abs_current_max = 150.0f;
+    c->l_max_vin = 60.0f;
+    c->l_min_vin = 8.0f;
+    c->lo_current_max = 80.0f;
+    c->lo_current_min = -80.0f;
+    c->lo_in_current_max = 60.0f;
+    c->lo_in_current_min = -40.0f;
+    c->foc_control_sample_mode = FOC_CONTROL_SAMPLE_MODE_V0;
+    c->foc_current_sample_mode = FOC_CURRENT_SAMPLE_MODE_LONGEST_ZERO;
+    c->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
+    c->foc_observer_type = FOC_OBSERVER_MXLEMMING_LAMBDA_COMP;
+    c->foc_sat_comp_mode = SAT_COMP_DISABLED;
+    c->foc_sat_comp = 0.0f;
+    c->foc_temp_comp = false;
+    c->foc_cc_decoupling = FOC_CC_DECOUPLING_DISABLED;
+    c->foc_mtpa_mode = MTPA_MODE_OFF;
+    c->foc_fw_current_max = 0.0f;
+    c->foc_phase_filter_enable = true;
+    c->foc_phase_filter_disable_fault = true;
+    c->foc_phase_filter_max_erpm = 20000.0f;
+    c->m_sensor_port_mode = SENSOR_PORT_MODE_HALL;
+    c->p_pid_ang_div = 1.0f;
+    c->foc_hall_table[0] = 255;
+    c->foc_hall_table[1] = 10;
+    c->foc_hall_table[2] = 77;
+    c->foc_hall_table[3] = 43;
+    c->foc_hall_table[4] = 143;
+    c->foc_hall_table[5] = 177;
+    c->foc_hall_table[6] = 110;
+    c->foc_hall_table[7] = 255;
+    c->foc_sl_erpm_start = 500.0f;
+    c->foc_sl_erpm = 5000.0f;
+    c->foc_hall_interp_erpm = 200.0f;
+    c->m_hall_extra_samples = 1;
+    c->m_encoder_counts = 10000;
+    c->m_encoder_sin_offset = 1.65f;
+    c->m_encoder_sin_amp = 1.0f;
+    c->m_encoder_cos_offset = 1.65f;
+    c->m_encoder_cos_amp = 1.0f;
+    c->m_encoder_sincos_filter_constant = 0.5f;
+    c->m_encoder_sincos_phase_correction = 3.0f;
+    c->foc_encoder_ratio = 7.0f;
+    c->foc_encoder_offset = 45.0f;
+    c->foc_encoder_inverted = false;
+}
+
+typedef struct {
+    int id;
+    const char *name;
+    bool alt_v7;
+    bool v7_only;
+    bool high_duty_ccr;
+    bool sincos_active;
+    float elec_speed;
+    float i_mag;
+    float v_bus;
+} bench_cfg_meta_t;
+
+static void run_bench_case(const bench_cfg_meta_t *m, float dt) {
+    /* Warmup so filters, observer, PLL, and speed estimates reach steady state */
+    for (int i = 0; i < WARMUP_ITERS; i++) {
+        bool v7 = m->v7_only ? true : (m->alt_v7 ? ((i & 1) != 0) : false);
+        feed_stimulus(i, m->elec_speed, dt, m->i_mag, m->v_bus, m->high_duty_ccr, v7, m->sincos_active);
+        mcpwm_foc_adc_int_handler(NULL, 0);
+    }
+
+    uint32_t ccr_hash = 0;
+    double sum_id = 0.0, sum_iq = 0.0, sum_vd = 0.0, sum_vq = 0.0, sum_phase = 0.0, sum_duty = 0.0;
+
+    for (int i = 0; i < BENCH_ITERS; i++) {
+        int step = WARMUP_ITERS + i;
+        bool v7 = m->v7_only ? true : (m->alt_v7 ? ((step & 1) != 0) : false);
+        feed_stimulus(step, m->elec_speed, dt, m->i_mag, m->v_bus, m->high_duty_ccr, v7, m->sincos_active);
+
+        bench_mark_start((uint32_t)m->id);
+        mcpwm_foc_adc_int_handler(NULL, 0);
+        bench_mark_end((uint32_t)m->id);
+
+        ccr_hash ^= ((TIM1->CCR1 * 2654435761U) ^ (TIM1->CCR2 * 40503U) ^ TIM1->CCR3);
+        sum_id    += (double)mcpwm_foc_get_id();
+        sum_iq    += (double)mcpwm_foc_get_iq();
+        sum_vd    += (double)mcpwm_foc_get_vd();
+        sum_vq    += (double)mcpwm_foc_get_vq();
+        sum_phase += (double)mcpwm_foc_get_phase();
+        sum_duty  += (double)mcpwm_foc_get_duty_cycle_now();
+    }
+
+    float x1 = 0, x2 = 0;
+    mcpwm_foc_get_observer_state(&x1, &x2);
+    printf("VERIFY id=%02d name=%-24s ccr=%08lx id=%.4f iq=%.4f vd=%.4f vq=%.4f ph=%.4f du=%.4f x1=%.5f x2=%.5f rpm=%.2f tacho=%d\n",
+           m->id, m->name, (unsigned long)ccr_hash,
+           sum_id / BENCH_ITERS, sum_iq / BENCH_ITERS,
+           sum_vd / BENCH_ITERS, sum_vq / BENCH_ITERS,
+           sum_phase / BENCH_ITERS, sum_duty / BENCH_ITERS,
+           (double)x1, (double)x2, (double)mcpwm_foc_get_rpm_fast(),
+           mcpwm_foc_get_tachometer_value(false));
+}
+
+static void apply_conf_and_reset(mc_configuration *c) {
+    /* Re-initialize fresh motor/observer/PLL/filter state for every config */
+    feed_stimulus(0, 500.0f, 1.0f / 30000.0f, 0.0f, 48.0f, false, false, false);
+    mc_interface_init(false);
+    mc_interface_select_motor_thread(1);
+    mc_interface_set_configuration(c);
+#ifdef HW_HAS_DUAL_MOTORS
+    mc_interface_select_motor_thread(2);
+    mc_interface_set_configuration(c);
+    mc_interface_select_motor_thread(1);
+#endif
+    /* Ensure TIM1/TIM8 ARR is realistic (168MHz / 30kHz = 5600) */
+    TIM1->ARR = 5600U;
+    TIM8->ARR = 5600U;
+    TIM1->CCR1 = 2800U; TIM1->CCR2 = 2800U; TIM1->CCR3 = 2800U;
+    TIM8->CCR1 = 2800U; TIM8->CCR2 = 2800U; TIM8->CCR3 = 2800U;
+    g_backup.enc_corr_en = 0;
+    mcpwm_foc_stop_audio(true);
+    mcpwm_foc_set_fw_override(0.0f);
+    mc_interface_sample_print_data(DEBUG_SAMPLING_OFF, 100, 1, false, NULL);
+}
+
+static void set_current_all(float curr) {
+    mc_interface_select_motor_thread(1);
+    mcpwm_foc_set_current(curr);
+#ifdef HW_HAS_DUAL_MOTORS
+    mc_interface_select_motor_thread(2);
+    mcpwm_foc_set_current(curr);
+    mc_interface_select_motor_thread(1);
+#endif
+}
+
+int main(void) {
+    bench_stubs_init();
+    ledpwm_init();
+    /* LED state with a running motor and no fault, see led_thread in main.c */
+    ledpwm_set_intensity(LED_GREEN, 1.0f);
+    ledpwm_set_intensity(LED_RED, 0.0f);
+
+    /* Prime ADC with sane bus voltage before mc_interface_init */
+    feed_stimulus(0, 500.0f, 1.0f / 30000.0f, 20.0f, 48.0f, false, false, false);
+    mc_interface_init(false);
+
+    mc_configuration conf;
+    const float dt = 1.0f / 30000.0f;
+
+    /* 0: Default Sensorless (Mxlemming Lambda Comp, Current Mode, Longest-Zero, Phase Filters ON) */
+    init_base_conf(&conf);
+    apply_conf_and_reset(&conf);
+    set_current_all(30.0f);
+    {
+        bench_cfg_meta_t m = {0, "default_sl_mxlem_lc", false, false, true, false, 600.0f, 28.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 1: Sensorless Ortega Lambda Comp + Saliency + SatComp + TempComp + Cross+BEMF Decoupling */
+    init_base_conf(&conf);
+    conf.foc_observer_type = FOC_OBSERVER_ORTEGA_LAMBDA_COMP;
+    conf.foc_motor_ld_lq_diff = 0.000010f;
+    conf.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
+    conf.foc_sat_comp = 0.15f;
+    conf.foc_temp_comp = true;
+    conf.foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
+    apply_conf_and_reset(&conf);
+    set_current_all(40.0f);
+    {
+        bench_cfg_meta_t m = {1, "sl_ortega_lc_decouple", false, false, true, false, 800.0f, 38.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 2: Sensorless MXV Lambda Comp Linear */
+    init_base_conf(&conf);
+    conf.foc_observer_type = FOC_OBSERVER_MXV_LAMBDA_COMP_LIN;
+    conf.foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
+    apply_conf_and_reset(&conf);
+    set_current_all(35.0f);
+    {
+        bench_cfg_meta_t m = {2, "sl_mxv_lc_lin", false, false, true, false, 700.0f, 33.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 3: Heavy Sensorless: MTPA (IQ_MEASURED) + Active Field Weakening + Ortega LC + Saliency + SatComp + Decoupling + ang_div */
+    init_base_conf(&conf);
+    conf.foc_observer_type = FOC_OBSERVER_ORTEGA_LAMBDA_COMP;
+    conf.foc_motor_ld_lq_diff = 0.000012f;
+    conf.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
+    conf.foc_sat_comp = 0.15f;
+    conf.foc_temp_comp = true;
+    conf.foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
+    conf.foc_mtpa_mode = MTPA_MODE_IQ_MEASURED;
+    conf.foc_fw_current_max = 25.0f;
+    conf.foc_fw_duty_start = 0.02f; /* low threshold so FW is actively running */
+    conf.foc_fw_ramp_time = 0.1f;
+    conf.foc_fw_backoff = 2.0f;
+    conf.foc_current_sample_mode = FOC_CURRENT_SAMPLE_MODE_HIGH_CURRENT;
+    conf.p_pid_ang_div = 7.0f;
+    apply_conf_and_reset(&conf);
+    set_current_all(50.0f);
+    {
+        bench_cfg_meta_t m = {3, "sl_mtpa_fw_heavy", false, false, false, false, 1500.0f, 45.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 4: Duty Cycle PI Downramp Controller */
+    init_base_conf(&conf);
+    apply_conf_and_reset(&conf);
+    mcpwm_foc_set_duty_noramp(0.6f);
+    for (int i = 0; i < 40; i++) {
+        feed_stimulus(i, 900.0f, dt, 30.0f, 48.0f, false, false, false);
+        mcpwm_foc_adc_int_handler(NULL, 0);
+    }
+    mcpwm_foc_set_duty_noramp(0.01f); /* triggers downramp PI controller */
+    {
+        bench_cfg_meta_t m = {4, "duty_pi_downramp", false, false, true, false, 900.0f, 30.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 5: Braking Current Mode */
+    init_base_conf(&conf);
+    apply_conf_and_reset(&conf);
+    mcpwm_foc_set_brake_current(30.0f);
+    {
+        bench_cfg_meta_t m = {5, "brake_current_mode", false, false, true, false, 500.0f, 25.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 6: Sensored Hall with Interpolation + Transition Blending */
+    init_base_conf(&conf);
+    conf.foc_sensor_mode = FOC_SENSOR_MODE_HALL;
+    conf.m_sensor_port_mode = SENSOR_PORT_MODE_HALL;
+    conf.m_hall_extra_samples = 2;
+    conf.foc_sl_erpm_start = 1000.0f;
+    conf.foc_sl_erpm = 25000.0f; /* stay inside hall+blending transition region */
+    conf.foc_hall_interp_erpm = 500.0f;
+    apply_conf_and_reset(&conf);
+    set_current_all(25.0f);
+    {
+        bench_cfg_meta_t m = {6, "hall_interp_blend", false, false, true, false, 260.0f, 22.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 7: Sensored ABI Encoder + Error Correction Table */
+    init_base_conf(&conf);
+    conf.foc_sensor_mode = FOC_SENSOR_MODE_ENCODER;
+    conf.m_sensor_port_mode = SENSOR_PORT_MODE_ABI;
+    conf.foc_sl_erpm = 50000.0f;
+    apply_conf_and_reset(&conf);
+    encoder_cfg_ABI.state.index_found = true;
+    g_backup.enc_corr_en = 1;
+    for (int i = 0; i < 360; i++) g_backup.enc_corr[i] = (int8_t)((i % 7) - 3);
+    set_current_all(30.0f);
+    {
+        bench_cfg_meta_t m = {7, "enc_abi_running", false, false, true, false, 300.0f, 28.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 8: Sensored Sin/Cos Encoder */
+    init_base_conf(&conf);
+    conf.foc_sensor_mode = FOC_SENSOR_MODE_ENCODER;
+    conf.m_sensor_port_mode = SENSOR_PORT_MODE_SINCOS;
+    conf.foc_sl_erpm = 50000.0f;
+    apply_conf_and_reset(&conf);
+    set_current_all(30.0f);
+    {
+        bench_cfg_meta_t m = {8, "enc_sincos_running", false, false, true, true, 300.0f, 28.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 9: HFI V4 (V0-only with double foc_svm + foc_hfi_adjust_angle + V7 sample next) */
+    init_base_conf(&conf);
+    conf.foc_sensor_mode = FOC_SENSOR_MODE_HFI_V4;
+    conf.foc_motor_ld_lq_diff = 0.000010f;
+    conf.foc_hfi_start_samples = 0; /* already resolved ambiguity -> run HFI V4 tracking */
+    conf.foc_sl_erpm_hfi = 50000.0f;
+    conf.foc_hfi_obs_ovr_sec = 0.0f;
+    apply_conf_and_reset(&conf);
+    set_current_all(20.0f);
+    {
+        bench_cfg_meta_t m = {9, "hfi_v4_running", true, false, false, false, 100.0f, 18.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 10: HFI V2 (V0-only with double foc_svm + rotation matrix + foc_hfi_adjust_angle) */
+    init_base_conf(&conf);
+    conf.foc_sensor_mode = FOC_SENSOR_MODE_HFI_V2;
+    conf.foc_motor_ld_lq_diff = 0.000010f;
+    conf.foc_hfi_start_samples = 0;
+    conf.foc_sl_erpm_hfi = 50000.0f;
+    conf.foc_hfi_obs_ovr_sec = 0.0f;
+    apply_conf_and_reset(&conf);
+    set_current_all(20.0f);
+    {
+        bench_cfg_meta_t m = {10, "hfi_v2_running", true, false, false, false, 100.0f, 18.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 11: HFI Classic 6-vector */
+    init_base_conf(&conf);
+    conf.foc_sensor_mode = FOC_SENSOR_MODE_HFI;
+    conf.foc_motor_ld_lq_diff = 0.000010f;
+    conf.foc_hfi_start_samples = 0;
+    conf.foc_sl_erpm_hfi = 50000.0f;
+    conf.foc_hfi_obs_ovr_sec = 0.0f;
+    apply_conf_and_reset(&conf);
+    set_current_all(20.0f);
+    {
+        bench_cfg_meta_t m = {11, "hfi_classic_running", false, false, false, false, 100.0f, 18.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 12: V0_V7_INTERPOL (V7 interpolation fast path on single-motor; M2 + interp on dual) */
+    init_base_conf(&conf);
+    conf.foc_control_sample_mode = FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL;
+    apply_conf_and_reset(&conf);
+    set_current_all(30.0f);
+    for (int i = 0; i < 8; i++) {
+        feed_stimulus(i, 800.0f, dt, 28.0f, 48.0f, false, false, false);
+        mcpwm_foc_adc_int_handler(NULL, 0);
+    }
+    {
+        bench_cfg_meta_t m = {12, "v0_v7_interpol_v7", false, true, false, false, 800.0f, 28.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 13: Undriven / Motor OFF (BEMF tracking) */
+    init_base_conf(&conf);
+    apply_conf_and_reset(&conf);
+    mcpwm_foc_stop_pwm(false);
+    {
+        bench_cfg_meta_t m = {13, "motor_off_bemf", false, false, false, false, 600.0f, 0.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 14: 4-Channel Audio Table Modulation Active */
+    init_base_conf(&conf);
+    apply_conf_and_reset(&conf);
+    set_current_all(15.0f);
+    for (int ch = 0; ch < 4; ch++) {
+        mcpwm_foc_set_audio_sample_table(ch, audio_sine_tbl, 32);
+        mcpwm_foc_play_tone(ch, 440.0f * (float)(ch + 1), 1.5f);
+    }
+    {
+        bench_cfg_meta_t m = {14, "audio_table_4ch", false, false, false, false, 400.0f, 15.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 15: Debug Sampling Active in mc_interface_mc_timer_isr */
+    init_base_conf(&conf);
+    apply_conf_and_reset(&conf);
+    set_current_all(30.0f);
+    mc_interface_sample_print_data(DEBUG_SAMPLING_NOW, 1000, 1, false, NULL);
+    {
+        bench_cfg_meta_t m = {15, "debug_sampling_on", false, false, true, false, 600.0f, 28.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    /* 16: Absolute Worst-Case Kitchen Sink (Sin/Cos + Ortega LC + Saliency + SatComp + Decoupling + MTPA + FW + PhaseFilters + 4ch Audio + ang_div + enc_corr + voltage saturation) */
+    init_base_conf(&conf);
+    conf.foc_sensor_mode = FOC_SENSOR_MODE_ENCODER;
+    conf.m_sensor_port_mode = SENSOR_PORT_MODE_SINCOS;
+    conf.foc_sl_erpm = 50000.0f;
+    conf.foc_observer_type = FOC_OBSERVER_ORTEGA_LAMBDA_COMP;
+    conf.foc_motor_ld_lq_diff = 0.000012f;
+    conf.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
+    conf.foc_sat_comp = 0.15f;
+    conf.foc_temp_comp = true;
+    conf.foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
+    conf.foc_mtpa_mode = MTPA_MODE_IQ_MEASURED;
+    conf.foc_fw_current_max = 25.0f;
+    conf.foc_fw_duty_start = 0.02f;
+    conf.foc_fw_ramp_time = 0.1f;
+    conf.foc_fw_backoff = 2.0f;
+    conf.foc_current_sample_mode = FOC_CURRENT_SAMPLE_MODE_LONGEST_ZERO;
+    conf.p_pid_ang_div = 7.0f;
+    apply_conf_and_reset(&conf);
+    g_backup.enc_corr_en = 1;
+    for (int i = 0; i < 360; i++) g_backup.enc_corr[i] = (int8_t)((i % 7) - 3);
+    for (int ch = 0; ch < 4; ch++) {
+        mcpwm_foc_set_audio_sample_table(ch, audio_sine_tbl, 32);
+        mcpwm_foc_play_tone(ch, 440.0f * (float)(ch + 1), 1.5f);
+    }
+    set_current_all(70.0f);
+    {
+        bench_cfg_meta_t m = {16, "worst_case_kitchen_sink", false, false, true, true, 1800.0f, 65.0f, 48.0f};
+        run_bench_case(&m, dt);
+    }
+
+    printf("BENCH_DONE\n");
+    return 0;
+}

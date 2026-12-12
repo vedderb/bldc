@@ -26,6 +26,14 @@
 void virtual_motor_init(volatile mc_configuration *conf);
 void virtual_motor_set_configuration(volatile mc_configuration *conf);
 void virtual_motor_int_handler(float v_alpha, float v_beta);
-bool virtual_motor_is_connected(void);
+
+// Private to virtual_motor.c. Only declared here for virtual_motor_is_connected.
+extern volatile bool virtual_motor_connected;
+
+// Inline as this is called from the FOC interrupt
+static inline bool virtual_motor_is_connected(void) {
+	return virtual_motor_connected;
+}
+
 float virtual_motor_get_angle_deg(void);
 #endif /* VIRTUAL_MOTOR_H_ */

@@ -111,7 +111,7 @@ void ledpwm_led_off(int led) {
 /*
  * Call this function as fast as possible, with a deterministic rate.
  */
-void ledpwm_update_pwm(void) {
+FOC_ICODERAM void ledpwm_update_pwm(void) {
 	static int cnt = 0;
 	cnt++;
 	if (cnt == LEDPWM_CNT_TOP) {
