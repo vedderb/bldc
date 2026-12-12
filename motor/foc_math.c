@@ -403,20 +403,6 @@ FOC_ICODERAM void foc_run_fw(motor_all_state_t *motor, float dt) {
 	}
 }
 
-void foc_hfi_adjust_angle(float ang_err, motor_all_state_t *motor, float dt) {
-	mc_configuration *conf = motor->m_conf;
-	utils_truncate_number_abs(&ang_err, conf->foc_hfi_max_err);
-
-	// TODO: Check if ratio between these is sane or introduce separate gains
-	const float gain_int = 4000.0 * conf->foc_hfi_gain;
-	const float gain_int2 = 10.0 * conf->foc_hfi_gain;
-	motor->m_hfi.double_integrator += ang_err * gain_int2;
-	utils_truncate_number_abs(&motor->m_hfi.double_integrator, fabsf(motor->m_speed_est_fast));
-	motor->m_hfi.angle -= dt * (gain_int * ang_err + motor->m_hfi.double_integrator);
-	utils_norm_angle_rad((float*)&motor->m_hfi.angle);
-	motor->m_hfi.ready = true;
-}
-
 void foc_precalc_values(motor_all_state_t *motor) {
 	const mc_configuration *conf_now = motor->m_conf;
 	motor->p_lq = conf_now->foc_motor_l + conf_now->foc_motor_ld_lq_diff * 0.5;

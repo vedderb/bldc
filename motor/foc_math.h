@@ -287,12 +287,27 @@ void foc_run_pid_control_pos(bool index_found, float dt, motor_all_state_t *moto
 void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *motor);
 float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall_val);
 void foc_run_fw(motor_all_state_t *motor, float dt);
-void foc_hfi_adjust_angle(float ang_err, motor_all_state_t *motor, float dt);
 void foc_precalc_values(motor_all_state_t *motor);
 void foc_precalc_live_values(motor_all_state_t *motor);
 void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
 
 // The functions below are inlined as they are small and called from the FOC interrupt
+
+// Used in two places of the HFI injection, so the compiler has to be told to inline it.
+static inline __attribute__((always_inline)) void foc_hfi_adjust_angle(float ang_err,
+		motor_all_state_t *motor, float dt) {
+	mc_configuration *conf = motor->m_conf;
+	utils_truncate_number_abs(&ang_err, conf->foc_hfi_max_err);
+
+	// TODO: Check if ratio between these is sane or introduce separate gains
+	const float gain_int = 4000.0 * conf->foc_hfi_gain;
+	const float gain_int2 = 10.0 * conf->foc_hfi_gain;
+	motor->m_hfi.double_integrator += ang_err * gain_int2;
+	utils_truncate_number_abs(&motor->m_hfi.double_integrator, fabsf(motor->m_speed_est_fast));
+	motor->m_hfi.angle -= dt * (gain_int * ang_err + motor->m_hfi.double_integrator);
+	utils_norm_angle_rad((float*)&motor->m_hfi.angle);
+	motor->m_hfi.ready = true;
+}
 
 /**
  * @brief svm Space vector modulation. Magnitude must not be larger than sqrt(3)/2, or 0.866 to avoid overmodulation.
