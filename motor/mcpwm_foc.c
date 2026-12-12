@@ -4536,7 +4536,8 @@ FOC_ICODERAM static void hfi_inject(motor_all_state_t *motor, float dt, float vo
 
 	mc_foc_sensor_mode hfi_to_use;
 	float hfi_voltage;
-	if (UTILS_LIKELY(hfi->est_done_cnt >= conf_now->foc_hfi_start_samples)) {
+	const bool est_done = hfi->est_done_cnt >= conf_now->foc_hfi_start_samples;
+	if (UTILS_LIKELY(est_done)) {
 		hfi_to_use = conf_now->foc_sensor_mode;
 		hfi_voltage = conf_now->foc_hfi_voltage_run + (fabsf(state_m->iq) + 0.01) * motor->p_hfi_voltage_slope;
 	} else {
@@ -4585,12 +4586,15 @@ FOC_ICODERAM static void hfi_inject(motor_all_state_t *motor, float dt, float vo
 		// Every second call takes this branch. It is the long one, so it gets the straight path.
 		if (UTILS_LIKELY(hfi->is_samp_n)) {
 			const float sample_now = c * motor->m_i_beta_sample_with_offset - s * motor->m_i_alpha_sample_with_offset;
-			const float sample_d = s * motor->m_i_beta_sample_with_offset + c * motor->m_i_alpha_sample_with_offset;
 			const float di = (hfi->prev_sample - sample_now);
-			const float di_d = (hfi->prev_sample_d - sample_d);
-			hfi->buffer[hfi->ind] += di_d;
-			hfi->buffer[hfi->ind + 1] += 1.0;
 			hfi->ready = true;
+
+			// The D axis response is only used to resolve the ambiguity, see hfi_update
+			if (UTILS_UNLIKELY(!est_done)) {
+				const float sample_d = s * motor->m_i_beta_sample_with_offset + c * motor->m_i_alpha_sample_with_offset;
+				hfi->buffer[hfi->ind] += hfi->prev_sample_d - sample_d;
+				hfi->buffer[hfi->ind + 1] += 1.0;
+			}
 
 			if (UTILS_UNLIKELY(!motor->m_using_encoder)) {
 				hfi->double_integrator = -motor->m_speed_est_fast;
