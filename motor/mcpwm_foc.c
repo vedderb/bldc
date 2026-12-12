@@ -3408,6 +3408,21 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 			motor_now->m_duty_i_term = state_now->iq / conf_now->lo_current_max;
 			motor_now->duty_was_pi = false;
+		} else if (control_mode == CONTROL_MODE_DUTY &&
+				!(fabsf(motor_now->m_duty_cycle_set) < (duty_abs - 0.01))) {
+			// Duty cycle control that is not ramping down limits the modulation and uses
+			// the maximum allowed current. This is what control_mode_other does then,
+			// keep the two in sync.
+			motor_now->m_br_no_duty_samples = 100;
+			motor_now->m_br_speed_before = speed_fast_now;
+			motor_now->m_br_vq_before = vq_now;
+			motor_now->m_was_control_duty = true;
+
+			motor_now->m_duty_i_term = state_now->iq / conf_now->lo_current_max;
+			state_now->max_duty = motor_now->m_duty_cycle_set;
+			iq_set_tmp = motor_now->m_duty_cycle_set > 0.0 ?
+					conf_now->lo_current_max : -conf_now->lo_current_max;
+			motor_now->duty_was_pi = false;
 		} else {
 			iq_set_tmp = control_mode_other(motor_now, conf_now, control_mode, dt, iq_set_tmp);
 		}
@@ -5241,9 +5256,10 @@ static void update_pos_pid_div(motor_all_state_t *motor_now, float angle_now) {
 }
 
 /**
- * Duty cycle control and braking, which is everything but plain current control. For the
- * control modes that need neither, this does the same as the code for CONTROL_MODE_CURRENT
- * in control_loop. Keep the two in sync.
+ * Duty cycle control and braking. control_loop handles current control and duty cycle
+ * control that is not ramping down without calling this. For those and for the control
+ * modes that need neither, this does the same as the matching branch in control_loop.
+ * Keep them in sync.
  *
  * @return
  * The Q axis current to use.
