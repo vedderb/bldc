@@ -44,5 +44,9 @@ void lbm_bc_cont_continue(eval_context_t *ctx);
 /** Continuation LBM_BC_RESUME: push ctx->r and resume a suspended VM. */
 void lbm_bc_cont_resume(eval_context_t *ctx);
 
+/** The heap has been swept: forget the cached chunks whose bytecode
+ *  object was freed. Called by the GC of the evaluator. */
+void lbm_bc_gc_done(void);
+
 #endif
 #endif

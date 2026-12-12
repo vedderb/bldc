@@ -43,21 +43,27 @@ extern const unsigned int lbmc_num_builtins;
    bytes and resolves labels to jump offsets. Because labels are entries
    in the list, a pattern can never match across a jump target.
 
-   Operand conventions (a, b, c):
+   Operand conventions (a, b, c, d):
      one-operand instructions        a
      CALL_FUND/EXT/APPFUN/GLOBAL,
      TAIL_CALL_GLOBAL                 a = constant index, b = argc
      JMP, JMP_NIL, JMP_*_KEEP         a = label
-     MOV_LOCAL                        a = dst, b = src
+     JMP_LOCAL_NIL, JMP_LOCAL_NNIL    a = slot, b = label
+     MOV_LOCAL, MOV_LC, MOV_LI        a = dst, b = src / const / immediate
+     PUSH_ADDI, PUSH_SUBI, PUSH_MULI  a = src, b = immediate
      ADDI_LOCAL, SUBI_LOCAL           a = dst, b = src, c = immediate
-     JN*_LI / JN*_LL                  a = slot, b = immediate / slot, c = label
+     ADD_LLL, SUB_LLL                 a = dst, b = lhs, c = rhs
+     MADD_LLL                         a = dst, b = lhs, c = rhs, d = acc
+     JN*_LI / JN*_LL / JN*_LC         a = slot, b = immediate / slot / const, c = label
+     UNCONS_JMP                       a = src, b = car_d, c = cdr_d, d = label
+     ADDI_JLT_* / ADDI_JLE_LL         a = slot, b = step, c = lim/const, d = label
      LBMC_IR_LABEL                    a = label                          */
 
 #define LBMC_IR_LABEL 0xFF
 
 typedef struct {
   uint8_t op;
-  int32_t a, b, c;
+  int32_t a, b, c, d, e;
 } lbmc_ir_t;
 
 /* ------------------------------------------------------------------ */
@@ -77,11 +83,11 @@ typedef struct {
 
 typedef struct {
   uint8_t    op;
-  lbmc_opd_t a, b, c;
+  lbmc_opd_t a, b, c, d, e;
 } lbmc_pinstr_t;
 
-#define LBMC_MAX_PATTERN 5
-#define LBMC_MAX_VARS    4
+#define LBMC_MAX_PATTERN 6
+#define LBMC_MAX_VARS    6
 
 typedef struct {
   const char   *name;
