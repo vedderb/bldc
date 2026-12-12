@@ -2976,6 +2976,22 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	if (motor_other->m_duty_next_set) {
 		motor_other->m_duty_next_set = false;
 		skip_interpolation = true;
+
+#ifdef HW_HAS_DUAL_MOTORS
+		if (is_second_motor) {
+			TIMER_UPDATE_DUTY_M1(motor_other->m_duty1_next, motor_other->m_duty2_next, motor_other->m_duty3_next);
+		} else {
+			TIMER_UPDATE_DUTY_M2(motor_other->m_duty1_next, motor_other->m_duty2_next, motor_other->m_duty3_next);
+		}
+#else
+		TIMER_UPDATE_DUTY_M1(motor_other->m_duty1_next, motor_other->m_duty2_next, motor_other->m_duty3_next);
+#ifdef HW_HAS_DUAL_PARALLEL
+		TIMER_UPDATE_DUTY_M2(motor_other->m_duty1_next, motor_other->m_duty2_next, motor_other->m_duty3_next);
+#endif
+#endif
+
+		// The current can only be sampled in V7 with phase shunts
+#ifdef HW_HAS_PHASE_SHUNTS
 #ifdef HW_HAS_DUAL_MOTORS
 		float curr0;
 		float curr1;
@@ -2983,24 +2999,18 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 		if (is_second_motor) {
 			curr0 = (GET_CURRENT1() - conf_other->foc_offsets_current[0]) * FAC_CURRENT1;
 			curr1 = (GET_CURRENT2() - conf_other->foc_offsets_current[1]) * FAC_CURRENT2;
-			TIMER_UPDATE_DUTY_M1(motor_other->m_duty1_next, motor_other->m_duty2_next, motor_other->m_duty3_next);
 		} else {
 			curr0 = (GET_CURRENT1_M2() - conf_other->foc_offsets_current[0]) * FAC_CURRENT1_M2;
 			curr1 = (GET_CURRENT2_M2() - conf_other->foc_offsets_current[1]) * FAC_CURRENT2_M2;
-			TIMER_UPDATE_DUTY_M2(motor_other->m_duty1_next, motor_other->m_duty2_next, motor_other->m_duty3_next);
 		}
 #else
 		float curr0 = (GET_CURRENT1() - conf_other->foc_offsets_current[0]) * FAC_CURRENT1;
 		float curr1 = (GET_CURRENT2() - conf_other->foc_offsets_current[1]) * FAC_CURRENT2;
-
-		TIMER_UPDATE_DUTY_M1(motor_other->m_duty1_next, motor_other->m_duty2_next, motor_other->m_duty3_next);
-#ifdef HW_HAS_DUAL_PARALLEL
-		TIMER_UPDATE_DUTY_M2(motor_other->m_duty1_next, motor_other->m_duty2_next, motor_other->m_duty3_next);
-#endif
 #endif
 
 		motor_other->m_i_alpha_sample_next = curr0;
 		motor_other->m_i_beta_sample_next = ONE_BY_SQRT3 * curr0 + TWO_BY_SQRT3 * curr1;
+#endif
 	}
 
 	bool do_return = false;
@@ -3346,6 +3356,8 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			state_now->i_beta = ONE_BY_SQRT3 * ia + TWO_BY_SQRT3 * ib;
 		}
 
+#ifdef HW_HAS_PHASE_SHUNTS
+		// The HFI can sample in V7 too, see hfi_inject
 		motor_now->m_i_alpha_sample_with_offset = state_now->i_alpha;
 		motor_now->m_i_beta_sample_with_offset = state_now->i_beta;
 
@@ -3354,6 +3366,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			state_now->i_beta = 0.5 * (state_now->i_beta + motor_now->m_i_beta_sample_next);
 			motor_now->m_i_alpha_beta_has_offset = false;
 		}
+#endif
 
 		FOC_PROFILE_LINE_FINE();
 
@@ -4568,6 +4581,10 @@ FOC_ICODERAM static void hfi_inject(motor_all_state_t *motor, float dt, float vo
 	float mod_beta_v7 = state_m->mod_beta_raw;
 
 #ifdef HW_HAS_PHASE_SHUNTS
+	// The currents of this sample, without the one from V7
+	const float i_alpha_sample = motor->m_i_alpha_sample_with_offset;
+	const float i_beta_sample = motor->m_i_beta_sample_with_offset;
+
 	float mod_alpha_v0 = state_m->mod_alpha_raw;
 	float mod_beta_v0 = state_m->mod_beta_raw;
 
@@ -4576,6 +4593,8 @@ FOC_ICODERAM static void hfi_inject(motor_all_state_t *motor, float dt, float vo
 			(hfi_to_use == FOC_SENSOR_MODE_HFI_V2 || hfi_to_use == FOC_SENSOR_MODE_HFI_V4);
 	const float hfi_dt = both_pulses ? dt : dt * 2.0;
 #else
+	const float i_alpha_sample = state_m->i_alpha;
+	const float i_beta_sample = state_m->i_beta;
 	const float hfi_dt = dt * 2.0;
 #endif
 
@@ -4585,13 +4604,13 @@ FOC_ICODERAM static void hfi_inject(motor_all_state_t *motor, float dt, float vo
 
 		// Every second call takes this branch. It is the long one, so it gets the straight path.
 		if (UTILS_LIKELY(hfi->is_samp_n)) {
-			const float sample_now = c * motor->m_i_beta_sample_with_offset - s * motor->m_i_alpha_sample_with_offset;
+			const float sample_now = c * i_beta_sample - s * i_alpha_sample;
 			const float di = (hfi->prev_sample - sample_now);
 			hfi->ready = true;
 
 			// The D axis response is only used to resolve the ambiguity, see hfi_update
 			if (UTILS_UNLIKELY(!est_done)) {
-				const float sample_d = s * motor->m_i_beta_sample_with_offset + c * motor->m_i_alpha_sample_with_offset;
+				const float sample_d = s * i_beta_sample + c * i_alpha_sample;
 				hfi->buffer[hfi->ind] += hfi->prev_sample_d - sample_d;
 				hfi->buffer[hfi->ind + 1] += 1.0;
 			}
@@ -4640,8 +4659,7 @@ FOC_ICODERAM static void hfi_inject(motor_all_state_t *motor, float dt, float vo
 				hfi->sign_last_sample = SIGN(state_m->iq_target);
 			}
 
-			const float sample_now = hfi->cos_last * motor->m_i_alpha_sample_with_offset +
-					hfi->sin_last * motor->m_i_beta_sample_with_offset;
+			const float sample_now = hfi->cos_last * i_alpha_sample + hfi->sin_last * i_beta_sample;
 			const float di = (sample_now - hfi->prev_sample);
 			hfi->ready = true;
 
