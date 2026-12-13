@@ -20,9 +20,9 @@
 (define lspecial (bc-compile lspecial))
 
 (define all-compiled
-  (and (eq (car lw) 'bytecode) (eq (car lr) 'bytecode) (eq (car lf) 'bytecode)
-       (eq (car le) 'bytecode) (eq (car brk) 'bytecode) (eq (car lval) 'bytecode)
-       (eq (car lspecial) 'bytecode)))
+  (and (eq (type-of lw) 'type-bytecode) (eq (type-of lr) 'type-bytecode) (eq (type-of lf) 'type-bytecode)
+       (eq (type-of le) 'type-bytecode) (eq (type-of brk) 'type-bytecode) (eq (type-of lval) 'type-bytecode)
+       (eq (type-of lspecial) 'type-bytecode)))
 
 (define got (list (lw 100) (lr 5) (lf 9) (le '(1 2 3 4)) (brk '(1 7 9)) (brk '(1 2)) (lval 0) (lspecial 10)))
 

@@ -16,7 +16,7 @@
 (define nested (bc-compile nested))
 
 (define compiled
-  (and (eq (car safe) 'bytecode) (eq (car tl) 'bytecode) (eq (car nested) 'bytecode)))
+  (and (eq (type-of safe) 'type-bytecode) (eq (type-of tl) 'type-bytecode) (eq (type-of nested) 'type-bytecode)))
 
 (if (and compiled
          (eq interpreted '((exit-ok 2) (exit-error type_error) (exit-ok 5)

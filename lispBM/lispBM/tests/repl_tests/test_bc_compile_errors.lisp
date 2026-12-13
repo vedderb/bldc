@@ -16,7 +16,7 @@
 
 (define got (list (trap (type-err 1)) (trap (unbound)) (trap (arity)) (trap (two-args 1))))
 
-(if (and (eq (car type-err) 'bytecode) (eq (car two-args) 'bytecode)
+(if (and (eq (type-of type-err) 'type-bytecode) (eq (type-of two-args) 'type-bytecode)
          (eq got expected)
          (eq (two-args 1 2 3) 3))   ; extra arguments are ignored, as for closures
     (print "SUCCESS")

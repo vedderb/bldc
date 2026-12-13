@@ -9,7 +9,7 @@
 (looprange i 0 50 (mk 500))
 (define l (mk 1000))
 
-(if (and (eq (car mk) 'bytecode) (eq (car fsum) 'bytecode)
+(if (and (eq (type-of mk) 'type-bytecode) (eq (type-of fsum) 'type-bytecode)
          (eq (length l) 1000)
          (eq (foldl + 0 l) 499500)
          (eq (fsum 20000) 10000.0))

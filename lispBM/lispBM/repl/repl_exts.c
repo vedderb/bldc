@@ -1566,7 +1566,7 @@ lbm_value ext_image_save(lbm_value *args, lbm_uint argn) {
       }
 #ifdef LBM_USE_BYTECODE
       // A compiled main is a function too.
-      if (lbm_is_cons(binding) && lbm_car(binding) == ENC_SYM_BYTECODE) {
+      if (lbm_is_bytecode(binding)) {
         goto image_has_main;
       }
 #endif

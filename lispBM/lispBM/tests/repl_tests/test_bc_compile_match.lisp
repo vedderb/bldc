@@ -24,9 +24,9 @@
 (define shadow   (bc-compile shadow))
 
 (define compiled
-  (and (eq (car mode) 'bytecode) (eq (car size) 'bytecode) (eq (car str) 'bytecode)
-       (eq (car none) 'bytecode) (eq (car num) 'bytecode) (eq (car non-tail) 'bytecode)
-       (eq (car shadow) 'bytecode)))
+  (and (eq (type-of mode) 'type-bytecode) (eq (type-of size) 'type-bytecode) (eq (type-of str) 'type-bytecode)
+       (eq (type-of none) 'type-bytecode) (eq (type-of num) 'type-bytecode) (eq (type-of non-tail) 'type-bytecode)
+       (eq (type-of shadow) 'type-bytecode)))
 
 (if (and compiled
          (eq interpreted '(eco sport other big (small 2) 1 2 no_match int float other (one end) (many end) (1 10)))

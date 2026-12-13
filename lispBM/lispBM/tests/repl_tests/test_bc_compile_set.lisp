@@ -14,7 +14,7 @@
 (define setp (bc-compile setp))
 (define setc-c (bc-compile setc))
 
-(if (and (eq (car setg) 'bytecode) (eq (car setl) 'bytecode) (eq (car setp) 'bytecode)
+(if (and (eq (type-of setg) 'type-bytecode) (eq (type-of setl) 'type-bytecode) (eq (type-of setp) 'type-bytecode)
          (eq setc-c setc)
          (eq (bc-compile-reason setc) "uses eval/setvar/rest-args")
          (= (setg 5) 5) (= g 5)

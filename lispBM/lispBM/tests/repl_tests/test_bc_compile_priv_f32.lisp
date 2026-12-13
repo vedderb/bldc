@@ -153,17 +153,17 @@
 (define adv-shadow (bc-compile adv-shadow))
 
 (define all-bc
-  (and (eq (car fma-loop) 'bytecode)
-       (eq (car fma-comm) 'bytecode)
-       (eq (car fma-with-val-read) 'bytecode)
-       (eq (car madd-buf) 'bytecode)
-       (eq (car madd-collect) 'bytecode)
-       (eq (car madd-mixed) 'bytecode)
-       (eq (car adv-alias-var) 'bytecode)
-       (eq (car adv-alias-setq) 'bytecode)
-       (eq (car adv-alias-cons) 'bytecode)
-       (eq (car adv-alias-break) 'bytecode)
-       (eq (car adv-shadow) 'bytecode)))
+  (and (eq (type-of fma-loop) 'type-bytecode)
+       (eq (type-of fma-comm) 'type-bytecode)
+       (eq (type-of fma-with-val-read) 'type-bytecode)
+       (eq (type-of madd-buf) 'type-bytecode)
+       (eq (type-of madd-collect) 'type-bytecode)
+       (eq (type-of madd-mixed) 'type-bytecode)
+       (eq (type-of adv-alias-var) 'type-bytecode)
+       (eq (type-of adv-alias-setq) 'type-bytecode)
+       (eq (type-of adv-alias-cons) 'type-bytecode)
+       (eq (type-of adv-alias-break) 'type-bytecode)
+       (eq (type-of adv-shadow) 'type-bytecode)))
 
 (define comp-res (run-all))
 

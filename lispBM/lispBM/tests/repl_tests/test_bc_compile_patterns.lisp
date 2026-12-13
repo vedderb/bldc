@@ -29,9 +29,9 @@
 (define let-shadow (bc-compile let-shadow))
 
 (define compiled
-  (and (eq (car var-pair) 'bytecode) (eq (car var-nested) 'bytecode) (eq (car var-skip) 'bytecode)
-       (eq (car var-extra) 'bytecode) (eq (car var-self) 'bytecode) (eq (car let-pair) 'bytecode)
-       (eq (car var-shadow) 'bytecode) (eq (car let-shadow) 'bytecode)))
+  (and (eq (type-of var-pair) 'type-bytecode) (eq (type-of var-nested) 'type-bytecode) (eq (type-of var-skip) 'type-bytecode)
+       (eq (type-of var-extra) 'type-bytecode) (eq (type-of var-self) 'type-bytecode) (eq (type-of let-pair) 'type-bytecode)
+       (eq (type-of var-shadow) 'type-bytecode) (eq (type-of let-shadow) 'type-bytecode)))
 
 (if (and compiled
          (eq r-pair '(42 18))

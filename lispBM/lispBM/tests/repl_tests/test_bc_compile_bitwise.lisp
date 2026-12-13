@@ -45,8 +45,8 @@
 (loopforeach a vals (loopforeach n counts (if (eq (sr a n) (sr-ref a n)) nil (miss))))
 (loopforeach a vals (if (eq (bn a) (bn-ref a)) nil (miss)))
 
-(if (and (eq (car bl) 'bytecode) (eq (car sh) 'bytecode) (eq (car sr) 'bytecode)
-         (eq (car bn) 'bytecode) (eq (car crc) 'bytecode)
+(if (and (eq (type-of bl) 'type-bytecode) (eq (type-of sh) 'type-bytecode) (eq (type-of sr) 'type-bytecode)
+         (eq (type-of bn) 'type-bytecode) (eq (type-of crc) 'type-bytecode)
          (= mismatches 0)
          (= (crc-of crc 256) (crc-of crc-ref 256))
          (= (crc-of crc 256) 32341)

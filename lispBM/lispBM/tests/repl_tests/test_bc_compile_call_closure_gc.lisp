@@ -24,6 +24,6 @@
 
 (define r (trap (caller 20000 0)))
 
-(if (and (eq (car caller) 'bytecode) (eq r '(exit-ok 0)))
+(if (and (eq (type-of caller) 'type-bytecode) (eq r '(exit-ok 0)))
     (print "SUCCESS")
     (print "FAILURE"))

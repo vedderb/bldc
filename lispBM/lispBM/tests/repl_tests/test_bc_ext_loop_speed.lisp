@@ -15,7 +15,7 @@
 })
 (define st-loop (bc-compile st-loop))
 (define ram-loop st-loop)
-(define flash-loop (list 'bytecode (ix st-loop 1) (ix st-loop 2) (ix st-loop 3)))
+(define flash-loop (unflatten (flatten st-loop)))
 (move-to-flash flash-loop)
 
 (defun best (f) {

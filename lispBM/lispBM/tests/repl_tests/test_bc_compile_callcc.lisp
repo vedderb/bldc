@@ -15,6 +15,6 @@
 (define grab (lambda (x) (kk 42)))
 (define esc (call-cc (lambda (k) { (setq kk k) (inc-grab 5) })))
 
-(if (and (eq (car inc-grab) 'bytecode) (eq res 611) (eq esc 42))
+(if (and (eq (type-of inc-grab) 'type-bytecode) (eq res 611) (eq esc 42))
     (print "SUCCESS")
     (print "FAILURE"))

@@ -25,7 +25,7 @@
 (define set-local  (bc-compile set-local))
 
 (define compiled
-  (and (eq (car set-ix) 'bytecode) (eq (car setvar-sym) 'bytecode) (eq (car set-local) 'closure)))
+  (and (eq (type-of set-ix) 'type-bytecode) (eq (type-of setvar-sym) 'type-bytecode) (eq (car set-local) 'closure)))
 
 (if (and compiled
          (eq interpreted '(5 1 7 6 9))

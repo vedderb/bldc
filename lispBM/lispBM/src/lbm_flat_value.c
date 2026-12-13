@@ -21,6 +21,9 @@
 #include <stack.h>
 
 #include <setjmp.h>
+#ifdef LBM_USE_BYTECODE
+#include <eval_bc.h>
+#endif
 
 #ifndef DEBUG
 #define DEBUG 0
@@ -246,6 +249,17 @@ bool f_lbm_array(lbm_flat_value_t *v, uint32_t num_bytes, uint8_t *data) {
   return res;
 }
 
+#ifdef LBM_USE_BYTECODE
+static bool f_bytecode(lbm_flat_value_t *v, uint32_t nconsts, const uint8_t *chunk, uint32_t num_bytes) {
+  bool res = write_byte(v, S_BYTECODE);
+  res = res && write_byte(v, S_BYTECODE_INLINE);
+  res = res && write_word(v, nconsts);
+  res = res && write_word(v, num_bytes);
+  res = res && write_bytes(v, (uint8_t*)chunk, num_bytes);
+  return res;
+}
+#endif
+
 static int flatten_maximum_depth = FLATTEN_VALUE_MAXIMUM_DEPTH;
 
 void lbm_set_max_flatten_depth(int depth) {
@@ -334,6 +348,22 @@ static int flatten_value_size_internal(jmp_buf jb, lbm_value v, int depth, bool 
     }
     return sum;
   }
+#ifdef LBM_USE_BYTECODE
+  case LBM_TYPE_BYTECODE: {
+    const lbm_bc_t *bc = lbm_dec_bytecode(v);
+    int sum = 1 + 1 + 4 + 4 + (int)(LBM_BC_HDR_SIZE + lbm_bc_code_len(bc));
+    lbm_uint n = bc->size / sizeof(lbm_value);
+    for (lbm_uint i = 0; i < n; i ++) {
+      int r = flatten_value_size_internal(jb, bc->consts[i], depth + 1, image);
+      if (r > 0) {
+        sum += r;
+      } else {
+        return r;
+      }
+    }
+    return sum;
+  }
+#endif
   case LBM_TYPE_BYTE:
     return 1 + 1;
   case LBM_TYPE_U: /* fall through */
@@ -421,6 +451,22 @@ int flatten_value_c(lbm_flat_value_t *fv, lbm_value v) {
       return FLATTEN_VALUE_ERROR_ARRAY;
     }
   } break;
+#ifdef LBM_USE_BYTECODE
+  case LBM_TYPE_BYTECODE: {
+    const lbm_bc_t *bc = lbm_dec_bytecode(v);
+    uint32_t n = (uint32_t)(bc->size / sizeof(lbm_value));
+    if (!f_bytecode(fv, n, bc->code - LBM_BC_HDR_SIZE,
+                    (uint32_t)(LBM_BC_HDR_SIZE + lbm_bc_code_len(bc)))) {
+      return FLATTEN_VALUE_ERROR_BUFFER_TOO_SMALL;
+    }
+    int fv_r = FLATTEN_VALUE_OK;
+    for (uint32_t i = 0; i < n; i ++) {
+      fv_r = flatten_value_c(fv, bc->consts[i]);
+      if (fv_r != FLATTEN_VALUE_OK) break;
+    }
+    return fv_r;
+  }
+#endif
   case LBM_TYPE_BYTE:
     if (f_b(fv, (uint8_t)lbm_dec_as_char(v))) {
       return FLATTEN_VALUE_OK;
@@ -593,7 +639,7 @@ static bool extract_dword(lbm_flat_value_t *v, uint64_t *r) {
   return res;
 }
 
-static int lbm_unflatten_value_atom(lbm_flat_value_t *v, lbm_value *res) {
+static int lbm_unflatten_value_atom(lbm_flat_value_t *v, lbm_value *res, bool trusted) {
 
   if (v->buf_pos >= v->buf_size) return UNFLATTEN_MALFORMED;
   uint8_t curr = v->buf[v->buf_pos++];
@@ -605,6 +651,8 @@ static int lbm_unflatten_value_atom(lbm_flat_value_t *v, lbm_value *res) {
     return UNFLATTEN_MALFORMED;
   }
   case S_CONSTANT_REF: {
+    // A pointer into the constant heap, only valid in an image.
+    if (!trusted) return UNFLATTEN_MALFORMED;
     lbm_uint tmp;
     bool b;
 #ifndef LBM64
@@ -873,8 +921,17 @@ static int lbm_unflatten_value_atom(lbm_flat_value_t *v, lbm_value *res) {
 //    =>
 //    tmp =  [| a0 a1 ... an val |];  val = tmp; curr = p; continue backwards
 //
+// Bytecode case:
+//   As a lisp array, with the constants as the elements. The object is
+//   verified (lbm_bc_finalize) when its last constant is in place.
+//
 
-static int lbm_unflatten_value_nostack(sharing_table *st, lbm_uint *target_map, lbm_flat_value_t *v, lbm_value *res) {
+static inline bool unflatten_is_array_node(lbm_value v) {
+  lbm_type t = lbm_type_of(v);
+  return t == LBM_TYPE_LISPARRAY || t == LBM_TYPE_BYTECODE;
+}
+
+static int lbm_unflatten_value_nostack(sharing_table *st, lbm_uint *target_map, lbm_flat_value_t *v, lbm_value *res, bool trusted) {
   bool done = false;
   lbm_value val0;
   lbm_value curr = lbm_enc_cons_ptr(LBM_PTR_NULL);
@@ -958,6 +1015,52 @@ static int lbm_unflatten_value_nostack(sharing_table *st, lbm_uint *target_map, 
       } else {
         return UNFLATTEN_MALFORMED;
       }
+#ifdef LBM_USE_BYTECODE
+    } else if (v->buf[v->buf_pos] == S_BYTECODE) {
+      v->buf_pos ++;
+      uint8_t mode;
+      uint32_t nconsts;
+      uint32_t nbytes;
+      const uint8_t *chunk;
+      if (!extract_byte(v, &mode) || !extract_word(v, &nconsts)) return UNFLATTEN_MALFORMED;
+      if (mode == S_BYTECODE_INLINE) {
+        if (!extract_word(v, &nbytes) || nbytes > v->buf_size - v->buf_pos) return UNFLATTEN_MALFORMED;
+        chunk = v->buf + v->buf_pos;
+        v->buf_pos += nbytes;
+      } else if (mode == S_BYTECODE_REF && trusted) {
+        lbm_uint addr;
+        bool b;
+#ifndef LBM64
+        b = extract_word(v, &addr);
+#else
+        b = extract_dword(v, &addr);
+#endif
+        if (!b || !extract_word(v, &nbytes)) return UNFLATTEN_MALFORMED;
+        chunk = (const uint8_t*)addr;
+      } else {
+        return UNFLATTEN_MALFORMED;
+      }
+      // As for arrays: each constant takes at least 2 bytes.
+      if (nconsts > 0 && (v->buf_size - v->buf_pos) / 2 < nconsts) return UNFLATTEN_MALFORMED;
+      bool is_ref = mode == S_BYTECODE_REF;
+      lbm_value bc = lbm_bc_alloc(chunk, nbytes, is_ref, is_ref, nconsts);
+      if (bc == ENC_SYM_MERROR) return UNFLATTEN_GC_RETRY;
+      if (lbm_is_symbol(bc)) return UNFLATTEN_MALFORMED;
+      if (nconsts == 0) {
+        bc = lbm_bc_finalize(bc);
+        if (bc == ENC_SYM_MERROR) return UNFLATTEN_GC_RETRY;
+        if (lbm_is_symbol(bc)) return UNFLATTEN_MALFORMED;
+        unflattened = bc;
+        if (set_ix >= 0) target_map[set_ix] = bc;
+      } else {
+        is_leaf = false;
+        lbm_bc_t *b = lbm_dec_bytecode(bc);
+        b->index = 0;
+        b->consts[nconsts-1] = curr; // backptr
+        curr = bc;
+        if (set_ix >= 0) target_map[set_ix] = curr;
+      }
+#endif
     } else if (v->buf[v->buf_pos] == 0) {
       return UNFLATTEN_MALFORMED;
     } else if (v->buf[v->buf_pos] == S_REF) {
@@ -997,7 +1100,7 @@ static int lbm_unflatten_value_nostack(sharing_table *st, lbm_uint *target_map, 
         return UNFLATTEN_SHARING_TABLE_REQUIRED;
       }
     } else {
-      int e_val = lbm_unflatten_value_atom(v, &unflattened);
+      int e_val = lbm_unflatten_value_atom(v, &unflattened, trusted);
 #if DEBUG
       lbm_print_value(buf,256, unflattened);
       printf("atom: %s\n", buf);
@@ -1014,7 +1117,7 @@ static int lbm_unflatten_value_nostack(sharing_table *st, lbm_uint *target_map, 
       val0 = unflattened;
       while (lbm_dec_ptr(curr) != LBM_PTR_NULL &&
              lbm_cdr(curr) != ENC_SYM_PLACEHOLDER) { // has done left
-        if ( lbm_type_of(curr) == LBM_TYPE_LISPARRAY) {
+        if (unflatten_is_array_node(curr)) {
           lbm_array_header_extended_t *header = (lbm_array_header_extended_t*)lbm_car(curr);
           lbm_value *arrdata = (lbm_value*)header->data;
           uint32_t arrlen = (uint32_t)(header->size / sizeof(lbm_value));
@@ -1022,6 +1125,13 @@ static int lbm_unflatten_value_nostack(sharing_table *st, lbm_uint *target_map, 
             lbm_value prev = arrdata[arrlen-1];
             header->index = 0;
             arrdata[arrlen-1] = val0;
+#ifdef LBM_USE_BYTECODE
+            if (lbm_type_of(curr) == LBM_TYPE_BYTECODE) {
+              lbm_value r = lbm_bc_finalize(curr);
+              if (r == ENC_SYM_MERROR) return UNFLATTEN_GC_RETRY;
+              if (lbm_is_symbol(r)) return UNFLATTEN_MALFORMED;
+            }
+#endif
             val0 = curr;
             curr = prev;
           } else {
@@ -1040,7 +1150,7 @@ static int lbm_unflatten_value_nostack(sharing_table *st, lbm_uint *target_map, 
       if (lbm_dec_ptr(curr) == LBM_PTR_NULL) {
         *res = val0; // done
         break;
-      } else if (lbm_type_of(curr) == LBM_TYPE_LISPARRAY) {
+      } else if (unflatten_is_array_node(curr)) {
         // Do nothing in this case. It has been arranged..
       } else if (lbm_cdr(curr) == ENC_SYM_PLACEHOLDER) {
         lbm_set_cdr(curr, val0);
@@ -1064,16 +1174,17 @@ static int lbm_unflatten_value_nostack(sharing_table *st, lbm_uint *target_map, 
    So really only reverse pointers and the NIL tag could be
    potential problems.
 */
-bool lbm_unflatten_value(lbm_flat_value_t *v, lbm_value *res) {
+static bool unflatten_value(sharing_table *st, lbm_uint *target_map, lbm_flat_value_t *v,
+                            lbm_value *res, bool trusted) {
   bool b = false;
 #ifdef LBM_ALWAYS_GC
   lbm_perform_gc();
 #endif
-  int r = lbm_unflatten_value_nostack(NULL,NULL, v,res);
+  int r = lbm_unflatten_value_nostack(st, target_map, v, res, trusted);
   if (r == UNFLATTEN_GC_RETRY) {
     lbm_perform_gc();
     v->buf_pos = 0;
-    r = lbm_unflatten_value_nostack(NULL,NULL,v,res);
+    r = lbm_unflatten_value_nostack(st, target_map, v, res, trusted);
   }
   switch(r) {
   case UNFLATTEN_OK:
@@ -1093,31 +1204,14 @@ bool lbm_unflatten_value(lbm_flat_value_t *v, lbm_value *res) {
   return b;
 }
 
+bool lbm_unflatten_value(lbm_flat_value_t *v, lbm_value *res) {
+  return unflatten_value(NULL, NULL, v, res, false);
+}
+
 bool lbm_unflatten_value_sharing(sharing_table *st, lbm_uint *target_map, lbm_flat_value_t *v, lbm_value *res) {
-  bool b = false;
-#ifdef LBM_ALWAYS_GC
-  lbm_perform_gc();
-#endif
-  int r = lbm_unflatten_value_nostack(st,target_map, v,res);
-  if (r == UNFLATTEN_GC_RETRY) {
-    lbm_perform_gc();
-    v->buf_pos = 0;
-    r = lbm_unflatten_value_nostack(st,target_map,v,res);
-  }
-  switch(r) {
-  case UNFLATTEN_OK:
-    b = true;
-    break;
-  case UNFLATTEN_GC_RETRY:
-    *res = ENC_SYM_MERROR;
-    break;
-  default:
-    *res = ENC_SYM_EERROR;
-    break;
-  }
-  // Do not free the flat value buffer here.
-  // there are 2 cases:
-  // 1: unflatten was called from lisp code -> GC removes the buffer.
-  // 2: unflatten called from event processing -> event processor frees buffer.
-  return b;
+  return unflatten_value(st, target_map, v, res, false);
+}
+
+bool lbm_unflatten_value_image(sharing_table *st, lbm_uint *target_map, lbm_flat_value_t *v, lbm_value *res) {
+  return unflatten_value(st, target_map, v, res, true);
 }

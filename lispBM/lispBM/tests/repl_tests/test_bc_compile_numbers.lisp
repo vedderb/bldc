@@ -29,8 +29,8 @@
 (loopforeach a cmp-vals (loopforeach b cmp-vals (if (eq (cm a b) (cm-ref a b)) nil (miss))))
 (loopforeach a cmp-vals (if (eq (br a) (br-ref a)) nil (miss)))
 
-(if (and (eq (car ar) 'bytecode) (eq (car cm) 'bytecode)
-         (eq (car br) 'bytecode) (eq (car consts) 'bytecode)
+(if (and (eq (type-of ar) 'type-bytecode) (eq (type-of cm) 'type-bytecode)
+         (eq (type-of br) 'type-bytecode) (eq (type-of consts) 'type-bytecode)
          (= mismatches 0)
          (eq (consts) e-consts)
          (if (is-64bit)   ; i is 56 bits on 64-bit, 28 bits on 32-bit
