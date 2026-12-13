@@ -328,10 +328,11 @@ static lbm_value ext_me_loopforeach(lbm_value *args, lbm_uint argn) {
 // DYN_LIB_INIT ////////////////////////////////////////////////////////////
 void lbm_dyn_lib_init(void) {
 #ifdef LBM_USE_DYN_MACROS
+  // The macro expanders only cons new lists.
   lbm_add_symbol_const("return", &sym_return);
 
-  lbm_add_extension("me-defun", ext_me_defun);
-  lbm_add_extension("me-defunret", ext_me_defunret);
+  lbm_add_pure_extension("me-defun", ext_me_defun);
+  lbm_add_pure_extension("me-defunret", ext_me_defunret);
 #ifdef LBM_USE_DYN_LOOPS
   lbm_add_symbol_const("a01", &sym_res);
   lbm_add_symbol_const("a02", &sym_loop);
@@ -340,10 +341,10 @@ void lbm_dyn_lib_init(void) {
   lbm_add_symbol_const("a04", &sym_rst);
   lbm_add_symbol_const("return", &sym_return);
 
-  lbm_add_extension("me-loopfor", ext_me_loopfor);
-  lbm_add_extension("me-loopwhile", ext_me_loopwhile);
-  lbm_add_extension("me-looprange", ext_me_looprange);
-  lbm_add_extension("me-loopforeach", ext_me_loopforeach);
+  lbm_add_pure_extension("me-loopfor", ext_me_loopfor);
+  lbm_add_pure_extension("me-loopwhile", ext_me_loopwhile);
+  lbm_add_pure_extension("me-looprange", ext_me_looprange);
+  lbm_add_pure_extension("me-loopforeach", ext_me_loopforeach);
 #endif
 #endif
 }

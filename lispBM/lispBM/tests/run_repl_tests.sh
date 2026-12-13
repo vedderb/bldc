@@ -19,6 +19,9 @@ else
     MAKE_FEATURES="coverage compiler compiler-lite"
 fi    
 
+# EXTRA_FEATURES=bc_checked runs the bytecode in the checked VM
+MAKE_FEATURES="$MAKE_FEATURES $EXTRA_FEATURES"
+
 cd ../repl
 make clean
 make FEATURES="$MAKE_FEATURES"

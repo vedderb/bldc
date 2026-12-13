@@ -74,35 +74,36 @@ void lbm_array_extensions_init(void) {
   lbm_add_symbol_const("dbc", &dbc_sym);
 
   lbm_add_extension("free", array_extension_unsafe_free_array);
-  lbm_add_extension("bufset-i8", array_extension_buffer_append_i8);
-  lbm_add_extension("bufset-i16", array_extension_buffer_append_i16);
-  lbm_add_extension("bufset-i32", array_extension_buffer_append_i32);
-  lbm_add_extension("bufset-u8", array_extension_buffer_append_u8);
-  lbm_add_extension("bufset-u16", array_extension_buffer_append_u16);
-  lbm_add_extension("bufset-u24", array_extension_buffer_append_u24);
-  lbm_add_extension("bufset-u32", array_extension_buffer_append_u32);
-  lbm_add_extension("bufset-f32", array_extension_buffer_append_f32);
+  // The others write arrays through lbm_dec_array_rw only.
+  lbm_add_pure_extension("bufset-i8", array_extension_buffer_append_i8);
+  lbm_add_pure_extension("bufset-i16", array_extension_buffer_append_i16);
+  lbm_add_pure_extension("bufset-i32", array_extension_buffer_append_i32);
+  lbm_add_pure_extension("bufset-u8", array_extension_buffer_append_u8);
+  lbm_add_pure_extension("bufset-u16", array_extension_buffer_append_u16);
+  lbm_add_pure_extension("bufset-u24", array_extension_buffer_append_u24);
+  lbm_add_pure_extension("bufset-u32", array_extension_buffer_append_u32);
+  lbm_add_pure_extension("bufset-f32", array_extension_buffer_append_f32);
 
-  lbm_add_extension("bufget-i8", array_extension_buffer_get_i8);
-  lbm_add_extension("bufget-i16", array_extension_buffer_get_i16);
-  lbm_add_extension("bufget-i32", array_extension_buffer_get_i32);
-  lbm_add_extension("bufget-u8", array_extension_buffer_get_u8);
-  lbm_add_extension("bufget-u16", array_extension_buffer_get_u16);
-  lbm_add_extension("bufget-u24", array_extension_buffer_get_u24);
-  lbm_add_extension("bufget-u32", array_extension_buffer_get_u32);
-  lbm_add_extension("bufget-f32", array_extension_buffer_get_f32);
+  lbm_add_pure_extension("bufget-i8", array_extension_buffer_get_i8);
+  lbm_add_pure_extension("bufget-i16", array_extension_buffer_get_i16);
+  lbm_add_pure_extension("bufget-i32", array_extension_buffer_get_i32);
+  lbm_add_pure_extension("bufget-u8", array_extension_buffer_get_u8);
+  lbm_add_pure_extension("bufget-u16", array_extension_buffer_get_u16);
+  lbm_add_pure_extension("bufget-u24", array_extension_buffer_get_u24);
+  lbm_add_pure_extension("bufget-u32", array_extension_buffer_get_u32);
+  lbm_add_pure_extension("bufget-f32", array_extension_buffer_get_f32);
 
-  lbm_add_extension("buflen",  array_extension_buffer_length);
-  lbm_add_extension("bufclear", array_extensions_bufclear);
-  lbm_add_extension("bufcpy", array_extensions_bufcpy);
-  lbm_add_extension("bufset-bit", array_extensions_bufset_bit);
+  lbm_add_pure_extension("buflen",  array_extension_buffer_length);
+  lbm_add_pure_extension("bufclear", array_extensions_bufclear);
+  lbm_add_pure_extension("bufcpy", array_extensions_bufcpy);
+  lbm_add_pure_extension("bufset-bit", array_extensions_bufset_bit);
 
-  lbm_add_extension("bufset-bits-u", array_extensions_bufset_bits_u);
-  lbm_add_extension("bufset-bits-i", array_extensions_bufset_bits_i);
-  lbm_add_extension("bufget-bits-u", array_extensions_bufget_bits_u);
-  lbm_add_extension("bufget-bits-i", array_extensions_bufget_bits_i);
-  lbm_add_extension("bufset-bits-f32", array_extensions_bufset_bits_f32);
-  lbm_add_extension("bufget-bits-f32", array_extensions_bufget_bits_f32);
+  lbm_add_pure_extension("bufset-bits-u", array_extensions_bufset_bits_u);
+  lbm_add_pure_extension("bufset-bits-i", array_extensions_bufset_bits_i);
+  lbm_add_pure_extension("bufget-bits-u", array_extensions_bufget_bits_u);
+  lbm_add_pure_extension("bufget-bits-i", array_extensions_bufget_bits_i);
+  lbm_add_pure_extension("bufset-bits-f32", array_extensions_bufset_bits_f32);
+  lbm_add_pure_extension("bufget-bits-f32", array_extensions_bufget_bits_f32);
 }
 
 lbm_value array_extension_unsafe_free_array(lbm_value *args, lbm_uint argn) {
@@ -611,9 +612,8 @@ static lbm_value array_extensions_bufclear(lbm_value *args, lbm_uint argn) {
   lbm_value res = ENC_SYM_EERROR;
   if (argn >= 1 && argn <= 4) {
     res = ENC_SYM_TERROR;
-    if (lbm_is_array_rw(args[0])) {
-      lbm_array_header_t *array = (lbm_array_header_t *)lbm_car(args[0]);
-
+    lbm_array_header_t *array = lbm_dec_array_rw(args[0]);
+    if (array) {
       uint8_t clear_byte = 0;
       if (argn >= 2) {
         if (!lbm_is_number(args[1])) {
@@ -658,9 +658,10 @@ static lbm_value array_extensions_bufcpy(lbm_value *args, lbm_uint argn) {
 
   if (argn == 5) {
     res = ENC_SYM_TERROR;
-    if (lbm_is_array_rw(args[0]) && lbm_is_number(args[1]) &&
-        lbm_is_array_r(args[2]) && lbm_is_number(args[3]) &&lbm_is_number(args[4])) {
-      lbm_array_header_t *array1 = (lbm_array_header_t *)lbm_car(args[0]);
+    lbm_array_header_t *array1;
+    if (lbm_is_number(args[1]) &&
+        lbm_is_array_r(args[2]) && lbm_is_number(args[3]) && lbm_is_number(args[4]) &&
+        (array1 = lbm_dec_array_rw(args[0]))) {
 
       uint32_t start1 = lbm_dec_as_u32(args[1]);
 
@@ -690,9 +691,9 @@ static lbm_value array_extensions_bufset_bit(lbm_value *args, lbm_uint argn) {
 
   if (argn == 3) {
     res = ENC_SYM_TERROR;
-    if (lbm_is_array_rw(args[0]) &&
-        lbm_is_number(args[1]) && lbm_is_number(args[2])) {
-      lbm_array_header_t *array = (lbm_array_header_t *)lbm_car(args[0]);
+    lbm_array_header_t *array;
+    if (lbm_is_number(args[1]) && lbm_is_number(args[2]) &&
+        (array = lbm_dec_array_rw(args[0]))) {
 
       unsigned int pos = lbm_dec_as_u32(args[1]);
       unsigned int bit = lbm_dec_as_u32(args[2]) ? 1 : 0;

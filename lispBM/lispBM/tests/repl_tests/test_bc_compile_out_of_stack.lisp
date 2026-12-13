@@ -1,4 +1,4 @@
-; repl-args: -M 16384
+; repl-args: -M 32768
 ; bc-compile: bytecode that runs out of stack stops with out_of_stack, whichever
 ; push reaches the end of the stack. Each function runs in threads with every
 ; stack size in a range, so that the end falls on each push of its recursion.

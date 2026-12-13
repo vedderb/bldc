@@ -31,6 +31,7 @@
 #include "stack.h"
 #include "lbm_channel.h"
 #include "platform_mutex.h"
+#include "eval_bc.h"
 #include "eval_cps.h"
 
 static inline lbm_value lbm_set_gc_mark(lbm_value x) {
@@ -150,32 +151,38 @@ lbm_value lbm_set_i32(lbm_value v, int32_t x) {
 #endif
 }
 
+/* Union bitcasts: with -fno-builtin-memcpy (ESP-IDF on Xtensa) a 4-byte
+   memcpy is a library call. */
+static inline uint32_t heap_f32_to_bits(float x) {
+  union { float f; uint32_t u; } v;
+  v.f = x;
+  return v.u;
+}
+
+static inline float heap_bits_to_f32(uint32_t u) {
+  union { uint32_t u; float f; } v;
+  v.u = u;
+  return v.f;
+}
+
 lbm_value lbm_set_float(lbm_value v, float x) {
 #ifndef LBM64
-  lbm_uint t;
-  memcpy(&t, &x, sizeof(lbm_float));
-  lbm_ref_cell(v)->car = t;
+  lbm_ref_cell(v)->car = (lbm_uint)heap_f32_to_bits(x);
   return v;
 #else
   (void) v;
-  lbm_uint t = 0;
-  memcpy(&t, &x, sizeof(float));
-  return (((lbm_uint)t) << LBM_VAL_SHIFT) | LBM_TYPE_FLOAT;
+  return (((lbm_uint)heap_f32_to_bits(x)) << LBM_VAL_SHIFT) | LBM_TYPE_FLOAT;
 #endif
 }
 // ////////////////////////////////////////////////////////////
 
 lbm_value lbm_enc_float(float x) {
 #ifndef LBM64
-  lbm_uint t;
-  memcpy(&t, &x, sizeof(lbm_float));
-  lbm_value f = lbm_cons(t, ENC_SYM_RAW_F_TYPE);
+  lbm_value f = lbm_cons((lbm_uint)heap_f32_to_bits(x), ENC_SYM_RAW_F_TYPE);
   if (lbm_type_of(f) == LBM_TYPE_SYMBOL) return f;
   return lbm_set_ptr_type(f, LBM_TYPE_FLOAT);
 #else
-  lbm_uint t = 0;
-  memcpy(&t, &x, sizeof(float));
-  return (((lbm_uint)t) << LBM_VAL_SHIFT) | LBM_TYPE_FLOAT;
+  return (((lbm_uint)heap_f32_to_bits(x)) << LBM_VAL_SHIFT) | LBM_TYPE_FLOAT;
 #endif
 }
 
@@ -234,15 +241,9 @@ lbm_value lbm_enc_double(double x) {
 
 float lbm_dec_float(lbm_value x) {
 #ifndef LBM64
-  float f_tmp;
-  lbm_uint tmp = lbm_car(x);
-  memcpy(&f_tmp, &tmp, sizeof(float));
-  return f_tmp;
+  return heap_bits_to_f32((uint32_t)lbm_car(x));
 #else
-  uint32_t tmp = (uint32_t)(x >> LBM_VAL_SHIFT);
-  float f_tmp;
-  memcpy(&f_tmp, &tmp, sizeof(float));
-  return f_tmp;
+  return heap_bits_to_f32((uint32_t)(x >> LBM_VAL_SHIFT));
 #endif
 }
 
@@ -321,6 +322,7 @@ lbm_array_header_t *lbm_dec_array_rw(lbm_value val) {
   lbm_array_header_t *array = NULL;
   if (lbm_is_array_rw(val)) {
     array = (lbm_array_header_t *)lbm_car(val);
+    if (array) lbm_bc_data_written(array->data);
   }
   return array;
 }
@@ -595,6 +597,7 @@ bool lbm_heap_init(lbm_cons_t *addr, lbm_uint num_cells,
 
   if (((uintptr_t)addr % 8) != 0) return false;
 
+  lbm_bc_flush_all();
   memset(addr,0, sizeof(lbm_cons_t) * num_cells);
 
   lbm_uint *gc_stack_storage = (lbm_uint*)lbm_malloc(gc_stack_size * sizeof(lbm_uint));
@@ -1112,6 +1115,7 @@ lbm_value lbm_list_append(lbm_value list1, lbm_value list2) {
       cell = lbm_ref_cell(cell->cdr);
     }
     if (lbm_is_symbol_nil(curr)) return list2;
+    lbm_bc_cell_written(curr);
     lbm_set_cdr(curr, list2);
     return list1;
   }
@@ -1280,6 +1284,7 @@ int lbm_heap_explicit_free_array(lbm_value arr) {
     if (header == NULL) {
       return 0;
     }
+    lbm_bc_data_written(header->data);
     lbm_memory_free((lbm_uint*)header->data);
     lbm_memory_free((lbm_uint*)header);
 
@@ -1315,6 +1320,7 @@ int lbm_const_heap_init(const_heap_write_fun w_fun,
     lbm_mark_mutex_initialized = true;
   }
 
+  lbm_bc_flush_all();
   const_heap_write = w_fun;
 
   heap->heap = addr;

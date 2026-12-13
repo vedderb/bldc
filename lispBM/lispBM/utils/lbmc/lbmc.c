@@ -1,5 +1,6 @@
 /*
     Copyright 2026 Joel Svensson        svenssonjoel@yahoo.se
+    Copyright 2026 Jeff Friesen
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -726,13 +727,14 @@ static void comp_lambda(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
    is a list. The thread runs the closure, so its loop is interpreted. */
 static void comp_loopwhile_thd(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
   if (k != 4) fail(c, LBMC_SYNTAX, e[0]);
+  lbmc_node *stk = &e[1];
+  unsigned int argc = kind_of(c, e[1]) == LBMC_NODE_LIST ? list_elems(c, e[1], &stk) : 1;
+  comp_args(c, stk, argc);
+  /* After the arguments: caps points into c->scope, which comp() can grow */
   binding_t **caps = NULL;
   unsigned int ncaps = 0, cap = 0;
   find_captures(c, e[2], NULL, &caps, &ncaps, &cap);
   find_captures(c, e[3], NULL, &caps, &ncaps, &cap);
-  lbmc_node *stk = &e[1];
-  unsigned int argc = kind_of(c, e[1]) == LBMC_NODE_LIST ? list_elems(c, e[1], &stk) : 1;
-  comp_args(c, stk, argc);
   emit_push_const(c, const_sym(c, "closure", 7, e[0]));
   emit0(c, LBM_BC_PUSH_NIL);
   adjust(c, 1);
@@ -1790,11 +1792,14 @@ static void comp_assign(comp_t *c, lbmc_node op, lbmc_node var, lbmc_node val, b
   binding_t *b = lookup(c, name, len);
   if (b && b->kind != BIND_LOCAL) fail(c, LBMC_HYGIENE, var);
   if (!b && builtin(name, len)) fail(c, LBMC_SYNTAX, var);
+  /* comp() can grow c->scope, which moves b */
+  bool local = b != NULL;
+  unsigned int slot = local ? b->slot : 0;
   comp(c, val, false);
-  if (b) {
+  if (local) {
     emit0(c, LBM_BC_DUP);
     adjust(c, 1);
-    emit_slot_op(c, LBM_BC_SET_LOCAL, b->slot);
+    emit_slot_op(c, LBM_BC_SET_LOCAL, slot);
   } else {
     emit1(c, LBM_BC_SETQ_GLOBAL, const_sym(c, name, len, var));
   }
@@ -2110,14 +2115,15 @@ static void comp_loopfor(comp_t *c, lbmc_node *e, unsigned int k, bool tail, boo
       size_t llen;
       const char *lname = sym_name(c, ce[2], &llen);
       binding_t *lb = lookup(c, lname, llen);
+      unsigned int lslot = lb ? lb->slot : 0; /* comp() can move lb */
       if (lb && lb->kind == BIND_LOCAL &&
-          (step_is_num || step_slot == it || step_slot == lb->slot) &&
+          (step_is_num || step_slot == it || step_slot == lslot) &&
           !has_unsafe_var_mutation(c, e[3], step_name, step_len) &&
           !has_unsafe_var_mutation(c, e[5], step_name, step_len)) {
         c->scope[it_scope].is_num = true;
         size_t jf = c->nlabels++;
         transient(c, 4);
-        emit(c, LBM_BC_JNLT_LL, (int32_t)it, (int32_t)lb->slot, (int32_t)jf);
+        emit(c, LBM_BC_JNLT_LL, (int32_t)it, (int32_t)lslot, (int32_t)jf);
         size_t body_lbl = here(c);
         if (!l->void_loop) {
           emit0(c, LBM_BC_POP);
@@ -2127,7 +2133,7 @@ static void comp_loopfor(comp_t *c, lbmc_node *e, unsigned int k, bool tail, boo
         else          comp(c, e[5], false);
         transient(c, 4);
         emit4(c, LBM_BC_ADD_JLT_LLL, (int32_t)it, (int32_t)step_slot,
-              (int32_t)lb->slot, (int32_t)body_lbl);
+              (int32_t)lslot, (int32_t)body_lbl);
         loop_end(c, l, jf, mark, tail);
         return;
       }
@@ -2479,6 +2485,8 @@ static void comp_void(comp_t *c, lbmc_node n) {
           size_t vlen;
           const char *vname = sym_name(c, e[1], &vlen);
           binding_t *vb = lookup(c, vname, vlen);
+          /* comp() can grow c->scope, which moves vb */
+          unsigned int vslot = vb ? vb->slot : 0;
           if (vb && vb->kind == BIND_LOCAL) {
             if (vb->priv_f32) {
               lbmc_node k1, k2, ma, mb;
@@ -2489,7 +2497,7 @@ static void comp_void(comp_t *c, lbmc_node n) {
                 unsigned int c1 = const_num(c, &n1, k1);
                 unsigned int c2 = const_num(c, &n2, k2);
                 transient(c, 3);
-                emit(c, LBM_BC_FMA_LC_LOCAL, (int32_t)vb->slot, (int32_t)c1, (int32_t)c2);
+                emit(c, LBM_BC_FMA_LC_LOCAL, (int32_t)vslot, (int32_t)c1, (int32_t)c2);
                 c->rec --;
                 return;
               }
@@ -2497,7 +2505,7 @@ static void comp_void(comp_t *c, lbmc_node n) {
                 comp(c, ma, false);
                 comp(c, mb, false);
                 transient(c, 2);
-                emit1(c, LBM_BC_MADD_LOCAL, (int32_t)vb->slot);
+                emit1(c, LBM_BC_MADD_LOCAL, (int32_t)vslot);
                 adjust(c, -2);
                 c->rec --;
                 return;
@@ -2515,7 +2523,7 @@ static void comp_void(comp_t *c, lbmc_node n) {
                 if (!is_mul) {
                   comp(c, ae[2], false);
                   transient(c, 1);
-                  emit1(c, LBM_BC_ADD_TO_LOCAL, vb->slot);
+                  emit1(c, LBM_BC_ADD_TO_LOCAL, vslot);
                   adjust(c, -1);
                   c->rec --;
                   return;
@@ -2523,7 +2531,7 @@ static void comp_void(comp_t *c, lbmc_node n) {
               }
             }
             comp(c, e[2], false);
-            emit_slot_op(c, LBM_BC_SET_LOCAL, vb->slot);
+            emit_slot_op(c, LBM_BC_SET_LOCAL, vslot);
             c->rec --;
             return;
           }

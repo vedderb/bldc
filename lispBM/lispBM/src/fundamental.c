@@ -27,6 +27,7 @@
 #include "fundamental.h"
 #include "lbm_defrag_mem.h"
 #include "print.h" // printable string?
+#include "eval_bc.h"
 
 #include <stdio.h>
 #include <math.h>
@@ -698,6 +699,7 @@ static lbm_value fundamental_uint_to_symbol(lbm_value *args, lbm_uint nargs) {
 static lbm_value fundamental_set_car(lbm_value *args, lbm_uint nargs) {
   lbm_value res = ENC_SYM_EERROR;
   if (nargs == 2) {
+    lbm_bc_cell_written(args[0]);
     res = lbm_set_car(args[0], args[1]) ? ENC_SYM_TRUE : ENC_SYM_NIL;
   }
   return res;
@@ -706,6 +708,7 @@ static lbm_value fundamental_set_car(lbm_value *args, lbm_uint nargs) {
 static lbm_value fundamental_set_cdr(lbm_value *args, lbm_uint nargs) {
   lbm_value res = ENC_SYM_EERROR;
   if (nargs == 2) {
+    lbm_bc_cell_written(args[0]);
     res = lbm_set_cdr(args[0],args[1]) ? ENC_SYM_TRUE : ENC_SYM_NIL;
   }
   return res;
@@ -727,6 +730,7 @@ static lbm_value fundamental_set_ix(lbm_value *args, lbm_uint nargs) {
         lbm_cons_t *curr_cell = lbm_ref_cell(curr);
         lbm_value next = curr_cell->cdr;
         if (i == ix) {
+          lbm_bc_cell_written(curr);
           curr_cell->car = args[2];
           result = args[0]; // Acts as true and as itself.
           break;
@@ -744,6 +748,7 @@ static lbm_value fundamental_set_ix(lbm_value *args, lbm_uint nargs) {
       lbm_uint size = header->size / sizeof(lbm_value);
       if (index < 0) index = (int32_t)size + index;
       if ((uint32_t)index < size) {
+        lbm_bc_data_written(arrdata);
         arrdata[index] = args[2]; // value
         result = args[0];
       }  // index out of range will be eval error.
@@ -798,6 +803,7 @@ static lbm_value set_assoc(lbm_value assoc_list, lbm_value keyval) {
     lbm_cons_t *curr_cell = lbm_ref_cell(curr);
     if (struct_eq(key, lbm_car(curr_cell->car),0)) {
       if (!lbm_ptr_is_constant(curr)) {
+        lbm_bc_cell_written(curr);
         curr_cell->car = keyval;
       }
       return assoc_list;
@@ -1066,6 +1072,7 @@ static lbm_value fundamental_custom_destruct(lbm_value *args, lbm_uint nargs) {
   if (nargs == 1 && (lbm_type_of(args[0]) == LBM_TYPE_CUSTOM)) {
     lbm_uint *mem_ptr = (lbm_uint*)lbm_dec_custom(args[0]);
     if(!mem_ptr) return ENC_SYM_FATAL_ERROR;
+    lbm_bc_mutation_unknown(); // The destructor is C code
     lbm_custom_type_destroy(mem_ptr);
     lbm_value tmp = lbm_set_ptr_type(args[0], LBM_TYPE_CONS);
     lbm_set_car(tmp, ENC_SYM_NIL);
