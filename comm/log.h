@@ -30,7 +30,8 @@ void log_start(
 		float rate_hz,
 		bool append_time,
 		bool append_gnss,
-		bool append_gnss_time);
+		bool append_gnss_time,
+		bool binary);
 void log_stop(int can_id);
 void log_config_field(
 		int can_id,
