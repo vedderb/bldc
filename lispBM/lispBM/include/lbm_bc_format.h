@@ -152,6 +152,13 @@ typedef enum {
   LBM_BC_TAIL_CALL        = 0x36, /* [u8 argc] f a1..an ->            */
   LBM_BC_RETURN           = 0x37, /* r ->                             */
   LBM_BC_LINCOMB_LCLC     = 0x38, /* [u8 d, u8 a, u8 k1, u8 b, u8 k2] L[d] = (+ (* L[a] K[k1]) (* L[b] K[k2])) */
+  LBM_BC_ADD_JLT_LLL      = 0x39, /* [u8 it, u8 st, u8 lim, i16 off] L[it]+=L[st]; if (< L[it] L[lim]) jmp */
+  LBM_BC_MUL_I8           = 0x3A, /* [i8 k] a -> (* a k)              */
+  LBM_BC_PUSH_MADD_LLL    = 0x3B, /* [u8 a, u8 b, u8 c] -> (+ (* L[a] L[b]) L[c]) */
+  LBM_BC_FBOX_LOCAL       = 0x3C, /* [u8 d, u8 c] L[d] = fresh mutable RAM f32 copy of consts[c] */
+  LBM_BC_FMA_LC_LOCAL     = 0x3D, /* [u8 d, u8 k1, u8 k2] L[d] = (+ (* L[d] K[k1]) K[k2]) (in-place if RAM f32) */
+  LBM_BC_MADD_LOCAL       = 0x3E, /* [u8 d] a b -> (L[d] = (+ L[d] (* a b)), in-place if RAM f32) */
+  LBM_BC_FCOPY_LOCAL      = 0x3F, /* [u8 d] L[d] = fresh copy of L[d] if it is a RAM f32 */
 
   /* Inlined built-ins (base arity only) */
   LBM_BC_ADD              = 0x40, /* a b -> r   (+)                   */
@@ -258,8 +265,9 @@ static inline unsigned int lbm_bc_instr_len(uint8_t op) {
   case LBM_BC_GET_GLOBAL:
   case LBM_BC_SETQ_GLOBAL: case LBM_BC_DEFINE_GLOBAL:
   case LBM_BC_SETQ_GLOBAL_POP:
-  case LBM_BC_ADD_I8: case LBM_BC_SUB_I8:
-  case LBM_BC_BAND_C: case LBM_BC_ADD_TO_LOCAL:
+  case LBM_BC_ADD_I8: case LBM_BC_SUB_I8: case LBM_BC_MUL_I8:
+  case LBM_BC_BAND_C: case LBM_BC_ADD_TO_LOCAL: case LBM_BC_MADD_LOCAL:
+  case LBM_BC_FCOPY_LOCAL:
   case LBM_BC_CALL: case LBM_BC_TAIL_CALL:
     return 2;
   case LBM_BC_PUSH_CONST_W:
@@ -270,6 +278,7 @@ static inline unsigned int lbm_bc_instr_len(uint8_t op) {
   case LBM_BC_CALL_FUND: case LBM_BC_CALL_EXT: case LBM_BC_CALL_APPFUN:
   case LBM_BC_CALL_GLOBAL: case LBM_BC_TAIL_CALL_GLOBAL:
   case LBM_BC_MOV_LOCAL: case LBM_BC_MOV_LC: case LBM_BC_MOV_LI:
+  case LBM_BC_FBOX_LOCAL:
   case LBM_BC_PUSH_ADDI: case LBM_BC_PUSH_SUBI: case LBM_BC_PUSH_MULI:
   case LBM_BC_PUSH_MUL_LC: case LBM_BC_PUSH_SUB_LC: case LBM_BC_MADD_LC:
   case LBM_BC_PUSH_ADD_LL: case LBM_BC_PUSH_SUB_LL:
@@ -281,6 +290,7 @@ static inline unsigned int lbm_bc_instr_len(uint8_t op) {
   case LBM_BC_ADDI_LOCAL: case LBM_BC_SUBI_LOCAL:
   case LBM_BC_ADD_LLL: case LBM_BC_SUB_LLL:
   case LBM_BC_ADD_LLC: case LBM_BC_SUB_LCL:
+  case LBM_BC_PUSH_MADD_LLL: case LBM_BC_FMA_LC_LOCAL:
   case LBM_BC_JMP_LOCAL_NIL: case LBM_BC_JMP_LOCAL_NNIL:
   case LBM_BC_BUFGET_U8_I: case LBM_BC_BUFGET_U16_I:
   case LBM_BC_BUFGET_I16_I: case LBM_BC_BUFGET_F32_I:
@@ -298,6 +308,7 @@ static inline unsigned int lbm_bc_instr_len(uint8_t op) {
   case LBM_BC_LINCOMB_LCLC:
   case LBM_BC_ADDI_JLT_LL: case LBM_BC_ADDI_JLE_LL:
   case LBM_BC_ADDI_JLT_LI: case LBM_BC_ADDI_JLT_LC:
+  case LBM_BC_ADD_JLT_LLL:
     return 6;
   default:
     return 0;

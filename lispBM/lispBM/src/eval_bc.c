@@ -85,12 +85,21 @@
 
 #if defined(__GNUC__) && !defined(__clang__)
 #define BC_OPT_SIZE        __attribute__((optimize("Os")))
-#define BC_OPT_VM          __attribute__((optimize("O2", "no-crossjumping")))
+#define BC_OPT_VM          __attribute__((optimize("O2", "no-crossjumping", "fp-contract=off")))
 #define BC_OPT_NOFMA       __attribute__((optimize("fp-contract=off")))
 #else
 #define BC_OPT_SIZE
 #define BC_OPT_VM
 #define BC_OPT_NOFMA
+#endif
+
+#ifdef LBM_BC_USE_STM32_CCM
+#define LBM_BC_FAST_BSS         __attribute__((section(".ram4_clear")))
+#define LBM_BC_USE_CCM_DISPATCH 1
+#endif
+
+#ifndef LBM_BC_FAST_BSS
+#define LBM_BC_FAST_BSS
 #endif
 
 #define FRAME_HDR_SIZE     4u
@@ -144,6 +153,7 @@
 #define BC_ALL3_F32(a, b, c) (((((a) ^ LBM_TYPE_FLOAT) | ((b) ^ LBM_TYPE_FLOAT) | ((c) ^ LBM_TYPE_FLOAT)) & BC_F32_HI_MASK) == 0 && ((((a) & (b) & (c)) & LBM_PTR_BIT) != 0))
 #define BC_ALL4_F32(a, b, c, d) (((((a) ^ LBM_TYPE_FLOAT) | ((b) ^ LBM_TYPE_FLOAT) | ((c) ^ LBM_TYPE_FLOAT) | ((d) ^ LBM_TYPE_FLOAT)) & BC_F32_HI_MASK) == 0 && ((((a) & (b) & (c) & (d)) & LBM_PTR_BIT) != 0))
 #define BC_IS_RAM_CONS(v)  ((((v) - LBM_TYPE_CONS) < 0x04000000u) && (((v) & LBM_PTR_BIT) != 0u))
+#define BC_IS_RAM_F32(v)   ((((v) ^ LBM_TYPE_FLOAT) & LBM_PTR_TYPE_MASK) == 0u && (((v) & LBM_PTR_BIT) != 0u))
 #define BC_IS_CONS(v)      ((((v) - LBM_TYPE_CONS) < 0x08000000u) && (((v) & LBM_PTR_BIT) != 0u))
 #else
 #define BC_IS_F32(v)       (((v) & LBM_LOW_RESERVED_BITS) == LBM_TYPE_FLOAT)
@@ -203,16 +213,16 @@ typedef struct {
 /* Sentinel entry for uncached bc_gcache[].vc pointers (avoids NULL check on CALL_GLOBAL). */
 static const bc_vchunk_t bc_empty_vchunk = { BC_EMPTY_KEY, NULL, NULL, 255u, 0, 0, 0 };
 
-static bc_vchunk_t    bc_ccache[BC_CCACHE_SIZE];
-static const uint8_t *bc_ccache_code_data[BC_CCACHE_SIZE];
-static bc_gcache_t    bc_gcache[BC_GCACHE_SIZE];
+static bc_vchunk_t                    bc_ccache[BC_CCACHE_SIZE];
+static const uint8_t                 *bc_ccache_code_data[BC_CCACHE_SIZE];
+static bc_gcache_t                    bc_gcache[BC_GCACHE_SIZE];
 /* Inline bufset must notice a write into the code of a cached RAM chunk.
    bc_safe_buf_data: the array data last written, known not to be such
    code. bc_ram_code_bloom: Bloom bits of the code arrays of the RAM
    chunks cached since the last flush, zero when there are none; the
    inline paths only test it for zero, bc_bufset_check_ram_code by bit. */
-static const uint8_t *bc_safe_buf_data = NULL;
-static uint32_t       bc_ram_code_bloom = 0;
+static LBM_BC_FAST_BSS const uint8_t *bc_safe_buf_data = NULL;
+static LBM_BC_FAST_BSS uint32_t       bc_ram_code_bloom = 0;
 /* Bumped on every invalidation: bc_run_checked decodes its chunk again. */
 static lbm_uint       bc_checked_epoch  = 1;
 /* Set when a mutable cache entry (gcache, RAM chunk) is added. */
@@ -938,14 +948,15 @@ static BC_COLD lbm_array_header_t *bc_dec_array_const_slow(lbm_value v) {
 }
 #endif
 
-static inline lbm_array_header_t *bc_dec_array_r(lbm_value v) {
+static inline lbm_array_header_t *bc_dec_array_r_ram(lbm_cons_t *ram, lbm_value v) {
 #ifndef LBM64
   if (BC_LIKELY((((v ^ LBM_TYPE_ARRAY) & LBM_PTR_TYPE_MASK) == 0u) &&
                 ((v & LBM_PTR_BIT) != 0u))) {
-    return (lbm_array_header_t *)lbm_heap_state.heap[lbm_dec_ptr(v)].car;
+    return (lbm_array_header_t *)ram[lbm_dec_ptr(v)].car;
   }
   return bc_dec_array_const_slow(v);
 #else
+  (void)ram;
   if ((v & LBM_PTR_BIT) &&
       ((v & (LBM_PTR_TYPE_MASK & LBM_PTR_TO_CONSTANT_MASK)) == LBM_TYPE_ARRAY)) {
     return (lbm_array_header_t *)lbm_ref_cell(v)->car;
@@ -954,18 +965,27 @@ static inline lbm_array_header_t *bc_dec_array_r(lbm_value v) {
 #endif
 }
 
-static inline lbm_array_header_t *bc_dec_array_rw(lbm_value v) {
+static inline lbm_array_header_t *bc_dec_array_rw_ram(lbm_cons_t *ram, lbm_value v) {
 #ifndef LBM64
   if ((((v ^ LBM_TYPE_ARRAY) & LBM_PTR_TYPE_MASK) == 0u) &&
       ((v & LBM_PTR_BIT) != 0u)) {
-    return (lbm_array_header_t *)lbm_heap_state.heap[lbm_dec_ptr(v)].car;
+    return (lbm_array_header_t *)ram[lbm_dec_ptr(v)].car;
   }
 #else
+  (void)ram;
   if ((v & LBM_PTR_BIT) && ((v & LBM_PTR_TYPE_MASK) == LBM_TYPE_ARRAY)) {
     return (lbm_array_header_t *)lbm_ref_cell(v)->car;
   }
 #endif
   return NULL;
+}
+
+static inline lbm_array_header_t *bc_dec_array_r(lbm_value v) {
+  return bc_dec_array_r_ram(lbm_heap_state.heap, v);
+}
+
+static inline lbm_array_header_t *bc_dec_array_rw(lbm_value v) {
+  return bc_dec_array_rw_ram(lbm_heap_state.heap, v);
 }
 
 /****************************************************/
@@ -1257,6 +1277,8 @@ static BC_NOINLINE bool verify_chunk(bc_chunk_t *c, const bc_site_t *at) {
     case LBM_BC_JMP_LOCAL_NIL:
     case LBM_BC_JMP_LOCAL_NNIL:
     case LBM_BC_ADDI_JLT_LI:
+    case LBM_BC_MADD_LOCAL:
+    case LBM_BC_FCOPY_LOCAL:
       if (code[pc + 1] >= nlocals) ok = false;
       break;
     case LBM_BC_PUSH_SHLI:
@@ -1264,12 +1286,16 @@ static BC_NOINLINE bool verify_chunk(bc_chunk_t *c, const bc_site_t *at) {
       if (code[pc + 1] >= nlocals || code[pc + 2] >= 28u) ok = false;
       break;
     case LBM_BC_MOV_LC:
+    case LBM_BC_FBOX_LOCAL:
     case LBM_BC_PUSH_MUL_LC:
     case LBM_BC_PUSH_SUB_LC:
     case LBM_BC_MADD_LC:
     case LBM_BC_JNLT_LC: case LBM_BC_JNGT_LC:
     case LBM_BC_JNLE_LC: case LBM_BC_JNGE_LC:
       if (code[pc + 1] >= nlocals || code[pc + 2] >= nconsts) ok = false;
+      break;
+    case LBM_BC_FMA_LC_LOCAL:
+      if (code[pc + 1] >= nlocals || code[pc + 2] >= nconsts || code[pc + 3] >= nconsts) ok = false;
       break;
     case LBM_BC_MOV_LOCAL:
     case LBM_BC_PUSH_ADD_LL:
@@ -1286,6 +1312,8 @@ static BC_NOINLINE bool verify_chunk(bc_chunk_t *c, const bc_site_t *at) {
       break;
     case LBM_BC_ADD_LLL:
     case LBM_BC_SUB_LLL:
+    case LBM_BC_PUSH_MADD_LLL:
+    case LBM_BC_ADD_JLT_LLL:
     case LBM_BC_UNCONS_JMP:
       if (code[pc + 1] >= nlocals || code[pc + 2] >= nlocals || code[pc + 3] >= nlocals) ok = false;
       break;
@@ -1481,8 +1509,12 @@ static BC_NOINLINE bool verify_chunk(bc_chunk_t *c, const bc_site_t *at) {
         case LBM_BC_ADD_TO_LOCAL:
           pops = 1; transient = 1;
           break;
+        case LBM_BC_MADD_LOCAL:
+          pops = 2; transient = 2;
+          break;
         case LBM_BC_ADD_I8:
         case LBM_BC_SUB_I8:
+        case LBM_BC_MUL_I8:
         case LBM_BC_BAND_C:
           pops = 1; pushes = 1; transient = 1;
           break;
@@ -1500,9 +1532,14 @@ static BC_NOINLINE bool verify_chunk(bc_chunk_t *c, const bc_site_t *at) {
         case LBM_BC_PUSH_SHRI:
           pushes = 1; transient = 2;
           break;
+        case LBM_BC_PUSH_MADD_LLL:
+          pushes = 1; transient = 3;
+          break;
         case LBM_BC_MOV_LOCAL:
         case LBM_BC_MOV_LC:
         case LBM_BC_MOV_LI:
+        case LBM_BC_FBOX_LOCAL:
+        case LBM_BC_FCOPY_LOCAL:
         case LBM_BC_ATOMIC_BEGIN:
         case LBM_BC_ATOMIC_END:
           break;
@@ -1516,6 +1553,7 @@ static BC_NOINLINE bool verify_chunk(bc_chunk_t *c, const bc_site_t *at) {
           break;
         case LBM_BC_MADD_LLL:
         case LBM_BC_LINCOMB_LCLC:
+        case LBM_BC_FMA_LC_LOCAL:
           transient = 3;
           break;
         case LBM_BC_MADD:
@@ -1565,6 +1603,7 @@ static BC_NOINLINE bool verify_chunk(bc_chunk_t *c, const bc_site_t *at) {
         case LBM_BC_ADDI_JLE_LL:
         case LBM_BC_ADDI_JLT_LI:
         case LBM_BC_ADDI_JLT_LC:
+        case LBM_BC_ADD_JLT_LLL:
           transient = (int)EXIT_RECORD_SIZE;
           has_jmp = true;
           jmp_target = (int)next + (int)bc_rd_i16_at(code + pc + 4);
@@ -2042,48 +2081,20 @@ static inline void bc_wr_u32_be(uint8_t *d, uint32_t v) {
 
 /* Out-of-line f32 buffer ops: return true on fast-path completion, false to fall back. */
 #ifndef LBM64
-static BC_COLD bool bc_bufget_f32_gc(eval_context_t *ctx, lbm_value *sp, uint32_t bits) {
+static BC_COLD void bc_bufget_f32_gc(eval_context_t *ctx, lbm_value *sp, uint32_t bits) {
   float x;
   memcpy(&x, &bits, sizeof(x));
   sp[-2] = bc_enc_f32_gc(ctx, sp, x);
-  return true;
 }
-#endif
 
-static BC_NOINLINE bool bc_bufget_f32_try(eval_context_t *ctx, lbm_value *sp) {
-  lbm_value *a = sp - 2;
-  lbm_array_header_t *arr = bc_dec_array_r(a[0]);
-  lbm_value iv = a[1];
-  if (BC_LIKELY(arr && BC_IS_I(iv))) {
-    lbm_int idx = lbm_dec_i(iv);
-    if (BC_LIKELY(idx >= 0 && (lbm_uint)idx + 4u <= arr->size)) {
-      uint32_t bits = bc_rd_u32_be((const uint8_t *)arr->data + idx);
-      uint32_t e = (bits >> 23) & 0xFFu;
-      if (BC_LIKELY(!((e == 0u && (bits << 1) != 0u) || e == 255u))) {
-#ifndef LBM64
-#ifndef LBM_ALWAYS_GC
-        lbm_value cell = lbm_heap_state.freelist;
-        if (BC_LIKELY(cell != ENC_SYM_NIL)) {
-          lbm_cons_t *p = &lbm_heap_state.heap[lbm_dec_ptr(cell)];
-          lbm_heap_state.freelist = p->cdr;
-          lbm_heap_state.num_free--;
-          p->car = bits;
-          p->cdr = ENC_SYM_RAW_F_TYPE;
-          a[0] = cell ^ (LBM_TYPE_CONS ^ LBM_TYPE_FLOAT);
-          return true;
-        }
-#endif
-        return bc_bufget_f32_gc(ctx, sp, bits);
-#else
-        (void)ctx;
-        a[0] = ((lbm_uint)bits << LBM_VAL_SHIFT) | LBM_TYPE_FLOAT;
-        return true;
-#endif
-      }
-    }
-  }
-  return false;
+/* FCOPY_LOCAL: replace the RAM f32 box in *dp (rooted there) by a fresh
+   box with the same bits, so that a value that may escape is never the box
+   that FMA_LC_LOCAL/MADD_LOCAL update in place. */
+static BC_COLD void bc_fcopy_f32(eval_context_t *ctx, lbm_value *sp, lbm_value *dp) {
+  float x = bc_dec_f32(*dp);
+  *dp = bc_enc_f32_fast(ctx, sp, x);
 }
+#endif
 
 /* Returns: 0 = fallback to call_global, 1 = done, 2 = done & invalidated RAM code. */
 static BC_NOINLINE int bc_bufset_f32_try(lbm_value *sp) {
@@ -2119,7 +2130,7 @@ static BC_NOINLINE int bc_bufset_f32_try(lbm_value *sp) {
       uint8_t *data = (uint8_t *)arr->data;
       bc_wr_u32_be(data + idx, bits);
       a[0] = ENC_SYM_TRUE;
-      if (BC_UNLIKELY(data != bc_safe_buf_data && bc_ram_code_bloom != 0u)) {
+      if (BC_UNLIKELY(bc_ram_code_bloom != 0u && data != bc_safe_buf_data)) {
         if (bc_bufset_check_ram_code(data)) return 2;
         bc_safe_buf_data = data;
       }
@@ -2197,7 +2208,7 @@ static BC_NOINLINE int bc_bufset_f32_i_try(lbm_value buf_v, lbm_uint off, lbm_va
     }
     uint8_t *data = (uint8_t *)arr->data;
     bc_wr_u32_be(data + off, bits);
-    if (BC_UNLIKELY(data != bc_safe_buf_data && bc_ram_code_bloom != 0u)) {
+    if (BC_UNLIKELY(bc_ram_code_bloom != 0u && data != bc_safe_buf_data)) {
       if (bc_bufset_check_ram_code(data)) return 2;
       bc_safe_buf_data = data;
     }
@@ -2637,6 +2648,13 @@ static BC_COLD bool bc_return_slow(eval_context_t *ctx, bc_state_t *st) {
   BC_OP(LBM_BC_TAIL_CALL) \
   BC_OP(LBM_BC_RETURN) \
   BC_OP(LBM_BC_LINCOMB_LCLC) \
+  BC_OP(LBM_BC_ADD_JLT_LLL) \
+  BC_OP(LBM_BC_MUL_I8) \
+  BC_OP(LBM_BC_PUSH_MADD_LLL) \
+  BC_OP(LBM_BC_FBOX_LOCAL) \
+  BC_OP(LBM_BC_FMA_LC_LOCAL) \
+  BC_OP(LBM_BC_MADD_LOCAL) \
+  BC_OP(LBM_BC_FCOPY_LOCAL) \
   BC_OP(LBM_BC_ADD) \
   BC_OP(LBM_BC_SUB) \
   BC_OP(LBM_BC_MUL) \
@@ -2704,6 +2722,9 @@ static BC_COLD bool bc_return_slow(eval_context_t *ctx, bc_state_t *st) {
 
 static BC_OPT_VM void bc_run_fast(eval_context_t *ctx, const bc_vchunk_t *c,
                                   lbm_uint fp0, lbm_uint pc0) {
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT OFF
+#endif
   lbm_value * const K_base = ctx->K.data;
   lbm_value * const K_end  = K_base + ctx->K.size;
   lbm_value *sp            = K_base + ctx->K.sp;
@@ -2711,10 +2732,28 @@ static BC_OPT_VM void bc_run_fast(eval_context_t *ctx, const bc_vchunk_t *c,
   const uint8_t *ip        = c->code + pc0;
   const lbm_value *consts  = c->consts;
   int32_t budget           = LBM_BC_BURST;
+  lbm_cons_t * const heap_ram = lbm_heap_state.heap;
+  (void)heap_ram;
   bc_state_t st;
   st.ram_reverify          = 0;
 
 #ifdef BC_THREADED
+#ifdef LBM_BC_USE_CCM_DISPATCH
+  /* Keep dispatch table in Flash .rodata and copy once into CCM (.ram4_clear)
+     so dispatch loads hit 0-wait-state private CCM instead of contended SRAM1
+     or the small STM32 Flash D-cache. */
+  static const void *const dispatch_tbl_rom[LBM_BC_NUM_OPCODES] = {
+    [0 ... (LBM_BC_NUM_OPCODES - 1)] = &&lbl_bc_bad_op,
+#define BC_OP(name) [name] = &&lbl_##name,
+    BC_OPCODES
+#undef BC_OP
+  };
+  static LBM_BC_FAST_BSS const void *dispatch_tbl_ccm[LBM_BC_NUM_OPCODES];
+  if (BC_UNLIKELY(dispatch_tbl_ccm[0] == NULL)) {
+    memcpy((void *)dispatch_tbl_ccm, dispatch_tbl_rom, sizeof(dispatch_tbl_rom));
+  }
+  const void *const *disp = dispatch_tbl_ccm;
+#else
   /* Placed in writable .data (not .rodata) so dispatch loads hit
      zero-wait-state SRAM instead of thrashing the tiny Flash D-cache. */
   static const void *dispatch_tbl[LBM_BC_NUM_OPCODES] = {
@@ -2724,6 +2763,7 @@ static BC_OPT_VM void bc_run_fast(eval_context_t *ctx, const bc_vchunk_t *c,
 #undef BC_OP
   };
   const void *const *disp = dispatch_tbl;
+#endif
   __asm__ ("" : "+r"(disp));
 #if defined(__arm__) && defined(__GNUC__) && !defined(__clang__)
 /* Keep ip and sp in low callee-saved registers (r4..r7) so byte-fetch and
@@ -2949,6 +2989,168 @@ do_next:
       ip += 2;
     } NEXT;
 
+    CASE(LBM_BC_PUSH_MADD_LLL) {
+      lbm_value a = L[ip[0]], b = L[ip[1]], cv = L[ip[2]];
+      if (BC_LIKELY(BC_ALL3_I(cv, a, b))) {
+        *sp++ = ((a - LBM_TYPE_I) * (lbm_uint)lbm_dec_i(b)) + cv;
+        NEXT_ADV(3);
+      }
+      sp[0] = cv; sp[1] = a; sp[2] = b;
+      sp[0] = bc_madd_slow(ctx, sp + 3);
+      sp++;
+      BC_IP_BARRIER(ip);
+      ip += 3;
+    } COLD_NEXT;
+
+    CASE(LBM_BC_FBOX_LOCAL) {
+      lbm_uint d = ip[0];
+      lbm_value v = consts[ip[1]];
+#ifndef LBM64
+      if (BC_LIKELY(BC_IS_F32(v))) {
+        uint32_t bits = ((v & LBM_PTR_TO_CONSTANT_BIT) == 0u)
+                            ? (uint32_t)heap_ram[lbm_dec_ptr(v)].car
+                            : bc_dec_f32_bits(v);
+#ifndef LBM_ALWAYS_GC
+        lbm_value cell = lbm_heap_state.freelist;
+        if (BC_LIKELY(cell != ENC_SYM_NIL)) {
+          lbm_cons_t *p = &heap_ram[lbm_dec_ptr(cell)];
+          lbm_heap_state.freelist = p->cdr;
+          lbm_heap_state.num_free--;
+          p->car = bits;
+          p->cdr = ENC_SYM_RAW_F_TYPE;
+          L[d] = cell ^ (LBM_TYPE_CONS ^ LBM_TYPE_FLOAT);
+          NEXT_ADV(2);
+        }
+#endif
+        float f;
+        memcpy(&f, &bits, sizeof(float));
+        L[d] = bc_enc_f32_gc(ctx, sp, f);
+        BC_IP_BARRIER(ip);
+        ip += 2;
+        COLD_NEXT;
+      }
+#endif
+      L[d] = v;
+      NEXT_ADV(2);
+    }
+
+    CASE(LBM_BC_FMA_LC_LOCAL) {
+      lbm_uint d = ip[0];
+      lbm_value dv = L[d], k1 = consts[ip[1]], k2 = consts[ip[2]];
+#ifndef LBM64
+      if (BC_LIKELY(BC_IS_RAM_F32(dv) && BC_BOTH_F32(k1, k2))) {
+        uint32_t d_ix = lbm_dec_ptr(dv);
+        float fd, f1, f2;
+        uint32_t bd = (uint32_t)heap_ram[d_ix].car;
+        memcpy(&fd, &bd, sizeof(float));
+        if (((k1 | k2) & LBM_PTR_TO_CONSTANT_BIT) == 0u) {
+          uint32_t b1 = (uint32_t)heap_ram[lbm_dec_ptr(k1)].car;
+          uint32_t b2 = (uint32_t)heap_ram[lbm_dec_ptr(k2)].car;
+          memcpy(&f1, &b1, sizeof(float));
+          memcpy(&f2, &b2, sizeof(float));
+        } else {
+          f1 = bc_dec_f32(k1);
+          f2 = bc_dec_f32(k2);
+        }
+        float prod = fd * f1;
+        float res  = prod + f2;
+        uint32_t bres;
+        memcpy(&bres, &res, sizeof(uint32_t));
+        heap_ram[d_ix].car = bres;
+        NEXT_ADV(3);
+      }
+#else
+      if (BC_LIKELY(BC_ALL3_F32(dv, k1, k2))) {
+        float prod = bc_dec_f32(dv) * bc_dec_f32(k1);
+        L[d] = bc_enc_f32_fast(ctx, sp, prod + bc_dec_f32(k2));
+        NEXT_ADV(3);
+      }
+#endif
+      sp[0] = k2; sp[1] = dv; sp[2] = k1;
+      L[d] = bc_madd_slow(ctx, sp + 3);
+      BC_IP_BARRIER(ip);
+      ip += 3;
+    } COLD_NEXT;
+
+    CASE(LBM_BC_MADD_LOCAL) {
+      lbm_uint d = ip[0];
+      lbm_value dv = L[d], a = sp[-2], b = sp[-1];
+      sp -= 2;
+#ifndef LBM64
+      if (BC_LIKELY(BC_IS_RAM_F32(dv) && BC_BOTH_F32(a, b))) {
+        uint32_t d_ix = lbm_dec_ptr(dv);
+        float fd, fa, fb;
+        uint32_t bd = (uint32_t)heap_ram[d_ix].car;
+        memcpy(&fd, &bd, sizeof(float));
+        if (BC_LIKELY(((a | b) & LBM_PTR_TO_CONSTANT_BIT) == 0u)) {
+          uint32_t ba = (uint32_t)heap_ram[lbm_dec_ptr(a)].car;
+          uint32_t bb = (uint32_t)heap_ram[lbm_dec_ptr(b)].car;
+          memcpy(&fa, &ba, sizeof(float));
+          memcpy(&fb, &bb, sizeof(float));
+        } else {
+          fa = bc_dec_f32(a);
+          fb = bc_dec_f32(b);
+        }
+        float prod = fa * fb;
+        float res  = fd + prod;
+        uint32_t bres;
+        memcpy(&bres, &res, sizeof(uint32_t));
+        heap_ram[d_ix].car = bres;
+        NEXT_ADV(1);
+      }
+#else
+      if (BC_LIKELY(BC_ALL3_F32(dv, a, b))) {
+        float prod = bc_dec_f32(a) * bc_dec_f32(b);
+        L[d] = bc_enc_f32_fast(ctx, sp, bc_dec_f32(dv) + prod);
+        NEXT_ADV(1);
+      }
+#endif
+      sp[0] = dv; sp[1] = a; sp[2] = b;
+      L[d] = bc_madd_slow(ctx, sp + 3);
+      BC_IP_BARRIER(ip);
+      ip += 1;
+    } COLD_NEXT;
+
+    CASE(LBM_BC_FCOPY_LOCAL) {
+#ifndef LBM64
+      lbm_value *dp = &L[ip[0]];
+      if (BC_IS_RAM_F32(*dp)) {
+        bc_fcopy_f32(ctx, sp, dp);
+        BC_IP_BARRIER(ip);
+        ip += 1;
+        COLD_NEXT;
+      }
+#endif
+      NEXT_ADV(1);
+    }
+
+    CASE(LBM_BC_ADD_JLT_LLL) {
+      lbm_uint s = ip[0];
+      lbm_value a = L[s];
+      lbm_value step = L[ip[1]];
+      if (BC_LIKELY(BC_BOTH_I(a, step))) {
+        a = (a - LBM_TYPE_I) + step;
+        L[s] = a;
+        lbm_value b = L[ip[2]];
+        if (BC_LIKELY(BC_IS_I(b))) {
+          if (BC_LIKELY((lbm_int)a < (lbm_int)b)) {
+            int32_t off = bc_rd_i16_at(ip + 3);
+            ip += 5;
+            JUMP_OFF_BACK(off);
+            NEXT;
+          }
+          NEXT_ADV(5);
+        }
+        if (bc_jn_lt_slow(ctx, sp, a, b)) goto do_addi_j_taken;
+        ip += 5;
+        COLD_NEXT;
+      }
+      a = bc_add_slow(ctx, sp, a, step);
+      L[ip[0]] = a;
+      if (bc_jn_lt_slow(ctx, sp, a, L[ip[2]])) goto do_addi_j_taken;
+      ip += 5;
+    } COLD_NEXT;
+
     CASE(LBM_BC_ADDI_JLT_LL) {
       lbm_uint s = ip[0];
       lbm_int k  = (int8_t)ip[1];
@@ -3148,6 +3350,18 @@ do_next:
       ip++;
     } COLD_NEXT;
 
+    CASE(LBM_BC_MUL_I8) {
+      lbm_value v = sp[-1];
+      lbm_int k = (int8_t)ip[0];
+      if (BC_LIKELY(BC_IS_I(v))) {
+        sp[-1] = ((v - LBM_TYPE_I) * (lbm_uint)k) | LBM_TYPE_I;
+        NEXT_ADV(1);
+      }
+      sp[-1] = bc_mul_slow(ctx, sp - 1, v, lbm_enc_i(k));
+      BC_IP_BARRIER(ip);
+      ip++;
+    } COLD_NEXT;
+
     CASE(LBM_BC_ADD) {
       lbm_value a = sp[-2], b = sp[-1];
       if (BC_LIKELY(BC_BOTH_I(a, b))) {
@@ -3263,7 +3477,7 @@ do_next:
       lbm_value v = L[ip[0]];
 #ifndef LBM64
       if (BC_LIKELY(BC_IS_RAM_CONS(v))) {
-        lbm_cons_t *cell = &lbm_heap_state.heap[lbm_dec_ptr(v)];
+        lbm_cons_t *cell = &heap_ram[lbm_dec_ptr(v)];
         lbm_value h = cell->car;
         lbm_value tl = cell->cdr;
         L[ip[1]] = h;
@@ -3576,7 +3790,7 @@ do_next:
       lbm_value v = sp[-1];
 #ifndef LBM64
       if (BC_LIKELY(BC_IS_RAM_CONS(v))) {
-        sp[-1] = lbm_heap_state.heap[lbm_dec_ptr(v)].car;
+        sp[-1] = heap_ram[lbm_dec_ptr(v)].car;
         NEXT;
       }
 #endif
@@ -3592,7 +3806,7 @@ do_next:
       lbm_value v = sp[-1];
 #ifndef LBM64
       if (BC_LIKELY(BC_IS_RAM_CONS(v))) {
-        sp[-1] = lbm_heap_state.heap[lbm_dec_ptr(v)].cdr;
+        sp[-1] = heap_ram[lbm_dec_ptr(v)].cdr;
         NEXT;
       }
 #endif
@@ -3828,11 +4042,11 @@ do_next:
 #define FAST_BUFGET(OP_NAME, NBYTES, READ_EXPR)                         \
     CASE(OP_NAME) {                                                     \
       lbm_value *a = sp - 2;                                            \
-      lbm_array_header_t *arr = bc_dec_array_r(a[0]);                   \
+      lbm_array_header_t *arr = bc_dec_array_r_ram(heap_ram, a[0]);     \
       lbm_value iv = a[1];                                              \
       if (BC_LIKELY(arr && BC_IS_I(iv))) {                              \
         lbm_int idx = lbm_dec_i(iv);                                    \
-        if (BC_LIKELY(idx >= 0 && (lbm_uint)idx + (NBYTES) <= arr->size)) { \
+        if (BC_LIKELY(idx >= 0 && ((NBYTES) == 1u ? ((lbm_uint)idx < arr->size) : ((lbm_uint)idx + (NBYTES) <= arr->size)))) { \
           const uint8_t *d = (const uint8_t *)arr->data + idx;          \
           a[0] = (READ_EXPR);                                           \
           sp = a + 1;                                                   \
@@ -3848,17 +4062,48 @@ do_next:
     FAST_BUFGET(LBM_BC_BUFGET_I16, 2u, lbm_enc_i((int16_t)bc_rd_u16_be(d)))
 
     CASE(LBM_BC_BUFGET_F32) {
-      if (BC_LIKELY(bc_bufget_f32_try(ctx, sp))) {
-        sp--;
-        ip += 2;
-        NEXT;
+      lbm_value *a = sp - 2;
+      lbm_array_header_t *arr = bc_dec_array_r_ram(heap_ram, a[0]);
+      lbm_value iv = a[1];
+      if (BC_LIKELY(arr && BC_IS_I(iv))) {
+        lbm_int idx = lbm_dec_i(iv);
+        if (BC_LIKELY(idx >= 0 && (lbm_uint)idx + 4u <= arr->size)) {
+          uint32_t bits = bc_rd_u32_be((const uint8_t *)arr->data + idx);
+          uint32_t e = (bits >> 23) & 0xFFu;
+          if (BC_LIKELY(!((e == 0u && (bits << 1) != 0u) || e == 255u))) {
+#ifndef LBM64
+#ifndef LBM_ALWAYS_GC
+            lbm_value cell = lbm_heap_state.freelist;
+            if (BC_LIKELY(cell != ENC_SYM_NIL)) {
+              lbm_cons_t *p = &heap_ram[lbm_dec_ptr(cell)];
+              lbm_heap_state.freelist = p->cdr;
+              lbm_heap_state.num_free--;
+              p->car = bits;
+              p->cdr = ENC_SYM_RAW_F_TYPE;
+              a[0] = cell ^ (LBM_TYPE_CONS ^ LBM_TYPE_FLOAT);
+              sp = a + 1;
+              NEXT_ADV(2);
+            }
+#endif
+            bc_bufget_f32_gc(ctx, sp, bits);
+            sp = a + 1;
+            BC_IP_BARRIER(ip);
+            ip += 2;
+            COLD_NEXT;
+#else
+            a[0] = ((lbm_uint)bits << LBM_VAL_SHIFT) | LBM_TYPE_FLOAT;
+            sp = a + 1;
+            NEXT_ADV(2);
+#endif
+          }
+        }
       }
       goto do_call_global;
     }
 
     CASE(LBM_BC_BUFSET_8) {
       lbm_value *a = sp - 3;
-      lbm_array_header_t *arr = bc_dec_array_rw(a[0]);
+      lbm_array_header_t *arr = bc_dec_array_rw_ram(heap_ram, a[0]);
       if (BC_LIKELY(arr && BC_BOTH_I(a[1], a[2]))) {
         lbm_int idx = lbm_dec_i(a[1]);
         if (BC_LIKELY(idx >= 0 && (lbm_uint)idx < arr->size)) {
@@ -3866,7 +4111,7 @@ do_next:
           data[idx] = (uint8_t)lbm_dec_i(a[2]);
           a[0] = ENC_SYM_TRUE;
           sp = a + 1;
-          if (BC_UNLIKELY(data != bc_safe_buf_data && bc_ram_code_bloom != 0u)) {
+          if (BC_UNLIKELY(bc_ram_code_bloom != 0u && data != bc_safe_buf_data)) {
             ip += 2;
             if (bc_bufset_check_ram_code(data)) goto do_switch_checked;
             bc_safe_buf_data = data;
@@ -3880,7 +4125,7 @@ do_next:
 
     CASE(LBM_BC_BUFSET_16) {
       lbm_value *a = sp - 3;
-      lbm_array_header_t *arr = bc_dec_array_rw(a[0]);
+      lbm_array_header_t *arr = bc_dec_array_rw_ram(heap_ram, a[0]);
       if (BC_LIKELY(arr && BC_BOTH_I(a[1], a[2]))) {
         lbm_int idx = lbm_dec_i(a[1]);
         if (BC_LIKELY(idx >= 0 && (lbm_uint)idx + 2u <= arr->size)) {
@@ -3888,7 +4133,7 @@ do_next:
           bc_wr_u16_be(data + idx, (uint16_t)lbm_dec_i(a[2]));
           a[0] = ENC_SYM_TRUE;
           sp = a + 1;
-          if (BC_UNLIKELY(data != bc_safe_buf_data && bc_ram_code_bloom != 0u)) {
+          if (BC_UNLIKELY(bc_ram_code_bloom != 0u && data != bc_safe_buf_data)) {
             ip += 2;
             if (bc_bufset_check_ram_code(data)) goto do_switch_checked;
             bc_safe_buf_data = data;
@@ -3914,9 +4159,9 @@ do_next:
       /* Inlined byte-buffer ops with local buffer and u8 offset (0..127) */
 #define FAST_BUFGET_I(OP_NAME, NBYTES, READ_EXPR)                       \
     CASE(OP_NAME) {                                                     \
-      lbm_array_header_t *arr = bc_dec_array_r(L[ip[1]]);               \
+      lbm_array_header_t *arr = bc_dec_array_r_ram(heap_ram, L[ip[1]]); \
       lbm_uint off = ip[2];                                             \
-      if (BC_LIKELY(arr && off + (NBYTES) <= arr->size)) {              \
+      if (BC_LIKELY(arr && ((NBYTES) == 1u ? (off < arr->size) : (off + (NBYTES) <= arr->size)))) { \
         const uint8_t *d = (const uint8_t *)arr->data + off;            \
         *sp++ = (READ_EXPR);                                            \
         NEXT_ADV(3);                                                    \
@@ -3947,14 +4192,14 @@ do_next:
     }
 
     CASE(LBM_BC_BUFSET_8_I) {
-      lbm_array_header_t *arr = bc_dec_array_rw(L[ip[1]]);
+      lbm_array_header_t *arr = bc_dec_array_rw_ram(heap_ram, L[ip[1]]);
       lbm_uint off = ip[2];
       lbm_value val = sp[-1];
       if (BC_LIKELY(arr && BC_IS_I(val) && off < arr->size)) {
         uint8_t *data = (uint8_t *)arr->data;
         data[off] = (uint8_t)lbm_dec_i(val);
         sp[-1] = ENC_SYM_TRUE;
-        if (BC_UNLIKELY(data != bc_safe_buf_data && bc_ram_code_bloom != 0u)) {
+        if (BC_UNLIKELY(bc_ram_code_bloom != 0u && data != bc_safe_buf_data)) {
           ip += 3;
           if (bc_bufset_check_ram_code(data)) goto do_switch_checked;
           bc_safe_buf_data = data;
@@ -3970,14 +4215,14 @@ do_next:
     }
 
     CASE(LBM_BC_BUFSET_16_I) {
-      lbm_array_header_t *arr = bc_dec_array_rw(L[ip[1]]);
+      lbm_array_header_t *arr = bc_dec_array_rw_ram(heap_ram, L[ip[1]]);
       lbm_uint off = ip[2];
       lbm_value val = sp[-1];
       if (BC_LIKELY(arr && BC_IS_I(val) && off + 2u <= arr->size)) {
         uint8_t *data = (uint8_t *)arr->data;
         bc_wr_u16_be(data + off, (uint16_t)lbm_dec_i(val));
         sp[-1] = ENC_SYM_TRUE;
-        if (BC_UNLIKELY(data != bc_safe_buf_data && bc_ram_code_bloom != 0u)) {
+        if (BC_UNLIKELY(bc_ram_code_bloom != 0u && data != bc_safe_buf_data)) {
           ip += 3;
           if (bc_bufset_check_ram_code(data)) goto do_switch_checked;
           bc_safe_buf_data = data;
@@ -4728,12 +4973,14 @@ static BC_NOINLINE BC_OPT_SIZE void bc_run_checked(eval_context_t *ctx,
     } continue;
 
     case LBM_BC_ADD_I8:
-    case LBM_BC_SUB_I8: {
+    case LBM_BC_SUB_I8:
+    case LBM_BC_MUL_I8: {
       lbm_int k = RD_I8();
       NEED_OPS(1);
       if (sp + 1 >= kend) bc_stack_error(ctx, IX(sp));
       sp[-1] = (op == LBM_BC_ADD_I8) ? bc_add_slow(ctx, sp - 1, sp[-1], lbm_enc_i(k))
-                                     : bc_sub_slow(ctx, sp - 1, sp[-1], lbm_enc_i(k));
+             : (op == LBM_BC_SUB_I8) ? bc_sub_slow(ctx, sp - 1, sp[-1], lbm_enc_i(k))
+             : bc_mul_slow(ctx, sp - 1, sp[-1], lbm_enc_i(k));
     } continue;
 
     case LBM_BC_PUSH_ADDI:
@@ -4881,6 +5128,78 @@ static BC_NOINLINE BC_OPT_SIZE void bc_run_checked(eval_context_t *ctx,
       lbm_value av = LOCAL(a), k1v = CONST(k1), bv = LOCAL(b), k2v = CONST(k2);
       if (sp + 3 >= kend) bc_stack_error(ctx, IX(sp));
       *dp = bc_lincomb_slow(ctx, sp, av, k1v, bv, k2v);
+    } continue;
+
+    case LBM_BC_PUSH_MADD_LLL: {
+      lbm_uint a = RD_U8(), b = RD_U8(), cv = RD_U8();
+      lbm_value av = LOCAL(a), bv = LOCAL(b), cval = LOCAL(cv);
+      if (sp + 3 >= kend) bc_stack_error(ctx, IX(sp));
+      sp[0] = cval; sp[1] = av; sp[2] = bv;
+      lbm_value r = bc_madd_slow(ctx, sp + 3);
+      PUSH(r);
+    } continue;
+
+    case LBM_BC_FBOX_LOCAL: {
+      lbm_uint d = RD_U8(), ci = RD_U8();
+      lbm_value *dp = &LOCAL(d);
+      lbm_value v = CONST(ci);
+      if (BC_IS_F32(v)) {
+        *dp = bc_enc_f32_fast(ctx, sp, bc_dec_f32(v));
+      } else {
+        *dp = v;
+      }
+    } continue;
+
+    case LBM_BC_FMA_LC_LOCAL: {
+      lbm_uint d = RD_U8(), c1 = RD_U8(), c2 = RD_U8();
+      lbm_value *dp = &LOCAL(d);
+      lbm_value dv = *dp, k1v = CONST(c1), k2v = CONST(c2);
+      if (sp + 3 >= kend) bc_stack_error(ctx, IX(sp));
+      sp[0] = k2v; sp[1] = dv; sp[2] = k1v;
+      *dp = bc_madd_slow(ctx, sp + 3);
+    } continue;
+
+    case LBM_BC_MADD_LOCAL: {
+      lbm_uint d = RD_U8();
+      NEED_OPS(2);
+      lbm_value *dp = &LOCAL(d);
+      lbm_value dv = *dp, av = sp[-2], bv = sp[-1];
+      sp -= 2;
+      if (sp + 3 >= kend) bc_stack_error(ctx, IX(sp));
+      sp[0] = dv; sp[1] = av; sp[2] = bv;
+      *dp = bc_madd_slow(ctx, sp + 3);
+    } continue;
+
+    case LBM_BC_FCOPY_LOCAL: {
+      lbm_uint d = RD_U8();
+      lbm_value *dp = &LOCAL(d);
+      if (BC_IS_F32(*dp)) {
+        *dp = bc_enc_f32_fast(ctx, sp, bc_dec_f32(*dp));
+      }
+    } continue;
+
+    case LBM_BC_ADD_JLT_LLL: {
+      lbm_uint s = RD_U8(), st_s = RD_U8(), lim_s = RD_U8();
+      lbm_int off = RD_I16();
+      lbm_value *dp = &LOCAL(s);
+      lbm_value a = *dp;
+      lbm_value step = LOCAL(st_s);
+      lbm_value b = LOCAL(lim_s);
+      if (BC_BOTH_I(a, step)) {
+        a = (a - LBM_TYPE_I) + step;
+      } else {
+        if (sp + 2 >= kend) bc_stack_error(ctx, IX(sp));
+        a = bc_add_slow(ctx, sp, a, step);
+      }
+      *dp = a;
+      bool cont;
+      if (BC_BOTH_I(a, b)) {
+        cont = (lbm_int)a < (lbm_int)b;
+      } else {
+        if (sp + 2 >= kend) bc_stack_error(ctx, IX(sp));
+        cont = bc_jn_lt_slow(ctx, sp, a, b);
+      }
+      if (cont) JUMP_TO(off);
     } continue;
 
     case LBM_BC_ADDI_LOCAL:

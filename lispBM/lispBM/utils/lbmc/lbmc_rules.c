@@ -111,6 +111,17 @@ const lbmc_rule_t lbmc_rules[] = {
     NULL },
 
   /* 5-instruction rules */
+  /* push a * b + c (5 -> 1; must follow 6-instr madd-lll) */
+  { "push-madd-lll-ca",
+    PATTERN(I1(GET_LOCAL, V(0)), I1(GET_LOCAL, V(1)), I1(GET_LOCAL, V(2)),
+            I0(MUL), I0(ADD)),
+    REPLACE(I3(PUSH_MADD_LLL, V(1), V(2), V(0))),
+    NULL },
+  { "push-madd-lll-ac",
+    PATTERN(I1(GET_LOCAL, V(1)), I1(GET_LOCAL, V(2)), I0(MUL),
+            I1(GET_LOCAL, V(0)), I0(ADD)),
+    REPLACE(I3(PUSH_MADD_LLL, V(1), V(2), V(0))),
+    NULL },
   /* x = x + k, keeping the value: (setq x (+ y k)) as a loop result */
   { "addi-local-dup",
     PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_I8, V(1)), I0(ADD), I0(DUP), I1(SET_LOCAL, V(2))),
@@ -334,6 +345,10 @@ const lbmc_rule_t lbmc_rules[] = {
   { "sub-i8",
     PATTERN(I1(PUSH_I8, V(0)), I0(SUB)),
     REPLACE(I1(SUB_I8, V(0))),
+    NULL },
+  { "mul-i8",
+    PATTERN(I1(PUSH_I8, V(0)), I0(MUL)),
+    REPLACE(I1(MUL_I8, V(0))),
     NULL },
 
   /* redundant self-copy */

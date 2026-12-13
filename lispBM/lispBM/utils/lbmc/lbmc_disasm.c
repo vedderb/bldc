@@ -43,6 +43,13 @@ static const char *op_name(uint8_t op) {
   case LBM_BC_PUSH_ADD_LL: return "PUSH_ADD_LL";
   case LBM_BC_PUSH_SUB_LL: return "PUSH_SUB_LL";
   case LBM_BC_LINCOMB_LCLC: return "LINCOMB_LCLC";
+  case LBM_BC_ADD_JLT_LLL: return "ADD_JLT_LLL";
+  case LBM_BC_MUL_I8: return "MUL_I8";
+  case LBM_BC_PUSH_MADD_LLL: return "PUSH_MADD_LLL";
+  case LBM_BC_FBOX_LOCAL: return "FBOX_LOCAL";
+  case LBM_BC_FMA_LC_LOCAL: return "FMA_LC_LOCAL";
+  case LBM_BC_MADD_LOCAL: return "MADD_LOCAL";
+  case LBM_BC_FCOPY_LOCAL: return "FCOPY_LOCAL";
   case LBM_BC_GET_GLOBAL: return "GET_GLOBAL";
   case LBM_BC_SETQ_GLOBAL: return "SETQ_GLOBAL";
   case LBM_BC_DEFINE_GLOBAL: return "DEFINE_GLOBAL";
@@ -176,7 +183,7 @@ static unsigned int fmt_instr(out_t *o, const uint8_t *c, size_t n, size_t pc) {
       int16_t off = (int16_t)(c[pc + 1] | (c[pc + 2] << 8));
       put(o, " -> %ld", (long)pc + 3 + off);
     } break;
-    case LBM_BC_PUSH_I8: case LBM_BC_ADD_I8: case LBM_BC_SUB_I8:
+    case LBM_BC_PUSH_I8: case LBM_BC_ADD_I8: case LBM_BC_SUB_I8: case LBM_BC_MUL_I8:
       put(o, " %d", (int)(int8_t)c[pc + 1]);
       break;
     case LBM_BC_PUSH_CONST_W:
@@ -254,6 +261,18 @@ static unsigned int fmt_instr(out_t *o, const uint8_t *c, size_t n, size_t pc) {
     case LBM_BC_LINCOMB_LCLC:
       put(o, " %u <- %u * k%u + %u * k%u", c[pc + 1], c[pc + 2], c[pc + 3], c[pc + 4], c[pc + 5]);
       break;
+    case LBM_BC_PUSH_MADD_LLL:
+      put(o, " local %u * local %u + local %u", c[pc + 1], c[pc + 2], c[pc + 3]);
+      break;
+    case LBM_BC_FBOX_LOCAL:
+      put(o, " %u <- fbox(k%u)", c[pc + 1], c[pc + 2]);
+      break;
+    case LBM_BC_FMA_LC_LOCAL:
+      put(o, " %u <- %u * k%u + k%u", c[pc + 1], c[pc + 1], c[pc + 2], c[pc + 3]);
+      break;
+    case LBM_BC_MADD_LOCAL:
+      put(o, " local %u", c[pc + 1]);
+      break;
     case LBM_BC_PUSH_ADD_LL: case LBM_BC_PUSH_SUB_LL:
       put(o, " local %u %s local %u", c[pc + 1],
           op == LBM_BC_PUSH_ADD_LL ? "+" : "-", c[pc + 2]);
@@ -286,6 +305,11 @@ static unsigned int fmt_instr(out_t *o, const uint8_t *c, size_t n, size_t pc) {
     case LBM_BC_ADDI_JLT_LC: {
       int16_t off = (int16_t)(c[pc + 4] | (c[pc + 5] << 8));
       put(o, " local %u += %d, k%u -> %ld", c[pc + 1], (int)(int8_t)c[pc + 2],
+          c[pc + 3], (long)pc + 6 + off);
+    } break;
+    case LBM_BC_ADD_JLT_LLL: {
+      int16_t off = (int16_t)(c[pc + 4] | (c[pc + 5] << 8));
+      put(o, " local %u += local %u, local %u -> %ld", c[pc + 1], c[pc + 2],
           c[pc + 3], (long)pc + 6 + off);
     } break;
     default:
