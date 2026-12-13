@@ -858,115 +858,120 @@ enum {
   ((uint16_t)(((chk) & 31u) | (((pop) & 7u) << 5) | (((push) & 3u) << 8) | \
               (((tr) & 7u) << 10) | (((fl) & 7u) << 13)))
 
+#define BC_OPCODE_LIST \
+  BC_OP(LBM_BC_PUSH_NIL,         VCHK_NONE,        VPOP_0,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_PUSH_T,           VCHK_NONE,        VPOP_0,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_PUSH_I8,          VCHK_NONE,        VPOP_0,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_PUSH_CONST,       VCHK_C1,          VPOP_0,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_PUSH_CONST_W,     VCHK_CW1,         VPOP_0,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_POP,              VCHK_NONE,        VPOP_1,      0, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_DUP,              VCHK_NONE,        VPOP_1,      2, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_SLIDE,            VCHK_NONE,        VPOP_OP1_P1, 1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_BAND_C,           VCHK_C1,          VPOP_1,      1, 1, VFLOW_SEQ) \
+  BC_OP(LBM_BC_ADD_TO_LOCAL,     VCHK_L1,          VPOP_1,      0, 1, VFLOW_SEQ) \
+  BC_OP(LBM_BC_GET_LOCAL,        VCHK_L1,          VPOP_0,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_SET_LOCAL,        VCHK_L1,          VPOP_1,      0, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_GET_GLOBAL,       VCHK_SYM1,        VPOP_0,      1, 4, VFLOW_SEQ) \
+  BC_OP(LBM_BC_SETQ_GLOBAL,      VCHK_RT_SYM1,     VPOP_1,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_DEFINE_GLOBAL,    VCHK_RT_SYM1,     VPOP_1,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_TEE_LOCAL,        VCHK_L1,          VPOP_1,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_JMP,              VCHK_NONE,        VPOP_0,      0, 4, VFLOW_UNCOND) \
+  BC_OP(LBM_BC_JMP_NIL,          VCHK_NONE,        VPOP_1,      0, 4, VFLOW_JMP1) \
+  BC_OP(LBM_BC_JMP_NIL_KEEP,     VCHK_NONE,        VPOP_1,      0, 4, VFLOW_JMP1_KEEP) \
+  BC_OP(LBM_BC_JMP_NNIL_KEEP,    VCHK_NONE,        VPOP_1,      0, 4, VFLOW_JMP1_KEEP) \
+  BC_OP(LBM_BC_TRAP_BEGIN,       VCHK_TRAP_B,      VPOP_TRAP_B, 0, 7, VFLOW_SEQ) \
+  BC_OP(LBM_BC_TRAP_END,         VCHK_TRAP_E,      VPOP_TRAP_E, 0, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_ATOMIC_BEGIN,     VCHK_NONE,        VPOP_0,      0, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_ATOMIC_END,       VCHK_NONE,        VPOP_0,      0, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_JMP_LOCAL_NIL,    VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP2) \
+  BC_OP(LBM_BC_JMP_LOCAL_NNIL,   VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP2) \
+  BC_OP(LBM_BC_UNCONS_JMP,       VCHK_L1_L2_L3,    VPOP_0,      0, 4, VFLOW_JMP4) \
+  BC_OP(LBM_BC_JNLT,             VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1) \
+  BC_OP(LBM_BC_JNGT,             VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1) \
+  BC_OP(LBM_BC_JNLE,             VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1) \
+  BC_OP(LBM_BC_JNGE,             VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1) \
+  BC_OP(LBM_BC_JNEQ,             VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1) \
+  BC_OP(LBM_BC_CALL_FUND,        VCHK_FUND1,       VPOP_OP2,    1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_CALL_EXT,         VCHK_EXT1,        VPOP_OP2,    1, 4, VFLOW_SEQ) \
+  BC_OP(LBM_BC_CALL_APPFUN,      VCHK_APPFUN1,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
+  BC_OP(LBM_BC_CALL_GLOBAL,      VCHK_SYM1,        VPOP_OP2,    1, 5, VFLOW_SEQ) \
+  BC_OP(LBM_BC_TAIL_CALL_GLOBAL, VCHK_SYM1,        VPOP_OP2,    0, 5, VFLOW_TERM_NOTRAP) \
+  BC_OP(LBM_BC_CALL,             VCHK_NONE,        VPOP_OP1_P1, 1, 5, VFLOW_SEQ) \
+  BC_OP(LBM_BC_TAIL_CALL,        VCHK_NONE,        VPOP_OP1_P1, 0, 5, VFLOW_TERM_NOTRAP) \
+  BC_OP(LBM_BC_RETURN,           VCHK_NONE,        VPOP_1,      0, 0, VFLOW_TERM_NOTRAP) \
+  BC_OP(LBM_BC_ADD_JLT_LLL,      VCHK_L1_L2_L3,    VPOP_0,      0, 4, VFLOW_JMP4) \
+  BC_OP(LBM_BC_MUL_I8,           VCHK_NONE,        VPOP_1,      1, 1, VFLOW_SEQ) \
+  BC_OP(LBM_BC_PUSH_MADD_LLL,    VCHK_L1_L2_L3,    VPOP_0,      1, 3, VFLOW_SEQ) \
+  BC_OP(LBM_BC_FBOX_LOCAL,       VCHK_L1_C2,       VPOP_0,      0, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_FMA_LC_LOCAL,     VCHK_L1_C2_C3,    VPOP_0,      0, 3, VFLOW_SEQ) \
+  BC_OP(LBM_BC_MADD_LOCAL,       VCHK_L1,          VPOP_2,      0, 2, VFLOW_SEQ) \
+  BC_OP(LBM_BC_FCOPY_LOCAL,      VCHK_L1,          VPOP_0,      0, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_ADD,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_SUB,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_MUL,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_DIV,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_MOD,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_NUM_EQ,           VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_LT,               VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_GT,               VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_LE,               VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_GE,               VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_EQ,               VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_NOT,              VCHK_NONE,        VPOP_1,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_CAR,              VCHK_NONE,        VPOP_1,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_CDR,              VCHK_NONE,        VPOP_1,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_CONS,             VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_ADD_I8,           VCHK_NONE,        VPOP_1,      1, 1, VFLOW_SEQ) \
+  BC_OP(LBM_BC_MOV_LOCAL,        VCHK_L1_L2,       VPOP_0,      0, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_ADDI_LOCAL,       VCHK_L1_L2,       VPOP_0,      0, 2, VFLOW_SEQ) \
+  BC_OP(LBM_BC_SUBI_LOCAL,       VCHK_L1_L2,       VPOP_0,      0, 2, VFLOW_SEQ) \
+  BC_OP(LBM_BC_SUB_I8,           VCHK_NONE,        VPOP_1,      1, 1, VFLOW_SEQ) \
+  BC_OP(LBM_BC_PUSH_ADDI,        VCHK_L1,          VPOP_0,      1, 2, VFLOW_SEQ) \
+  BC_OP(LBM_BC_PUSH_SUBI,        VCHK_L1,          VPOP_0,      1, 2, VFLOW_SEQ) \
+  BC_OP(LBM_BC_PUSH_MULI,        VCHK_L1,          VPOP_0,      1, 2, VFLOW_SEQ) \
+  BC_OP(LBM_BC_ADD_LLL,          VCHK_L1_L2_L3,    VPOP_0,      0, 2, VFLOW_SEQ) \
+  BC_OP(LBM_BC_JNLT_LI,          VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3) \
+  BC_OP(LBM_BC_JNGT_LI,          VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3) \
+  BC_OP(LBM_BC_JNLE_LI,          VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3) \
+  BC_OP(LBM_BC_JNGE_LI,          VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3) \
+  BC_OP(LBM_BC_JNEQ_LI,          VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3) \
+  BC_OP(LBM_BC_SUB_LLL,          VCHK_L1_L2_L3,    VPOP_0,      0, 2, VFLOW_SEQ) \
+  BC_OP(LBM_BC_JNLT_LL,          VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3) \
+  BC_OP(LBM_BC_JNGT_LL,          VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3) \
+  BC_OP(LBM_BC_JNLE_LL,          VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3) \
+  BC_OP(LBM_BC_JNGE_LL,          VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3) \
+  BC_OP(LBM_BC_JNEQ_LL,          VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3) \
+  BC_OP(LBM_BC_JNLT_LC,          VCHK_L1_C2,       VPOP_0,      0, 4, VFLOW_JMP3) \
+  BC_OP(LBM_BC_JNGT_LC,          VCHK_L1_C2,       VPOP_0,      0, 4, VFLOW_JMP3) \
+  BC_OP(LBM_BC_JNLE_LC,          VCHK_L1_C2,       VPOP_0,      0, 4, VFLOW_JMP3) \
+  BC_OP(LBM_BC_JNGE_LC,          VCHK_L1_C2,       VPOP_0,      0, 4, VFLOW_JMP3) \
+  BC_OP(LBM_BC_MOV_LC,           VCHK_L1_C2,       VPOP_0,      0, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_MOV_LI,           VCHK_L1,          VPOP_0,      0, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_ADDI_JLT_LL,      VCHK_L1_L3,       VPOP_0,      0, 4, VFLOW_JMP4) \
+  BC_OP(LBM_BC_ADDI_JLE_LL,      VCHK_L1_L3,       VPOP_0,      0, 4, VFLOW_JMP4) \
+  BC_OP(LBM_BC_ADDI_JLT_LI,      VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP4) \
+  BC_OP(LBM_BC_ADDI_JLT_LC,      VCHK_L1_C3,       VPOP_0,      0, 4, VFLOW_JMP4) \
+  BC_OP(LBM_BC_SHL,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_SHR,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_BAND,             VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_BOR,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_BXOR,             VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_BNOT,             VCHK_NONE,        VPOP_1,      1, 0, VFLOW_SEQ) \
+  BC_OP(LBM_BC_PUSH_SHLI,        VCHK_L1_SH2,      VPOP_0,      1, 2, VFLOW_SEQ) \
+  BC_OP(LBM_BC_PUSH_SHRI,        VCHK_L1_SH2,      VPOP_0,      1, 2, VFLOW_SEQ) \
+  BC_OP(LBM_BC_BUFGET_U8,        VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
+  BC_OP(LBM_BC_BUFGET_I8,        VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
+  BC_OP(LBM_BC_BUFGET_U16,       VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
+  BC_OP(LBM_BC_BUFGET_I16,       VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
+  BC_OP(LBM_BC_BUFSET_8,         VCHK_EXT1_A3,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
+  BC_OP(LBM_BC_BUFSET_16,        VCHK_EXT1_A3,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
+  BC_OP(LBM_BC_BUFGET_F32,       VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
+  BC_OP(LBM_BC_BUFSET_F32,       VCHK_EXT1_A3,     VPOP_OP2,    1, 5, VFLOW_SEQ)
+
 static const uint16_t bc_vinfo[LBM_BC_NUM_OPCODES] = {
-  [LBM_BC_PUSH_NIL]         = VI(VCHK_NONE,        VPOP_0,      1, 0, VFLOW_SEQ),
-  [LBM_BC_PUSH_T]           = VI(VCHK_NONE,        VPOP_0,      1, 0, VFLOW_SEQ),
-  [LBM_BC_PUSH_I8]          = VI(VCHK_NONE,        VPOP_0,      1, 0, VFLOW_SEQ),
-  [LBM_BC_PUSH_CONST]       = VI(VCHK_C1,          VPOP_0,      1, 0, VFLOW_SEQ),
-  [LBM_BC_PUSH_CONST_W]     = VI(VCHK_CW1,         VPOP_0,      1, 0, VFLOW_SEQ),
-  [LBM_BC_POP]              = VI(VCHK_NONE,        VPOP_1,      0, 0, VFLOW_SEQ),
-  [LBM_BC_DUP]              = VI(VCHK_NONE,        VPOP_1,      2, 0, VFLOW_SEQ),
-  [LBM_BC_SLIDE]            = VI(VCHK_NONE,        VPOP_OP1_P1, 1, 0, VFLOW_SEQ),
-  [LBM_BC_BAND_C]           = VI(VCHK_C1,          VPOP_1,      1, 1, VFLOW_SEQ),
-  [LBM_BC_ADD_TO_LOCAL]     = VI(VCHK_L1,          VPOP_1,      0, 1, VFLOW_SEQ),
-  [LBM_BC_GET_LOCAL]        = VI(VCHK_L1,          VPOP_0,      1, 0, VFLOW_SEQ),
-  [LBM_BC_SET_LOCAL]        = VI(VCHK_L1,          VPOP_1,      0, 0, VFLOW_SEQ),
-  [LBM_BC_GET_GLOBAL]       = VI(VCHK_SYM1,        VPOP_0,      1, 4, VFLOW_SEQ),
-  [LBM_BC_SETQ_GLOBAL]      = VI(VCHK_RT_SYM1,     VPOP_1,      1, 0, VFLOW_SEQ),
-  [LBM_BC_DEFINE_GLOBAL]    = VI(VCHK_RT_SYM1,     VPOP_1,      1, 0, VFLOW_SEQ),
-  [LBM_BC_TEE_LOCAL]        = VI(VCHK_L1,          VPOP_1,      1, 0, VFLOW_SEQ),
-  [LBM_BC_JMP]              = VI(VCHK_NONE,        VPOP_0,      0, 4, VFLOW_UNCOND),
-  [LBM_BC_JMP_NIL]          = VI(VCHK_NONE,        VPOP_1,      0, 4, VFLOW_JMP1),
-  [LBM_BC_JMP_NIL_KEEP]     = VI(VCHK_NONE,        VPOP_1,      0, 4, VFLOW_JMP1_KEEP),
-  [LBM_BC_JMP_NNIL_KEEP]    = VI(VCHK_NONE,        VPOP_1,      0, 4, VFLOW_JMP1_KEEP),
-  [LBM_BC_TRAP_BEGIN]       = VI(VCHK_TRAP_B,      VPOP_TRAP_B, 0, 7, VFLOW_SEQ),
-  [LBM_BC_TRAP_END]         = VI(VCHK_TRAP_E,      VPOP_TRAP_E, 0, 0, VFLOW_SEQ),
-  [LBM_BC_ATOMIC_BEGIN]     = VI(VCHK_NONE,        VPOP_0,      0, 0, VFLOW_SEQ),
-  [LBM_BC_ATOMIC_END]       = VI(VCHK_NONE,        VPOP_0,      0, 0, VFLOW_SEQ),
-  [LBM_BC_JMP_LOCAL_NIL]    = VI(VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP2),
-  [LBM_BC_JMP_LOCAL_NNIL]   = VI(VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP2),
-  [LBM_BC_UNCONS_JMP]       = VI(VCHK_L1_L2_L3,    VPOP_0,      0, 4, VFLOW_JMP4),
-  [LBM_BC_JNLT]             = VI(VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1),
-  [LBM_BC_JNGT]             = VI(VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1),
-  [LBM_BC_JNLE]             = VI(VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1),
-  [LBM_BC_JNGE]             = VI(VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1),
-  [LBM_BC_JNEQ]             = VI(VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1),
-  [LBM_BC_CALL_FUND]        = VI(VCHK_FUND1,       VPOP_OP2,    1, 0, VFLOW_SEQ),
-  [LBM_BC_CALL_EXT]         = VI(VCHK_EXT1,        VPOP_OP2,    1, 4, VFLOW_SEQ),
-  [LBM_BC_CALL_APPFUN]      = VI(VCHK_APPFUN1,     VPOP_OP2,    1, 5, VFLOW_SEQ),
-  [LBM_BC_CALL_GLOBAL]      = VI(VCHK_SYM1,        VPOP_OP2,    1, 5, VFLOW_SEQ),
-  [LBM_BC_TAIL_CALL_GLOBAL] = VI(VCHK_SYM1,        VPOP_OP2,    0, 5, VFLOW_TERM_NOTRAP),
-  [LBM_BC_CALL]             = VI(VCHK_NONE,        VPOP_OP1_P1, 1, 5, VFLOW_SEQ),
-  [LBM_BC_TAIL_CALL]        = VI(VCHK_NONE,        VPOP_OP1_P1, 0, 5, VFLOW_TERM_NOTRAP),
-  [LBM_BC_RETURN]           = VI(VCHK_NONE,        VPOP_1,      0, 0, VFLOW_TERM_NOTRAP),
-  [LBM_BC_ADD_JLT_LLL]      = VI(VCHK_L1_L2_L3,    VPOP_0,      0, 4, VFLOW_JMP4),
-  [LBM_BC_MUL_I8]           = VI(VCHK_NONE,        VPOP_1,      1, 1, VFLOW_SEQ),
-  [LBM_BC_PUSH_MADD_LLL]    = VI(VCHK_L1_L2_L3,    VPOP_0,      1, 3, VFLOW_SEQ),
-  [LBM_BC_FBOX_LOCAL]       = VI(VCHK_L1_C2,       VPOP_0,      0, 0, VFLOW_SEQ),
-  [LBM_BC_FMA_LC_LOCAL]     = VI(VCHK_L1_C2_C3,    VPOP_0,      0, 3, VFLOW_SEQ),
-  [LBM_BC_MADD_LOCAL]       = VI(VCHK_L1,          VPOP_2,      0, 2, VFLOW_SEQ),
-  [LBM_BC_FCOPY_LOCAL]      = VI(VCHK_L1,          VPOP_0,      0, 0, VFLOW_SEQ),
-  [LBM_BC_ADD]              = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_SUB]              = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_MUL]              = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_DIV]              = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_MOD]              = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_NUM_EQ]           = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_LT]               = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_GT]               = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_LE]               = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_GE]               = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_EQ]               = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_NOT]              = VI(VCHK_NONE,        VPOP_1,      1, 0, VFLOW_SEQ),
-  [LBM_BC_CAR]              = VI(VCHK_NONE,        VPOP_1,      1, 0, VFLOW_SEQ),
-  [LBM_BC_CDR]              = VI(VCHK_NONE,        VPOP_1,      1, 0, VFLOW_SEQ),
-  [LBM_BC_CONS]             = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_ADD_I8]           = VI(VCHK_NONE,        VPOP_1,      1, 1, VFLOW_SEQ),
-  [LBM_BC_MOV_LOCAL]        = VI(VCHK_L1_L2,       VPOP_0,      0, 0, VFLOW_SEQ),
-  [LBM_BC_ADDI_LOCAL]       = VI(VCHK_L1_L2,       VPOP_0,      0, 2, VFLOW_SEQ),
-  [LBM_BC_SUBI_LOCAL]       = VI(VCHK_L1_L2,       VPOP_0,      0, 2, VFLOW_SEQ),
-  [LBM_BC_SUB_I8]           = VI(VCHK_NONE,        VPOP_1,      1, 1, VFLOW_SEQ),
-  [LBM_BC_PUSH_ADDI]        = VI(VCHK_L1,          VPOP_0,      1, 2, VFLOW_SEQ),
-  [LBM_BC_PUSH_SUBI]        = VI(VCHK_L1,          VPOP_0,      1, 2, VFLOW_SEQ),
-  [LBM_BC_PUSH_MULI]        = VI(VCHK_L1,          VPOP_0,      1, 2, VFLOW_SEQ),
-  [LBM_BC_ADD_LLL]          = VI(VCHK_L1_L2_L3,    VPOP_0,      0, 2, VFLOW_SEQ),
-  [LBM_BC_JNLT_LI]          = VI(VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3),
-  [LBM_BC_JNGT_LI]          = VI(VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3),
-  [LBM_BC_JNLE_LI]          = VI(VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3),
-  [LBM_BC_JNGE_LI]          = VI(VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3),
-  [LBM_BC_JNEQ_LI]          = VI(VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3),
-  [LBM_BC_SUB_LLL]          = VI(VCHK_L1_L2_L3,    VPOP_0,      0, 2, VFLOW_SEQ),
-  [LBM_BC_JNLT_LL]          = VI(VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3),
-  [LBM_BC_JNGT_LL]          = VI(VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3),
-  [LBM_BC_JNLE_LL]          = VI(VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3),
-  [LBM_BC_JNGE_LL]          = VI(VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3),
-  [LBM_BC_JNEQ_LL]          = VI(VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3),
-  [LBM_BC_JNLT_LC]          = VI(VCHK_L1_C2,       VPOP_0,      0, 4, VFLOW_JMP3),
-  [LBM_BC_JNGT_LC]          = VI(VCHK_L1_C2,       VPOP_0,      0, 4, VFLOW_JMP3),
-  [LBM_BC_JNLE_LC]          = VI(VCHK_L1_C2,       VPOP_0,      0, 4, VFLOW_JMP3),
-  [LBM_BC_JNGE_LC]          = VI(VCHK_L1_C2,       VPOP_0,      0, 4, VFLOW_JMP3),
-  [LBM_BC_MOV_LC]           = VI(VCHK_L1_C2,       VPOP_0,      0, 0, VFLOW_SEQ),
-  [LBM_BC_MOV_LI]           = VI(VCHK_L1,          VPOP_0,      0, 0, VFLOW_SEQ),
-  [LBM_BC_ADDI_JLT_LL]      = VI(VCHK_L1_L3,       VPOP_0,      0, 4, VFLOW_JMP4),
-  [LBM_BC_ADDI_JLE_LL]      = VI(VCHK_L1_L3,       VPOP_0,      0, 4, VFLOW_JMP4),
-  [LBM_BC_ADDI_JLT_LI]      = VI(VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP4),
-  [LBM_BC_ADDI_JLT_LC]      = VI(VCHK_L1_C3,       VPOP_0,      0, 4, VFLOW_JMP4),
-  [LBM_BC_SHL]              = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_SHR]              = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_BAND]             = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_BOR]              = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_BXOR]             = VI(VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ),
-  [LBM_BC_BNOT]             = VI(VCHK_NONE,        VPOP_1,      1, 0, VFLOW_SEQ),
-  [LBM_BC_PUSH_SHLI]        = VI(VCHK_L1_SH2,      VPOP_0,      1, 2, VFLOW_SEQ),
-  [LBM_BC_PUSH_SHRI]        = VI(VCHK_L1_SH2,      VPOP_0,      1, 2, VFLOW_SEQ),
-  [LBM_BC_BUFGET_U8]        = VI(VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ),
-  [LBM_BC_BUFGET_I8]        = VI(VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ),
-  [LBM_BC_BUFGET_U16]       = VI(VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ),
-  [LBM_BC_BUFGET_I16]       = VI(VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ),
-  [LBM_BC_BUFSET_8]         = VI(VCHK_EXT1_A3,     VPOP_OP2,    1, 5, VFLOW_SEQ),
-  [LBM_BC_BUFSET_16]        = VI(VCHK_EXT1_A3,     VPOP_OP2,    1, 5, VFLOW_SEQ),
-  [LBM_BC_BUFGET_F32]       = VI(VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ),
-  [LBM_BC_BUFSET_F32]       = VI(VCHK_EXT1_A3,     VPOP_OP2,    1, 5, VFLOW_SEQ),
+#define BC_OP(op, chk, pop, push, tr, fl) [op] = VI(chk, pop, push, tr, fl),
+  BC_OPCODE_LIST
+#undef BC_OP
 };
 #undef VI
 
@@ -1823,116 +1828,6 @@ static BC_COLD BC_OPT_SIZE bool bc_return_slow(eval_context_t *ctx, bc_state_t *
 #pragma GCC diagnostic ignored "-Woverride-init"
 #endif
 
-#define BC_OPCODES \
-  BC_OP(LBM_BC_PUSH_NIL) \
-  BC_OP(LBM_BC_PUSH_T) \
-  BC_OP(LBM_BC_PUSH_I8) \
-  BC_OP(LBM_BC_PUSH_CONST) \
-  BC_OP(LBM_BC_PUSH_CONST_W) \
-  BC_OP(LBM_BC_POP) \
-  BC_OP(LBM_BC_DUP) \
-  BC_OP(LBM_BC_SLIDE) \
-  BC_OP(LBM_BC_BAND_C) \
-  BC_OP(LBM_BC_ADD_TO_LOCAL) \
-  BC_OP(LBM_BC_GET_LOCAL) \
-  BC_OP(LBM_BC_SET_LOCAL) \
-  BC_OP(LBM_BC_TEE_LOCAL) \
-  BC_OP(LBM_BC_GET_GLOBAL) \
-  BC_OP(LBM_BC_SETQ_GLOBAL) \
-  BC_OP(LBM_BC_DEFINE_GLOBAL) \
-  BC_OP(LBM_BC_JMP) \
-  BC_OP(LBM_BC_JMP_NIL) \
-  BC_OP(LBM_BC_JMP_NIL_KEEP) \
-  BC_OP(LBM_BC_JMP_NNIL_KEEP) \
-  BC_OP(LBM_BC_TRAP_BEGIN) \
-  BC_OP(LBM_BC_TRAP_END) \
-  BC_OP(LBM_BC_ATOMIC_BEGIN) \
-  BC_OP(LBM_BC_ATOMIC_END) \
-  BC_OP(LBM_BC_JMP_LOCAL_NIL) \
-  BC_OP(LBM_BC_JMP_LOCAL_NNIL) \
-  BC_OP(LBM_BC_UNCONS_JMP) \
-  BC_OP(LBM_BC_JNLT) \
-  BC_OP(LBM_BC_JNGT) \
-  BC_OP(LBM_BC_JNLE) \
-  BC_OP(LBM_BC_JNGE) \
-  BC_OP(LBM_BC_JNEQ) \
-  BC_OP(LBM_BC_CALL_FUND) \
-  BC_OP(LBM_BC_CALL_EXT) \
-  BC_OP(LBM_BC_CALL_APPFUN) \
-  BC_OP(LBM_BC_CALL_GLOBAL) \
-  BC_OP(LBM_BC_TAIL_CALL_GLOBAL) \
-  BC_OP(LBM_BC_CALL) \
-  BC_OP(LBM_BC_TAIL_CALL) \
-  BC_OP(LBM_BC_RETURN) \
-  BC_OP(LBM_BC_ADD_JLT_LLL) \
-  BC_OP(LBM_BC_MUL_I8) \
-  BC_OP(LBM_BC_PUSH_MADD_LLL) \
-  BC_OP(LBM_BC_FBOX_LOCAL) \
-  BC_OP(LBM_BC_FMA_LC_LOCAL) \
-  BC_OP(LBM_BC_MADD_LOCAL) \
-  BC_OP(LBM_BC_FCOPY_LOCAL) \
-  BC_OP(LBM_BC_ADD) \
-  BC_OP(LBM_BC_SUB) \
-  BC_OP(LBM_BC_MUL) \
-  BC_OP(LBM_BC_NUM_EQ) \
-  BC_OP(LBM_BC_LT) \
-  BC_OP(LBM_BC_GT) \
-  BC_OP(LBM_BC_LE) \
-  BC_OP(LBM_BC_GE) \
-  BC_OP(LBM_BC_EQ) \
-  BC_OP(LBM_BC_DIV) \
-  BC_OP(LBM_BC_MOD) \
-  BC_OP(LBM_BC_NOT) \
-  BC_OP(LBM_BC_CAR) \
-  BC_OP(LBM_BC_CDR) \
-  BC_OP(LBM_BC_CONS) \
-  BC_OP(LBM_BC_ADD_I8) \
-  BC_OP(LBM_BC_MOV_LOCAL) \
-  BC_OP(LBM_BC_ADDI_LOCAL) \
-  BC_OP(LBM_BC_SUBI_LOCAL) \
-  BC_OP(LBM_BC_SUB_I8) \
-  BC_OP(LBM_BC_PUSH_ADDI) \
-  BC_OP(LBM_BC_PUSH_SUBI) \
-  BC_OP(LBM_BC_PUSH_MULI) \
-  BC_OP(LBM_BC_ADD_LLL) \
-  BC_OP(LBM_BC_JNLT_LI) \
-  BC_OP(LBM_BC_JNGT_LI) \
-  BC_OP(LBM_BC_JNLE_LI) \
-  BC_OP(LBM_BC_JNGE_LI) \
-  BC_OP(LBM_BC_JNEQ_LI) \
-  BC_OP(LBM_BC_SUB_LLL) \
-  BC_OP(LBM_BC_JNLT_LL) \
-  BC_OP(LBM_BC_JNGT_LL) \
-  BC_OP(LBM_BC_JNLE_LL) \
-  BC_OP(LBM_BC_JNGE_LL) \
-  BC_OP(LBM_BC_JNEQ_LL) \
-  BC_OP(LBM_BC_JNLT_LC) \
-  BC_OP(LBM_BC_JNGT_LC) \
-  BC_OP(LBM_BC_JNLE_LC) \
-  BC_OP(LBM_BC_JNGE_LC) \
-  BC_OP(LBM_BC_MOV_LC) \
-  BC_OP(LBM_BC_MOV_LI) \
-  BC_OP(LBM_BC_ADDI_JLT_LL) \
-  BC_OP(LBM_BC_ADDI_JLE_LL) \
-  BC_OP(LBM_BC_ADDI_JLT_LI) \
-  BC_OP(LBM_BC_ADDI_JLT_LC) \
-  BC_OP(LBM_BC_SHL) \
-  BC_OP(LBM_BC_SHR) \
-  BC_OP(LBM_BC_BAND) \
-  BC_OP(LBM_BC_BOR) \
-  BC_OP(LBM_BC_BXOR) \
-  BC_OP(LBM_BC_BNOT) \
-  BC_OP(LBM_BC_PUSH_SHLI) \
-  BC_OP(LBM_BC_PUSH_SHRI) \
-  BC_OP(LBM_BC_BUFGET_U8) \
-  BC_OP(LBM_BC_BUFGET_I8) \
-  BC_OP(LBM_BC_BUFGET_U16) \
-  BC_OP(LBM_BC_BUFGET_I16) \
-  BC_OP(LBM_BC_BUFSET_8) \
-  BC_OP(LBM_BC_BUFSET_16) \
-  BC_OP(LBM_BC_BUFGET_F32) \
-  BC_OP(LBM_BC_BUFSET_F32)
-
 static BC_OPT_VM void bc_run_fast(eval_context_t *ctx, const bc_vchunk_t *c,
                                   lbm_uint fp0, lbm_uint pc0) {
 #if defined(__clang__)
@@ -1958,8 +1853,8 @@ static BC_OPT_VM void bc_run_fast(eval_context_t *ctx, const bc_vchunk_t *c,
      zero-wait-state SRAM instead of thrashing the tiny Flash D-cache. */
   static const void *dispatch_tbl[LBM_BC_NUM_OPCODES] = {
     [0 ... (LBM_BC_NUM_OPCODES - 1)] = &&lbl_bc_bad_op,
-#define BC_OP(name) [name] = &&lbl_##name,
-    BC_OPCODES
+#define BC_OP(op, chk, pop, push, tr, fl) [op] = &&lbl_##op,
+    BC_OPCODE_LIST
 #undef BC_OP
   };
   const void *const *disp = dispatch_tbl;
@@ -3203,7 +3098,7 @@ do_budget_check:
 #ifdef BC_THREADED
 #pragma GCC diagnostic pop
 #endif
-#undef BC_OPCODES
+#undef BC_OPCODE_LIST
 
 /****************************************************/
 /* Compact checked fallback for unverified chunks    */
