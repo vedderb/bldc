@@ -1952,8 +1952,8 @@ int init_exts(void) {
   lbm_add_extension("f-stat",         ext_fs_stat);
   lbm_add_extension("f-ls",           ext_fs_ls);
   lbm_add_extension("print",     ext_print);
-  lbm_add_extension("systime", ext_systime);
-  lbm_add_extension("secs-since", ext_secs_since);
+  lbm_add_pure_extension("systime", ext_systime);
+  lbm_add_pure_extension("secs-since", ext_secs_since);
 
   // boot images, snapshots, workspaces....
   lbm_add_extension("image-save-const-heap-ix", ext_image_save_const_heap_ix);

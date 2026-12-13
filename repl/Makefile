@@ -91,6 +91,11 @@ ifneq (,$(filter compiler-lite,$(FEATURES)))
 	REPL_SRC += $(LISPBM_BC_LITE_SRC)
 endif
 
+# Run all bytecode in the checked VM, to test it
+ifneq (,$(filter bc_checked,$(FEATURES)))
+	LBMFLAGS += -DLBM_BC_FORCE_CHECKED
+endif
+
 # Coverage build or regular
 ifneq (,$(filter coverage,$(FEATURES)))
 	CCFLAGS += -g -coverage -O0 -Wall -Wconversion -Wsign-compare -pedantic -std=c11 $(LBMFLAGS)
@@ -275,6 +280,7 @@ help:
 	@echo "            Requires qmake on PATH (source ~/.bash_profile)."
 	@echo "debug     - Build with debug symbols."
 	@echo "compiler  - Add the on-device bytecode compiler (bc-compile, bc-compile-reason, bc-disasm)."
+	@echo "bc_checked - Run all bytecode in the checked VM, to test it."
 	@echo "test_nand - Build FT4232H + W25N01GVZEIG NAND driver test (requires libftdi1-dev)."
 	@echo ""
 	@echo "Example: 'make FEATURES=\"alsa sdl\"' to build with sound and graphics support."

@@ -1,5 +1,6 @@
 /*
     Copyright 2026 Joel Svensson        svenssonjoel@yahoo.se
+    Copyright 2026 Jeff Friesen
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by

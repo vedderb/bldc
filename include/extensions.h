@@ -93,9 +93,11 @@ bool lbm_clr_extension(lbm_uint sym_id);
  */
 bool lbm_add_extension(const char *sym_str, extension_fptr ext);
 
-/** Register a pure extension that never mutates existing heap cells, arrays,
- *  or global bindings, and never blocks. Allows the bytecode VM to keep
- *  verified RAM chunks and caches active across calls to this extension.
+/** Register a pure extension: it never blocks, never changes existing
+ *  heap cells or global bindings, and writes array data only through
+ *  lbm_dec_array_rw(), which reports the write to the bytecode VM.
+ *  The VM then keeps its verified RAM bytecode cached across calls to
+ *  the extension. Any other extension is assumed to change anything.
  * \param sym_str String representation of symbol to use as key.
  * \param ext The extension function pointer.
  * \return true on success and false on failure.

@@ -13,7 +13,7 @@ timeout_val=10
 
 cd ../repl
 make clean
-make FEATURES="coverage compiler"
+make FEATURES="coverage compiler compiler-lite"
 cd ../tests
 
 date=$(date +"%Y-%m-%d_%H-%M")
@@ -28,11 +28,13 @@ do
     fail_timeout=false;
     ok=false
     rm -f image.lbm
-    timeout $timeout_val ../repl/repl --image_file=image.lbm --persist_image --silent --terminate -s $fn &> /dev/null
+    # A test can ask for REPL options, such as more lbm_memory, with a line "; repl-args: ..."
+    args=$(sed -n 's/^; repl-args: //p' $fn)
+    timeout $timeout_val ../repl/repl --image_file=image.lbm --persist_image --silent --terminate $args -s $fn &> /dev/null
     if [ $? == 124 ]; then
         fail_timeout=true;
     else
-        timeout $timeout_val ../repl/repl --image_file=image.lbm --load_image --persist_image --silent --terminate -s $fn | grep 'SUCCESS' &> /dev/null
+        timeout $timeout_val ../repl/repl --image_file=image.lbm --load_image --persist_image --silent --terminate $args -s $fn | grep 'SUCCESS' &> /dev/null
         res=$?
         if [ $res == 0 ]; then
             ok=true

@@ -1,5 +1,6 @@
 /*
     Copyright 2026 Joel Svensson        svenssonjoel@yahoo.se
+    Copyright 2026 Jeff Friesen
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -45,6 +46,22 @@
   Exit record, pushed when control is handed to the evaluator:
 
     [ enc_u(pc) ][ enc_u(fp) ][ enc_u(hdr) ][ LBM_BC_CONTINUE | LBM_BC_RESUME ]
+
+  Frame trust:
+  RETURN goes back to a cached caller at the saved ret_pc with no
+  checks, and an exit record is resumed the same way. A frame header or
+  exit record is good for that if the fast VM wrote it for the code
+  that is in the cache now. bc_epoch is bumped whenever a RAM chunk
+  leaves the cache other than by being freed: its code may change from
+  then on, unseen by the write barrier, so its frames may go bad.
+  A context trusts the headers and exit records at or above
+  ctx->bc_floor on its stack while the epoch of ctx is bc_epoch. Anything
+  else is checked before it is used: a resumed frame is verified where
+  it is resumed, and when the frame whose header is below the floor
+  returns, the caller is verified at ret_pc (ctx->bc_dirty tells that
+  such a frame can be reached). The checked VM, a continuation that
+  restores the stack (call-cc) and an epoch change leave the context
+  untrusted.
 */
 
 #ifdef LBM_USE_BYTECODE
@@ -106,9 +123,10 @@
 
 #define BC_IS_CONTINUATION(x) (((x) & LBM_CONTINUATION_INTERNAL) == LBM_CONTINUATION_INTERNAL)
 
-/* Verifier limits: small stack buffer keeps C stack tiny (important for
-   2 KB ChibiOS eval_thread stack); larger chunks up to BC_VERIFY_MAX_CODE
-   temporarily use lbm_malloc. */
+/* Verifier limits: chunks up to BC_VERIFY_STACK_BUF bytes are verified in
+   static buffers, which keeps them off the 2 KB ChibiOS eval_thread stack
+   (only the evaluator thread verifies); larger chunks up to
+   BC_VERIFY_MAX_CODE temporarily use lbm_malloc. */
 #define BC_VERIFY_STACK_BUF 256u
 #define BC_VERIFY_MAX_CODE  4096u
 #define BC_VERIFY_MAX_DEPTH 115
@@ -203,19 +221,33 @@ static const uint8_t                 *bc_ccache_code_data[BC_CCACHE_SIZE];
 static bc_gcache_t                    bc_gcache[BC_GCACHE_SIZE];
 /* Inline bufset must notice a write into the code of a cached RAM chunk.
    bc_safe_buf_data: the array data last written, known not to be such
-   code. bc_ram_code_bloom: Bloom bits of the code arrays of the RAM
-   chunks cached since the last flush, zero when there are none; the
-   inline paths only test it for zero, bc_bufset_check_ram_code by bit. */
+   code. bc_ram_bloom: Bloom bits of the code and constant arrays and
+   the cells of the RAM chunks cached since the last flush, zero when
+   there are none; the inline paths only test it for zero, the barrier
+   by bit. */
 static const uint8_t *bc_safe_buf_data = NULL;
-static uint32_t       bc_ram_code_bloom = 0;
-/* Bumped on every invalidation: bc_run_checked decodes its chunk again. */
+static uint32_t       bc_ram_bloom      = 0;
+/* Bumped whenever chunk data may have changed: bc_run_checked decodes
+   its chunk again. */
 static lbm_uint       bc_checked_epoch  = 1;
-/* Set when a mutable cache entry (gcache, RAM chunk) is added. */
-static bool           bc_mut_dirty      = false;
+/* Set when bc_gcache[] is filled. */
+static bool           bc_gcache_dirty   = false;
+/* Frame trust epoch, see the top of the file. 64 bits do not wrap. */
+static uint64_t       bc_epoch          = 1;
+/* Set by lbm_bc_unblocked(), from any thread. */
+static volatile bool  bc_unblocked      = false;
 
-static inline uint32_t bc_bloom_bit(const void *p) {
-  uintptr_t u = (uintptr_t)p;
-  return 1u << (((u >> 3) ^ (u >> 8)) & 31u);
+static inline uint64_t bc_ctx_epoch(const eval_context_t *ctx) {
+  return ((uint64_t)ctx->bc_epoch[1] << 32) | (uint64_t)ctx->bc_epoch[0];
+}
+
+static inline bool bc_ctx_current(const eval_context_t *ctx) {
+  return bc_ctx_epoch(ctx) == bc_epoch;
+}
+
+static inline void bc_ctx_set_epoch(eval_context_t *ctx, uint64_t e) {
+  ctx->bc_epoch[0] = (uint32_t)e;
+  ctx->bc_epoch[1] = (uint32_t)(e >> 32);
 }
 
 static inline lbm_uint bc_ccache_ix(lbm_value fun) {
@@ -226,22 +258,94 @@ static inline lbm_uint bc_gcache_ix(lbm_value sym) {
   return (sym >> LBM_VAL_SHIFT) & BC_GCACHE_MASK;
 }
 
-/* Invalidate caches: when all == false, keep immutable const-heap chunks. */
-static BC_NOINLINE BC_OPT_SIZE void bc_invalidate(bool all) {
-  bc_checked_epoch++;
-  if (!all && !bc_mut_dirty) return;
-  bc_mut_dirty = false;
-  bc_ram_code_bloom = 0;
-  bc_safe_buf_data = NULL;
+/* Global bindings may have been removed. */
+static BC_NOINLINE BC_OPT_SIZE void bc_gcache_flush(void) {
+  if (!bc_gcache_dirty) return;
+  bc_gcache_dirty = false;
   for (lbm_uint i = 0; i < BC_GCACHE_SIZE; i ++) {
     bc_gcache[i].sym = BC_EMPTY_KEY;
     bc_gcache[i].vc  = &bc_empty_vchunk;
   }
+}
+
+/* Drop the cache entries of RAM chunks for which hit() holds (all of
+   them for hit == NULL). */
+static BC_NOINLINE BC_OPT_SIZE void bc_evict_ram(bool (*hit)(lbm_uint, uintptr_t), uintptr_t arg) {
+  bool any = false;
   for (lbm_uint i = 0; i < BC_CCACHE_SIZE; i ++) {
-    if (all || !(bc_ccache[i].flags & BC_FLAG_IS_CONST)) {
-      bc_ccache[i].self = BC_EMPTY_KEY;
+    bc_vchunk_t *e = &bc_ccache[i];
+    if (e->self != BC_EMPTY_KEY && !(e->flags & BC_FLAG_IS_CONST) &&
+        (!hit || hit(i, arg))) {
+      e->self = BC_EMPTY_KEY;
+      any = true;
     }
   }
+  if (!hit) bc_ram_bloom = 0;
+  if (any) {
+    bc_epoch++;
+    bc_checked_epoch++;
+    bc_safe_buf_data = NULL;
+  }
+}
+
+static bool bc_hit_data(lbm_uint i, uintptr_t data) {
+  return (uintptr_t)bc_ccache_code_data[i] == data ||
+         (uintptr_t)bc_ccache[i].consts == data;
+}
+
+/* The cells of the (bytecode code consts offset) list that decode_chunk
+   reads. They are unchanged while the chunk is cached, so the walk sees
+   what decode_chunk saw. */
+static bool bc_hit_cell(lbm_uint i, uintptr_t cell) {
+  lbm_value v = bc_ccache[i].self;
+  for (int k = 0; k < 4 && lbm_is_cons(v); k ++) {
+    if (v == (lbm_value)cell) return true;
+    v = lbm_ref_cell(v)->cdr;
+  }
+  return false;
+}
+
+static inline uint32_t bc_bloom_bit(uintptr_t u) {
+  return 1u << (((u >> 3) ^ (u >> 8)) & 31u);
+}
+
+BC_OPT_SIZE void lbm_bc_mutation_unknown(void) {
+  if (bc_ram_bloom) bc_evict_ram(NULL, 0);
+}
+
+BC_OPT_SIZE void lbm_bc_data_written(const void *data) {
+  if (bc_ram_bloom & bc_bloom_bit((uintptr_t)data)) bc_evict_ram(bc_hit_data, (uintptr_t)data);
+}
+
+BC_OPT_SIZE void lbm_bc_cell_written(lbm_value cell) {
+  if (bc_ram_bloom & bc_bloom_bit((uintptr_t)cell)) bc_evict_ram(bc_hit_cell, (uintptr_t)cell);
+}
+
+BC_OPT_SIZE void lbm_bc_unblocked(void) {
+  bc_unblocked = true;
+}
+
+BC_OPT_SIZE void lbm_bc_flush_all(void) {
+  for (lbm_uint i = 0; i < BC_CCACHE_SIZE; i ++) {
+    bc_ccache[i].self = BC_EMPTY_KEY;
+  }
+  bc_gcache_dirty = true;
+  bc_gcache_flush();
+  bc_ram_bloom = 0;
+  bc_safe_buf_data = NULL;
+  bc_epoch++;
+  bc_checked_epoch++;
+  bc_unblocked = false;
+}
+
+/* On VM entry: the evaluator may have changed global bindings, and code
+   outside it may have written arrays. */
+static BC_OPT_SIZE void bc_entry_sync(void) {
+  if (BC_UNLIKELY(bc_unblocked)) {
+    bc_unblocked = false;
+    lbm_bc_mutation_unknown();
+  }
+  bc_gcache_flush();
 }
 
 /* Fundamentals that may mutate heap cells, arrays, global bindings,
@@ -378,11 +482,22 @@ BC_ALWAYS_INLINE uint32_t bc_dec_f32_bits(lbm_value v) {
 #endif
 }
 
+/* Union bitcasts: with -fno-builtin-memcpy (ESP-IDF on Xtensa) a 4-byte
+   memcpy is a library call. */
+BC_ALWAYS_INLINE float bc_bits_to_f32(uint32_t bits) {
+  union { uint32_t u; float f; } v;
+  v.u = bits;
+  return v.f;
+}
+
+BC_ALWAYS_INLINE uint32_t bc_f32_to_bits(float f) {
+  union { float f; uint32_t u; } v;
+  v.f = f;
+  return v.u;
+}
+
 BC_ALWAYS_INLINE float bc_dec_f32(lbm_value v) {
-  float f;
-  uint32_t bits = bc_dec_f32_bits(v);
-  memcpy(&f, &bits, sizeof(float));
-  return f;
+  return bc_bits_to_f32(bc_dec_f32_bits(v));
 }
 
 static BC_NOINLINE BC_OPT_SIZE lbm_value bc_enc_f32_fast(eval_context_t *ctx,
@@ -391,8 +506,7 @@ static BC_NOINLINE BC_OPT_SIZE lbm_value bc_enc_f32_fast(eval_context_t *ctx,
 #ifndef LBM_ALWAYS_GC
   lbm_value cell = lbm_heap_state.freelist;
   if (BC_LIKELY(cell != ENC_SYM_NIL)) {
-    uint32_t bits;
-    memcpy(&bits, &f, sizeof(bits));
+    uint32_t bits = bc_f32_to_bits(f);
     lbm_cons_t *p = &lbm_heap_state.heap[lbm_dec_ptr(cell)];
     lbm_heap_state.freelist = p->cdr;
     lbm_heap_state.num_free--;
@@ -414,8 +528,7 @@ static BC_NOINLINE BC_OPT_SIZE lbm_value bc_enc_f32_fast(eval_context_t *ctx,
   return r;
 #else
   (void)ctx; (void)sp;
-  uint32_t bits;
-  memcpy(&bits, &f, sizeof(bits));
+  uint32_t bits = bc_f32_to_bits(f);
   return ((lbm_uint)bits << LBM_VAL_SHIFT) | LBM_TYPE_FLOAT;
 #endif
 }
@@ -584,7 +697,7 @@ static BC_NOINLINE BC_OPT_SIZE lbm_cons_t *bc_gcache_fill(lbm_value sym) {
       ge->sym  = sym;
       ge->pair = c_cell;
       ge->vc   = &bc_empty_vchunk;
-      bc_mut_dirty = true;
+      bc_gcache_dirty = true;
       return c_cell;
     }
     curr = curr_cell->cdr;
@@ -717,16 +830,14 @@ static inline uint16_t bc_rd_u16_at(const uint8_t *p) {
 }
 
 /* Where a chunk is going to run, for what the verifier has to check
-   beyond the code itself. NULL: in a new frame the VM is entered with. */
+   beyond the code itself. NULL: in a new frame. */
 typedef struct {
   const eval_context_t *ctx;
-  lbm_uint fp;     // The frame that is resumed with the chunk,
-  lbm_uint hdr;    //   or the frame that calls or tail calls it.
-  lbm_uint pc;     // The frame is resumed at this instruction (BC_PC_NONE:
-  lbm_uint depth;  //   it is not) with this many operands.
+  lbm_uint fp;     // The frame that is resumed with the chunk
+  lbm_uint hdr;
+  lbm_uint pc;     // at this instruction
+  lbm_uint depth;  // with this many operands.
 } bc_site_t;
-
-#define BC_PC_NONE (~(lbm_uint)0)
 
 /* Verify that a frame's live operand slice [ob .. ob + d) matches the
    trap floor tf expected by the verified code (at most one active trap
@@ -760,48 +871,6 @@ static BC_OPT_SIZE bool verify_stack_traps(const lbm_value *ob, lbm_uint d,
   for (lbm_uint i = 0; i < d; i ++) {
     if (i == base + 3u || i == base + 6u) continue;
     if (BC_UNLIKELY(BC_IS_CONTINUATION(ob[i]))) return false;
-  }
-  return true;
-}
-
-/* RETURN resumes a cached caller at its saved ret_pc with no checks, so
-   the code of a mutable (RAM) chunk may only be accepted, and cached,
-   while every return address already saved for it is still good: the
-   chunk may have been modified and verified again since a frame called
-   out of it. This follows the return links down from the frame of at
-   and checks each frame of c against the code just verified (depth[],
-   tfloor[], max_d): its locals, the room for its operand stack, that
-   ret_pc is an instruction reached with the operand depth the frame has
-   once the result is pushed, and that any live trap record matches.
-   The frame of at itself is not checked here. When it is resumed,
-   verify_chunk checks its pc. When it calls c it is a frame of another
-   chunk (a chunk is not verified for a call to itself), and when it
-   tail calls c it is replaced. */
-static BC_OPT_SIZE bool verify_return_links(const bc_chunk_t *c, const int8_t *depth,
-                                            const int8_t *tfloor, int max_d,
-                                            const bc_site_t *at) {
-  const lbm_value *K = at->ctx->K.data;
-  const lbm_value *link = K + at->hdr;
-  lbm_uint child_fp = at->fp;
-  while (!lbm_is_symbol_nil(link[HDR_CALLER_HDR])) {
-    lbm_uint hdr = lbm_dec_u(link[HDR_CALLER_HDR]);
-    lbm_uint fp  = lbm_dec_u(link[HDR_CALLER_FP]);
-    if (K[hdr + HDR_CHUNK] == c->self) {
-      lbm_uint pc = lbm_dec_u(link[HDR_RET_PC]);
-      lbm_uint ob = hdr + FRAME_HDR_SIZE;
-      /* The callee frame took the place of its arguments, so the result
-         is pushed at child_fp. */
-      if (hdr - fp != c->nlocals ||
-          ob + (lbm_uint)max_d >= at->ctx->K.size ||
-          pc >= c->code_len || child_fp < ob ||
-          depth[pc] < 0 || (lbm_uint)depth[pc] != child_fp - ob + 1u ||
-          !verify_stack_traps(K + ob, child_fp - ob, fp, hdr, c, depth,
-                              tfloor, tfloor ? tfloor[pc] : 0)) {
-        return false;
-      }
-    }
-    child_fp = fp;
-    link = K + hdr;
   }
   return true;
 }
@@ -980,10 +1049,14 @@ static BC_NOINLINE BC_OPT_SIZE bool verify_chunk(bc_chunk_t *c, const bc_site_t 
      defrag pool is collected; run them in bc_run_checked which reloads
      across every GC epoch. */
   if (c->flags & BC_FLAG_IS_DEFRAG) return false;
+#ifdef LBM_BC_FORCE_CHECKED
+  /* Test builds: run all bytecode in bc_run_checked. */
+  return false;
+#endif
   uint32_t clen = c->code_len;
   if (clen == 0 || clen > BC_VERIFY_MAX_CODE) return false;
 
-  int8_t stack_buf[BC_VERIFY_STACK_BUF];
+  static int8_t stack_buf[BC_VERIFY_STACK_BUF];
   int8_t *depth = stack_buf;
   bool heap_buf = false;
   if (clen > BC_VERIFY_STACK_BUF) {
@@ -1068,7 +1141,7 @@ static BC_NOINLINE BC_OPT_SIZE bool verify_chunk(bc_chunk_t *c, const bc_site_t 
     pc += len;
   }
 
-  int8_t tfloor_buf[64];
+  static int8_t tfloor_buf[64];
   int8_t *tfloor = NULL;
   bool heap_tfloor = false;
   if (ok && has_trap) {
@@ -1085,7 +1158,7 @@ static BC_NOINLINE BC_OPT_SIZE bool verify_chunk(bc_chunk_t *c, const bc_site_t 
     }
   }
 
-  uint16_t wl[BC_VERIFY_WL_CAP];
+  static uint16_t wl[BC_VERIFY_WL_CAP];
   uint32_t wl_top = 0;
   int max_d = 0;
 
@@ -1198,17 +1271,12 @@ static BC_NOINLINE BC_OPT_SIZE bool verify_chunk(bc_chunk_t *c, const bc_site_t 
   /* Reserve room for a quota-yield exit record immediately on frame entry. */
   if (max_d < (int)EXIT_RECORD_SIZE) max_d = (int)EXIT_RECORD_SIZE;
 
-  if (ok && at) {
-    if (at->pc != BC_PC_NONE &&
-        (at->pc >= clen || depth[at->pc] < 0 || (lbm_uint)depth[at->pc] != at->depth ||
-         !verify_stack_traps(at->ctx->K.data + at->hdr + FRAME_HDR_SIZE, at->depth,
-                             at->fp, at->hdr, c, depth, tfloor,
-                             tfloor ? tfloor[at->pc] : 0))) {
-      ok = false;
-    } else if (!(c->flags & BC_FLAG_IS_CONST)) {
-      /* Constant chunks cannot change: their return addresses stay good. */
-      ok = verify_return_links(c, depth, tfloor, max_d, at);
-    }
+  if (ok && at &&
+      (at->pc >= clen || depth[at->pc] < 0 || (lbm_uint)depth[at->pc] != at->depth ||
+       !verify_stack_traps(at->ctx->K.data + at->hdr + FRAME_HDR_SIZE, at->depth,
+                           at->fp, at->hdr, c, depth, tfloor,
+                           tfloor ? tfloor[at->pc] : 0))) {
+    ok = false;
   }
 
   if (heap_tfloor) lbm_free(tfloor);
@@ -1243,6 +1311,9 @@ static BC_NOINLINE BC_OPT_SIZE bc_vchunk_t *bc_resolve_chunk(lbm_value fun, cons
   }
   lbm_uint ix = bc_ccache_ix(fun);
   bc_vchunk_t *slot = &bc_ccache[ix];
+  if (slot->self != BC_EMPTY_KEY && slot->self != fun && !(slot->flags & BC_FLAG_IS_CONST)) {
+    bc_epoch++;
+  }
   slot->self      = out_raw->self;
   slot->code      = out_raw->code;
   slot->consts    = out_raw->consts;
@@ -1252,26 +1323,25 @@ static BC_NOINLINE BC_OPT_SIZE bc_vchunk_t *bc_resolve_chunk(lbm_value fun, cons
   slot->flags      = out_raw->flags;
   bc_ccache_code_data[ix] = out_raw->code_data;
   if (!(slot->flags & BC_FLAG_IS_CONST)) {
-    bc_mut_dirty = true;
     bc_safe_buf_data = NULL;
-    bc_ram_code_bloom |= bc_bloom_bit(out_raw->code_data);
+    uint32_t bits = bc_bloom_bit((uintptr_t)out_raw->code_data);
+    if (out_raw->consts) bits |= bc_bloom_bit((uintptr_t)out_raw->consts);
+    lbm_value v = fun;
+    for (int k = 0; k < 4 && lbm_is_cons(v); k ++) {
+      bits |= bc_bloom_bit((uintptr_t)v);
+      v = lbm_ref_cell(v)->cdr;
+    }
+    bc_ram_bloom |= bits;
   }
   return slot;
 }
 
-/* True if data is the code array of a cached RAM chunk: the caches are
-   then invalidated and the caller has to leave the fast interpreter. */
+/* True if data is the code or constants of a cached RAM chunk: the
+   entry is then dropped and the caller has to leave the fast VM. */
 static BC_COLD BC_OPT_SIZE bool bc_bufset_check_ram_code(const void *data) {
-  if (!(bc_ram_code_bloom & bc_bloom_bit(data))) return false;
-  for (lbm_uint i = 0; i < BC_CCACHE_SIZE; i ++) {
-    bc_vchunk_t *e = &bc_ccache[i];
-    if (e->self != BC_EMPTY_KEY && !(e->flags & BC_FLAG_IS_CONST) &&
-        bc_ccache_code_data[i] == (const uint8_t *)data) {
-      bc_invalidate(false);
-      return true;
-    }
-  }
-  return false;
+  uint64_t e0 = bc_epoch;
+  lbm_bc_data_written(data);
+  return bc_epoch != e0;
 }
 
 /****************************************************/
@@ -1461,30 +1531,56 @@ static BC_COLD BC_OPT_SIZE void bc_call_appfun_op(eval_context_t *ctx, lbm_value
   lbm_eval_apply_fun(SYMBOL_IX(lbm_dec_sym(sym)), sp - argc, argc, ctx);
 }
 
-/* Fast big-endian unaligned buffer helpers (compile to REV16/REV on Cortex-M4). */
+/* Big-endian unaligned buffer helpers. memcpy + bswap where unaligned loads
+   and byte swaps are cheap (Cortex-M REV, x86 BSWAP, RISC-V Zbb with fast
+   misaligned access). Not on Xtensa, where ESP-IDF builds with
+   -fno-builtin-memcpy, or on other RISC-V, where bswap is a libcall and the
+   unaligned load may be a stack bounce. */
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && \
+    (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#if !defined(__XTENSA__) && \
+    (!defined(__riscv) || (defined(__riscv_zbb) && defined(__riscv_misaligned_fast)))
+#define BC_USE_BSWAP_MEMCPY 1
+#else
+/* Hide d after the first load so GCC does not merge the bytes into a
+   little-endian load followed by a software byte swap. */
+#define BC_BYTE_BARRIER(d) __asm__ ("" : "+r"(d))
+#endif
+#endif
+#ifndef BC_USE_BSWAP_MEMCPY
+#define BC_USE_BSWAP_MEMCPY 0
+#endif
+#ifndef BC_BYTE_BARRIER
+#define BC_BYTE_BARRIER(d) ((void)0)
+#endif
+
 static inline uint16_t bc_rd_u16_be(const uint8_t *d) {
-#if defined(__GNUC__) && defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#if BC_USE_BSWAP_MEMCPY
   uint16_t u;
   memcpy(&u, d, sizeof(u));
   return __builtin_bswap16(u);
 #else
-  return (uint16_t)(((uint16_t)d[0] << 8) | d[1]);
+  uint32_t b0 = d[0];
+  BC_BYTE_BARRIER(d);
+  return (uint16_t)((b0 << 8) | d[1]);
 #endif
 }
 
 static inline uint32_t bc_rd_u32_be(const uint8_t *d) {
-#if defined(__GNUC__) && defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#if BC_USE_BSWAP_MEMCPY
   uint32_t u;
   memcpy(&u, d, sizeof(u));
   return __builtin_bswap32(u);
 #else
-  return ((uint32_t)d[0] << 24) | ((uint32_t)d[1] << 16) |
-         ((uint32_t)d[2] << 8)  | (uint32_t)d[3];
+  uint32_t b0 = d[0];
+  BC_BYTE_BARRIER(d);
+  return (b0 << 24) | ((uint32_t)d[1] << 16) |
+         ((uint32_t)d[2] << 8) | (uint32_t)d[3];
 #endif
 }
 
 static inline void bc_wr_u16_be(uint8_t *d, uint16_t v) {
-#if defined(__GNUC__) && defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#if BC_USE_BSWAP_MEMCPY
   uint16_t u = __builtin_bswap16(v);
   memcpy(d, &u, sizeof(u));
 #else
@@ -1494,7 +1590,7 @@ static inline void bc_wr_u16_be(uint8_t *d, uint16_t v) {
 }
 
 static inline void bc_wr_u32_be(uint8_t *d, uint32_t v) {
-#if defined(__GNUC__) && defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#if BC_USE_BSWAP_MEMCPY
   uint32_t u = __builtin_bswap32(v);
   memcpy(d, &u, sizeof(u));
 #else
@@ -1508,9 +1604,7 @@ static inline void bc_wr_u32_be(uint8_t *d, uint32_t v) {
 /* Out-of-line f32 buffer ops & f32 box copy helper. */
 #ifndef LBM64
 static BC_COLD BC_OPT_SIZE void bc_bufget_f32_gc(eval_context_t *ctx, lbm_value *sp, uint32_t bits) {
-  float x;
-  memcpy(&x, &bits, sizeof(x));
-  sp[-2] = bc_enc_f32_fast(ctx, sp, x);
+  sp[-2] = bc_enc_f32_fast(ctx, sp, bc_bits_to_f32(bits));
 }
 
 /* FBOX_LOCAL / FCOPY_LOCAL: replace the f32 in *dp (rooted there) by a fresh
@@ -1549,8 +1643,7 @@ static BC_NOINLINE BC_OPT_SIZE int bc_bufset_f32_try(const lbm_value *a) {
       if (BC_LIKELY(BC_IS_F32(val))) {
         bits = bc_dec_f32_bits(val);
       } else if (BC_IS_I(val)) {
-        float fx = (float)lbm_dec_i(val);
-        memcpy(&bits, &fx, sizeof(bits));
+        bits = bc_f32_to_bits((float)lbm_dec_i(val));
       } else {
         return 0;
       }
@@ -1562,7 +1655,7 @@ static BC_NOINLINE BC_OPT_SIZE int bc_bufset_f32_try(const lbm_value *a) {
       }
       uint8_t *data = (uint8_t *)arr->data;
       bc_wr_u32_be(data + idx, bits);
-      if (BC_UNLIKELY(bc_ram_code_bloom != 0u && data != bc_safe_buf_data)) {
+      if (BC_UNLIKELY(bc_ram_bloom != 0u && data != bc_safe_buf_data)) {
         if (bc_bufset_check_ram_code(data)) return 2;
         bc_safe_buf_data = data;
       }
@@ -1599,27 +1692,25 @@ static BC_NOINLINE BC_OPT_SIZE lbm_uint push_frame_v(eval_context_t *ctx, lbm_va
   return push_frame(ctx, fun, &tmp, base, argc, ret_pc, caller_fp, caller_hdr);
 }
 
-/* Resolve fun for a call or tail call out of the frame of st. Not for
-   the chunk of that frame itself, which is st->c. */
-static BC_NOINLINE BC_OPT_SIZE const bc_vchunk_t *bc_resolve_callee(const eval_context_t *ctx,
-                                                                    const bc_state_t *st,
-                                                                    lbm_value fun, bc_chunk_t *out_raw) {
-  lbm_uint fp = (lbm_uint)(st->L - ctx->K.data);
-  bc_site_t at = { ctx, fp, fp + st->c->nlocals, BC_PC_NONE, 0 };
-  return bc_resolve_chunk(fun, &at, out_raw);
+/* The frame with header hdr has been verified where it runs. The ones
+   below it, and its own header, the return link, may be stale. */
+static BC_NOINLINE BC_OPT_SIZE void bc_trust_from(eval_context_t *ctx, lbm_uint hdr) {
+  ctx->bc_floor = hdr + FRAME_HDR_SIZE;
+  ctx->bc_dirty = !lbm_is_symbol_nil(ctx->K.data[hdr + HDR_CALLER_HDR]);
+  bc_ctx_set_epoch(ctx, bc_epoch);
 }
 
-static BC_NOINLINE BC_OPT_SIZE bool bc_reload_mut_state(eval_context_t *ctx, bc_state_t *st) {
-  if (!(st->c->flags & BC_FLAG_IS_CONST)) {
-    lbm_uint cur_pc  = (lbm_uint)(st->ip - st->c->code);
-    lbm_uint cur_fp  = (lbm_uint)(st->L - ctx->K.data);
-    lbm_uint cur_hdr = cur_fp + st->c->nlocals;
-    if (BC_UNLIKELY(++st->ram_reverify >= 4u)) {
-      ctx->K.sp = (lbm_uint)(st->sp - ctx->K.data);
-      bc_run_checked(ctx, cur_fp, cur_hdr, cur_pc);
-      return false;
+/* bc_epoch has changed while the frame of st was running: its chunk may
+   have been dropped from the cache, and the frames below may be stale. */
+static BC_NOINLINE BC_OPT_SIZE bool bc_resync(eval_context_t *ctx, bc_state_t *st) {
+  lbm_uint cur_pc  = (lbm_uint)(st->ip - st->c->code);
+  lbm_uint cur_fp  = (lbm_uint)(st->L - ctx->K.data);
+  lbm_uint cur_hdr = cur_fp + st->c->nlocals;
+  if (st->c->self != ctx->K.data[cur_hdr + HDR_CHUNK]) {
+    const bc_vchunk_t *nc = NULL;
+    if (BC_LIKELY(++st->ram_reverify < 4u)) {
+      nc = bc_resolve_frame(ctx, st->sp, cur_fp, cur_hdr, cur_pc);
     }
-    const bc_vchunk_t *nc = bc_resolve_frame(ctx, st->sp, cur_fp, cur_hdr, cur_pc);
     if (BC_UNLIKELY(!nc)) {
       ctx->K.sp = (lbm_uint)(st->sp - ctx->K.data);
       bc_run_checked(ctx, cur_fp, cur_hdr, cur_pc);
@@ -1628,6 +1719,7 @@ static BC_NOINLINE BC_OPT_SIZE bool bc_reload_mut_state(eval_context_t *ctx, bc_
     st->c  = nc;
     st->ip = nc->code + cur_pc;
   }
+  bc_trust_from(ctx, cur_hdr);
   return true;
 }
 
@@ -1661,8 +1753,9 @@ static BC_NOINLINE BC_OPT_SIZE bool bc_call_fund_op(eval_context_t *ctx, bc_stat
   st->sp -= argc;
   *st->sp++ = res;
   if (BC_UNLIKELY(!fundamental_is_pure(ix, argc))) {
-    bc_invalidate(false);
-    return bc_reload_mut_state(ctx, st);
+    /* The fundamentals report their writes to the barrier. */
+    bc_gcache_flush();
+    if (!bc_ctx_current(ctx)) return bc_resync(ctx, st);
   }
   return true;
 }
@@ -1672,22 +1765,24 @@ static BC_NOINLINE BC_OPT_SIZE bool bc_call_ext_op(eval_context_t *ctx, bc_state
   lbm_uint ix = SYMBOL_IX(lbm_dec_sym(sym));
   lbm_value *args = st->sp - argc;
   ctx->K.sp = (lbm_uint)(st->sp - ctx->K.data);
+  bool pure = lbm_extension_is_pure(ix);
+  if (!pure) lbm_bc_mutation_unknown();
   lbm_value res = call_with_gc(extension_table[ix].fptr, args, argc, sym);
   st->sp = args;
-  if (BC_LIKELY(lbm_extension_is_pure(ix))) {
-    *st->sp++ = res;
-    return true;
-  }
-  if (BC_UNLIKELY(lbm_eval_handle_blocking_extension())) {
-    lbm_uint fp = (lbm_uint)(st->L - ctx->K.data);
-    ctx->K.sp = push_exit_record(ctx, (lbm_uint)(args - ctx->K.data),
-                                 (lbm_uint)(st->ip - st->c->code),
-                                 fp, fp + st->c->nlocals, LBM_BC_RESUME);
-    return false;
+  if (!pure) {
+    bc_gcache_flush();
+    if (BC_UNLIKELY(lbm_eval_handle_blocking_extension())) {
+      lbm_uint fp = (lbm_uint)(st->L - ctx->K.data);
+      ctx->K.sp = push_exit_record(ctx, (lbm_uint)(args - ctx->K.data),
+                                   (lbm_uint)(st->ip - st->c->code),
+                                   fp, fp + st->c->nlocals, LBM_BC_RESUME);
+      return false;
+    }
   }
   *st->sp++ = res;
-  bc_invalidate(false);
-  return bc_reload_mut_state(ctx, st);
+  /* A pure extension may still write arrays through lbm_dec_array_rw. */
+  if (BC_UNLIKELY(!bc_ctx_current(ctx))) return bc_resync(ctx, st);
+  return true;
 }
 
 /* Finish a bytecode/dynamic call: mode 0=CALL_GLOBAL, 1=CALL, 2=TAIL_CALL*. */
@@ -1697,6 +1792,7 @@ static BC_COLD BC_OPT_SIZE bool bc_call_finish(eval_context_t *ctx, bc_state_t *
   bool is_tail = (mode == 2u);
   bool is_dyn  = (mode == 1u);
   lbm_value *hptr = st->L + st->c->nlocals;
+  lbm_uint cur_hdr = (lbm_uint)(hptr - ctx->K.data);
   lbm_value ret_pc, caller_fp, caller_hdr;
   lbm_value *dst;
   if (is_tail) {
@@ -1715,7 +1811,9 @@ static BC_COLD BC_OPT_SIZE bool bc_call_finish(eval_context_t *ctx, bc_state_t *
   raw.self = ENC_SYM_NIL;
   /* Resolve while the current frame header is still intact. */
   const bc_vchunk_t *vc = (fun == st->c->self) ? st->c : bc_ccache_lookup_hit(fun);
-  if (!vc) vc = bc_resolve_callee(ctx, st, fun, &raw);
+  if (!vc) {
+    vc = bc_resolve_chunk(fun, NULL, &raw);
+  }
   if (is_tail || is_dyn) {
     move_down(dst, st->sp - argc, argc);
   }
@@ -1725,9 +1823,15 @@ static BC_COLD BC_OPT_SIZE bool bc_call_finish(eval_context_t *ctx, bc_state_t *
     if (BC_LIKELY(vc != NULL)) {
       nsp = push_frame_v(ctx, fun, vc, b, argc, ret_pc, caller_fp, caller_hdr);
       new_hdr = b + vc->nlocals;
+      /* A tail call copies the return link, and resolving fun may have
+         evicted a RAM caller: trust only above new_hdr. */
+      if (!bc_ctx_current(ctx) || (is_tail && cur_hdr < ctx->bc_floor)) {
+        bc_trust_from(ctx, new_hdr);
+      }
     } else {
       nsp = push_frame(ctx, fun, &raw, b, argc, ret_pc, caller_fp, caller_hdr);
       new_hdr = b + raw.nlocals;
+      bc_ctx_set_epoch(ctx, 0);
     }
     if (BC_UNLIKELY(--st->budget == 0)) {
       if (BC_LIKELY(lbm_eval_quota_remaining())) {
@@ -1805,9 +1909,13 @@ static BC_COLD BC_OPT_SIZE bool bc_return_slow(eval_context_t *ctx, bc_state_t *
   st->sp = st->L;
   *st->sp++ = r;
   lbm_value *K = ctx->K.data;
+  bool stale_link = (lbm_uint)(hptr - K) < ctx->bc_floor;
   st->L = K + c_fp;
   const bc_vchunk_t *nc = bc_resolve_frame(ctx, st->sp, c_fp, c_hdr, ret_pc);
   if (BC_LIKELY(nc != NULL)) {
+    /* The caller has been verified at ret_pc: from here on its own
+       return link is the one to check. */
+    if (stale_link || !bc_ctx_current(ctx)) bc_trust_from(ctx, c_hdr);
     st->c  = nc;
     st->ip = nc->code + ret_pc;
     return true;
@@ -1856,6 +1964,12 @@ static BC_OPT_VM void bc_run_fast(eval_context_t *ctx, const bc_vchunk_t *c,
     BC_OPCODE_LIST
 #undef BC_OP
   };
+  /* With stale frames below the floor RETURN goes through a check
+     first. The table entry is switched, so RETURN costs nothing more
+     otherwise. */
+#define BC_SET_RETURN() \
+  (dispatch_tbl[LBM_BC_RETURN] = ctx->bc_dirty ? &&lbl_bc_return_dirty : &&lbl_LBM_BC_RETURN)
+  BC_SET_RETURN();
   const void *const *disp = dispatch_tbl;
   __asm__ ("" : "+r"(disp));
 #if defined(__arm__) && defined(__GNUC__) && !defined(__clang__)
@@ -1879,6 +1993,7 @@ static BC_OPT_VM void bc_run_fast(eval_context_t *ctx, const bc_vchunk_t *c,
 #define NEXT        goto do_next
 #define NEXT_ADV(n) do { ip += (n); goto do_next; } while (0)
 #define COLD_NEXT   goto do_next
+#define BC_SET_RETURN() ((void)0)
 #endif
 
 #define IX(p)       ((lbm_uint)((p) - K_base))
@@ -2023,14 +2138,10 @@ do_next:
 #ifndef LBM64
       if (BC_LIKELY(BC_IS_RAM_F32(dv) && BC_BOTH_F32(k1, k2))) {
         uint32_t d_ix = lbm_dec_ptr(dv);
-        float fd;
-        uint32_t bd = (uint32_t)heap_ram[d_ix].car;
-        memcpy(&fd, &bd, sizeof(float));
+        float fd = bc_bits_to_f32((uint32_t)heap_ram[d_ix].car);
         float prod = fd * bc_dec_f32(k1);
         float res  = prod + bc_dec_f32(k2);
-        uint32_t bres;
-        memcpy(&bres, &res, sizeof(uint32_t));
-        heap_ram[d_ix].car = bres;
+        heap_ram[d_ix].car = bc_f32_to_bits(res);
         NEXT_ADV(3);
       }
 #else
@@ -2051,14 +2162,10 @@ do_next:
 #ifndef LBM64
       if (BC_LIKELY(BC_IS_RAM_F32(dv) && BC_BOTH_F32(a, b))) {
         uint32_t d_ix = lbm_dec_ptr(dv);
-        float fd;
-        uint32_t bd = (uint32_t)heap_ram[d_ix].car;
-        memcpy(&fd, &bd, sizeof(float));
+        float fd = bc_bits_to_f32((uint32_t)heap_ram[d_ix].car);
         float prod = bc_dec_f32(a) * bc_dec_f32(b);
         float res  = fd + prod;
-        uint32_t bres;
-        memcpy(&bres, &res, sizeof(uint32_t));
-        heap_ram[d_ix].car = bres;
+        heap_ram[d_ix].car = bc_f32_to_bits(res);
         NEXT_ADV(1);
       }
 #else
@@ -2458,6 +2565,9 @@ do_next:
     }
 
     CASE(LBM_BC_RETURN) {
+#ifndef BC_THREADED
+      if (BC_UNLIKELY(ctx->bc_dirty) && IX(HDR_PTR) < ctx->bc_floor) goto do_return_slow;
+#endif
       lbm_value r = sp[-1];
       lbm_value *hptr = HDR_PTR;
       lbm_value caller_hdr = hptr[HDR_CALLER_HDR];
@@ -2479,9 +2589,7 @@ do_next:
           NEXT;
         }
       }
-      PACK_ST();
-      if (BC_LIKELY(bc_return_slow(ctx, &st))) goto do_unpack_next;
-      return;
+      goto do_return_slow;
     }
 
     CASE(LBM_BC_TAIL_CALL_GLOBAL) {
@@ -2794,7 +2902,7 @@ do_next:
           data[idx] = (uint8_t)lbm_dec_i(a[2]);
           a[0] = ENC_SYM_TRUE;
           sp = a + 1;
-          if (BC_UNLIKELY(bc_ram_code_bloom != 0u && data != bc_safe_buf_data)) {
+          if (BC_UNLIKELY(bc_ram_bloom != 0u && data != bc_safe_buf_data)) {
             ip += 2;
             buf_chk_data = data;
             goto do_bufset_ram_check;
@@ -2815,7 +2923,7 @@ do_next:
           bc_wr_u16_be(data + idx, (uint16_t)lbm_dec_i(a[2]));
           a[0] = ENC_SYM_TRUE;
           sp = a + 1;
-          if (BC_UNLIKELY(bc_ram_code_bloom != 0u && data != bc_safe_buf_data)) {
+          if (BC_UNLIKELY(bc_ram_bloom != 0u && data != bc_safe_buf_data)) {
             ip += 2;
             buf_chk_data = data;
             goto do_bufset_ram_check;
@@ -2916,8 +3024,18 @@ do_next:
     }
   }
 
+#ifdef BC_THREADED
+lbl_bc_return_dirty:
+  if (IX(HDR_PTR) >= ctx->bc_floor) goto lbl_LBM_BC_RETURN;
+#endif
+do_return_slow:
+  PACK_ST();
+  if (BC_LIKELY(bc_return_slow(ctx, &st))) goto do_unpack_next;
+  return;
+
 do_unpack_next:
   UNPACK_ST();
+  BC_SET_RETURN();
   COLD_NEXT;
 
 do_arith_stack_slow:
@@ -3074,6 +3192,7 @@ do_budget_check:
 #undef BC_ENC_HDR
 #undef BC_IP_BARRIER
 #undef RD_U8
+#undef BC_SET_RETURN
 #undef RD_I8
 #undef RD_U16
 #undef RD_I16
@@ -3264,6 +3383,8 @@ static BC_NOINLINE BC_OPT_SIZE bool chk_call_ext(bc_chk_t *s, extension_fptr fn,
                                                  lbm_value sym, lbm_uint argc) {
   eval_context_t *ctx = s->ctx;
   ctx->K.sp = chk_ix(s, s->sp);
+  bool pure = lbm_extension_is_pure(SYMBOL_IX(lbm_dec_sym(sym)));
+  if (!pure) lbm_bc_mutation_unknown();
   lbm_value res = call_with_gc(fn, s->sp - argc, argc, sym);
   s->sp -= argc;
   if (lbm_eval_handle_blocking_extension()) {
@@ -3271,8 +3392,9 @@ static BC_NOINLINE BC_OPT_SIZE bool chk_call_ext(bc_chk_t *s, extension_fptr fn,
     ctx->K.sp = push_exit_record(ctx, chk_ix(s, s->sp), chk_pc(s), fp, hdr, LBM_BC_RESUME);
     return false;
   }
-  if (!lbm_extension_is_pure(SYMBOL_IX(lbm_dec_sym(sym)))) {
-    bc_invalidate(false);
+  if (!pure) {
+    bc_gcache_flush();
+    bc_checked_epoch++;
     chk_reload_cur(s);
   }
   chk_push(s, res);
@@ -3502,7 +3624,8 @@ static BC_NOINLINE BC_OPT_SIZE void bc_run_checked_loop(bc_chk_t *s) {
         lbm_value res = call_with_gc(fundamental_table[ix], s->sp - argc, argc, sym);
         s->sp -= argc;
         if (!fundamental_is_pure(ix, argc)) {
-          bc_invalidate(false);
+          bc_gcache_flush();
+          bc_checked_epoch++;
           chk_reload_cur(s);
         }
         chk_push(s, res);
@@ -3577,7 +3700,12 @@ static BC_NOINLINE BC_OPT_SIZE void bc_run_checked_loop(bc_chk_t *s) {
       lbm_uint ix = (op == LBM_BC_BNOT) ? SYMBOL_IX(SYM_BITWISE_NOT)
                   : (op == LBM_BC_CAR)  ? SYMBOL_IX(SYM_CAR) : SYMBOL_IX(SYM_CDR);
       chk_need(s, 1u);
-      s->sp[-1] = bc_unop_fund_slow(ctx, s->sp, ix);
+      lbm_value v = s->sp[-1];
+      if (op != LBM_BC_BNOT && lbm_is_cons(v)) {
+        s->sp[-1] = (op == LBM_BC_CAR) ? lbm_car(v) : lbm_cdr(v);
+      } else {
+        s->sp[-1] = bc_unop_fund_slow(ctx, s->sp, ix);
+      }
     } continue;
     case LBM_BC_NOT:  chk_need(s, 1u); s->sp[-1] = BC_BOOL(lbm_is_symbol_nil(s->sp[-1])); continue;
     case LBM_BC_CONS: chk_need(s, 2u); s->sp[-2] = bc_cons_slow(ctx, s->sp); s->sp--; continue;
@@ -3739,6 +3867,8 @@ static BC_NOINLINE BC_OPT_SIZE void bc_run_checked_loop(bc_chk_t *s) {
 static BC_NOINLINE BC_OPT_SIZE void bc_run_checked(eval_context_t *ctx,
                                                    lbm_uint fp0, lbm_uint hdr0, lbm_uint pc0) {
   bc_chk_t s;
+  /* Frames written here are not known to be good for the fast VM. */
+  bc_ctx_set_epoch(ctx, 0);
   s.ctx     = ctx;
   s.sp      = ctx->K.data + ctx->K.sp;
   s.kend    = ctx->K.data + ctx->K.size;
@@ -3753,16 +3883,29 @@ static BC_NOINLINE BC_OPT_SIZE void bc_run_checked(eval_context_t *ctx,
 /****************************************************/
 /* Entry points                                      */
 
-static BC_OPT_SIZE void bc_dispatch_entry(eval_context_t *ctx, lbm_uint fp0, lbm_uint hdr0, lbm_uint pc0) {
-  bc_invalidate(true);
+/* Resume the frame (fp0, hdr0) at pc0 from the exit record that was
+   at rec on the stack. */
+static BC_OPT_SIZE void bc_dispatch_entry(eval_context_t *ctx, lbm_uint fp0, lbm_uint hdr0,
+                                          lbm_uint pc0, lbm_uint rec) {
+  bc_entry_sync();
   if (BC_UNLIKELY(fp0 > hdr0 || hdr0 > ctx->K.sp ||
                   ctx->K.sp - hdr0 < FRAME_HDR_SIZE)) {
     bc_malformed(ctx, ctx->K.sp, ENC_SYM_NIL);
   }
-  /* The code may have changed while the VM was left: the frame is
-     verified again where it is resumed, at pc 0 as anywhere else. */
-  const bc_vchunk_t *vc = bc_resolve_frame(ctx, ctx->K.data + ctx->K.sp, fp0, hdr0, pc0);
+  bool trusted = bc_ctx_current(ctx) && rec >= ctx->bc_floor;
+  const bc_vchunk_t *vc;
+  if (trusted) {
+    /* The fast VM wrote the record for the code that is cached. */
+    vc = bc_ccache_lookup_hit(ctx->K.data[hdr0 + HDR_CHUNK]);
+    if (BC_LIKELY(vc && vc->nlocals == hdr0 - fp0 && hdr0 + vc->frame_need < ctx->K.size)) {
+      bc_run_fast(ctx, vc, fp0, pc0);
+      return;
+    }
+  }
+  /* Verify the frame where it is resumed, at pc 0 as anywhere else. */
+  vc = bc_resolve_frame(ctx, ctx->K.data + ctx->K.sp, fp0, hdr0, pc0);
   if (BC_LIKELY(vc != NULL)) {
+    if (!trusted || !bc_ctx_current(ctx)) bc_trust_from(ctx, hdr0);
     bc_run_fast(ctx, vc, fp0, pc0);
   } else {
     bc_run_checked(ctx, fp0, hdr0, pc0);
@@ -3770,20 +3913,34 @@ static BC_OPT_SIZE void bc_dispatch_entry(eval_context_t *ctx, lbm_uint fp0, lbm
 }
 
 BC_OPT_SIZE void lbm_bc_enter(eval_context_t *ctx, lbm_uint argc) {
-  bc_invalidate(true);
+  bc_entry_sync();
   lbm_uint *K = ctx->K.data;
   lbm_uint base = ctx->K.sp - argc - 1u;
   lbm_value fun = K[base];
   bc_chunk_t raw;
-  bc_vchunk_t *vc = bc_resolve_chunk(fun, NULL, &raw);
-  if (BC_UNLIKELY(raw.self == ENC_SYM_NIL)) {
-    lbm_set_error_reason((char*)bc_error_str_malformed);
-    lbm_eval_error(ENC_SYM_EERROR, fun);
+  const bc_vchunk_t *vc = bc_ccache_lookup_hit(fun);
+  if (!vc) {
+    vc = bc_resolve_chunk(fun, NULL, &raw);
+    if (BC_UNLIKELY(raw.self == ENC_SYM_NIL)) {
+      lbm_set_error_reason((char*)bc_error_str_malformed);
+      lbm_eval_error(ENC_SYM_EERROR, fun);
+    }
   }
   move_down(&K[base], &K[base + 1], argc);
-  ctx->K.sp = push_frame(ctx, fun, &raw, base, argc,
-                         lbm_enc_u(0), lbm_enc_u(0), ENC_SYM_NIL);
   if (BC_LIKELY(vc != NULL)) {
+    ctx->K.sp = push_frame_v(ctx, fun, vc, base, argc,
+                             lbm_enc_u(0), lbm_enc_u(0), ENC_SYM_NIL);
+  } else {
+    ctx->K.sp = push_frame(ctx, fun, &raw, base, argc,
+                           lbm_enc_u(0), lbm_enc_u(0), ENC_SYM_NIL);
+  }
+  if (BC_LIKELY(vc != NULL)) {
+    /* Everything from base up is new. */
+    if (!bc_ctx_current(ctx) || base < ctx->bc_floor) {
+      ctx->bc_floor = base;
+      ctx->bc_dirty = false;
+      bc_ctx_set_epoch(ctx, bc_epoch);
+    }
     bc_run_fast(ctx, vc, base, 0);
   } else {
     bc_run_checked(ctx, base, base + raw.nlocals, 0);
@@ -3800,7 +3957,7 @@ static BC_OPT_SIZE void pop_exit_record(eval_context_t *ctx, lbm_uint *pc, lbm_u
 BC_OPT_SIZE void lbm_bc_cont_continue(eval_context_t *ctx) {
   lbm_uint pc, fp, hdr;
   pop_exit_record(ctx, &pc, &fp, &hdr);
-  bc_dispatch_entry(ctx, fp, hdr, pc);
+  bc_dispatch_entry(ctx, fp, hdr, pc, ctx->K.sp);
 }
 
 BC_OPT_SIZE void lbm_bc_cont_resume(eval_context_t *ctx) {
@@ -3808,7 +3965,7 @@ BC_OPT_SIZE void lbm_bc_cont_resume(eval_context_t *ctx) {
   pop_exit_record(ctx, &pc, &fp, &hdr);
   if (ctx->K.sp >= ctx->K.size) lbm_eval_error(ENC_SYM_STACK_ERROR, ENC_SYM_NIL);
   ctx->K.data[ctx->K.sp++] = ctx->r;
-  bc_dispatch_entry(ctx, fp, hdr, pc);
+  bc_dispatch_entry(ctx, fp, hdr, pc, ctx->K.sp - 1u);
 }
 
 #else

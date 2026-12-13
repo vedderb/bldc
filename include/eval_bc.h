@@ -17,7 +17,8 @@
 
 /** \file eval_bc.h
  *
- * Bytecode VM entry points, called from eval_cps.c only.
+ * Bytecode VM entry points, called from eval_cps.c, and the write
+ * barrier that keeps the VM's cache of verified RAM bytecode valid.
  * See eval_cps_internal.h for the rules on calling into the evaluator.
  */
 
@@ -47,6 +48,48 @@ void lbm_bc_cont_resume(eval_context_t *ctx);
 /** The heap has been swept: forget the cached chunks whose bytecode
  *  object was freed. Called by the GC of the evaluator. */
 void lbm_bc_gc_done(void);
+
+/** The stack of ctx was replaced or cut by a continuation: none of the
+ *  VM frames on it are trusted any more. */
+static inline void lbm_bc_stack_replaced(eval_context_t *ctx) {
+  ctx->bc_epoch[0] = 0;
+  ctx->bc_epoch[1] = 0;
+}
+
+/* Write barrier.
+ *
+ * The VM keeps verified RAM bytecode in a cache and runs it without
+ * checks. Code that changes heap cells or array data, while the
+ * evaluator runs, reports it here. Writes through lbm_dec_array_rw()
+ * are reported by it. Extensions not registered with
+ * lbm_add_pure_extension() are assumed to change anything. */
+
+/** The data of an array is about to change or be freed. */
+void lbm_bc_data_written(const void *data);
+
+/** The car or cdr of the cons cell is about to change. */
+void lbm_bc_cell_written(lbm_value cell);
+
+/** Anything in RAM may have changed. */
+void lbm_bc_mutation_unknown(void);
+
+/** A context was unblocked from outside the evaluator. The code that
+ *  did so may have written arrays before: the VM forgets its RAM
+ *  chunks before it runs again. May be called from any thread. */
+void lbm_bc_unblocked(void);
+
+/** Forget all cached bytecode, flash included: the heap, the constant
+ *  heap or the image is being set up again. */
+void lbm_bc_flush_all(void);
+
+#else
+
+#define lbm_bc_stack_replaced(ctx) ((void)(ctx))
+#define lbm_bc_data_written(data)  ((void)(data))
+#define lbm_bc_cell_written(cell)  ((void)(cell))
+#define lbm_bc_mutation_unknown()  ((void)0)
+#define lbm_bc_unblocked()         ((void)0)
+#define lbm_bc_flush_all()         ((void)0)
 
 #endif
 #endif

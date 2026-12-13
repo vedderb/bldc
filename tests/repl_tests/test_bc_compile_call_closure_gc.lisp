@@ -1,4 +1,4 @@
-; repl-args: -M 16384
+; repl-args: -M 32768
 ; The built-in compiler needs more lbm_memory for these functions than the default 10 KB.
 ; Compiled code calling an interpreted closure: the evaluator binds the
 ; arguments while the argument list is no longer on the stack. If GC

@@ -21,6 +21,7 @@
 #include <env.h>
 #include <lbm_flat_value.h>
 #include <eval_cps.h>
+#include <eval_bc.h>
 #include <extensions.h>
 
 #ifndef DEBUG
@@ -1181,6 +1182,7 @@ void lbm_image_init(uint32_t* image_mem_address,
 }
 
 void lbm_image_create(char *version_str) {
+  lbm_bc_flush_all();
   write_u32(IMAGE_INITIALIZED, &write_index, DOWNWARDS);
   if (version_str) {
     write_u32(VERSION_ENTRY, &write_index, DOWNWARDS);
@@ -1190,6 +1192,7 @@ void lbm_image_create(char *version_str) {
 
 
 bool lbm_image_boot(void) {
+  lbm_bc_flush_all();
   //process image
   int32_t pos = (int32_t)image_size-1;
   last_const_heap_ix = 0;

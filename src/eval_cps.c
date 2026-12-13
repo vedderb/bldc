@@ -87,9 +87,7 @@
 #include "platform_timestamp.h"
 #include "lbm_flat_value.h"
 #include "eval_cps_internal.h"
-#ifdef LBM_USE_BYTECODE
 #include "eval_bc.h"
-#endif
 
 #include <setjmp.h>
 #include <stdarg.h>
@@ -1459,6 +1457,12 @@ static lbm_cid lbm_create_ctx_parent(lbm_value program, lbm_value env, lbm_uint 
   ctx->row0 = -1;
   ctx->row1 = -1;
   ctx->reader_stream = ENC_SYM_NIL;
+#ifdef LBM_USE_BYTECODE
+  ctx->bc_dirty = false;
+  ctx->bc_epoch[0] = 0;
+  ctx->bc_epoch[1] = 0;
+  ctx->bc_floor = 0;
+#endif
 
   ctx->id = cid;
   ctx->parent = parent;
@@ -1548,10 +1552,12 @@ static void advance_ctx(eval_context_t *ctx) {
 }
 
 bool lbm_unblock_ctx(lbm_cid cid, lbm_flat_value_t *fv) {
+  lbm_bc_unblocked();
   return event_internal(LBM_EVENT_UNBLOCK_CTX, (lbm_uint)cid, (lbm_uint)fv->buf, fv->buf_size);
 }
 
 bool lbm_unblock_ctx_r(lbm_cid cid) {
+  lbm_bc_unblocked();
   lbm_mutex_lock(&blocking_extension_mutex);
   bool r = false;
   eval_context_t *found = NULL;
@@ -1571,6 +1577,7 @@ bool lbm_unblock_ctx_r(lbm_cid cid) {
 // unblock unboxed is also safe for rmbr:ed things.
 // TODO: What happens if we unblock and the value is "merror"
 bool lbm_unblock_ctx_unboxed(lbm_cid cid, lbm_value unboxed) {
+  lbm_bc_unblocked();
   lbm_mutex_lock(&blocking_extension_mutex);
   bool r = false;
   eval_context_t *found = NULL;
@@ -2651,6 +2658,8 @@ static lbm_value setup_cont(eval_context_t *ctx, lbm_value args) {
   lbm_array_header_t *arr = assume_array(c);
   ctx->K.sp = arr->size / sizeof(lbm_uint);
   memcpy(ctx->K.data, arr->data, arr->size);
+  // The array may have been changed: nothing on the stack is trusted.
+  lbm_bc_stack_replaced(ctx);
 
   lbm_value atomic = ctx->K.data[--ctx->K.sp];
   is_atomic = atomic ? 1 : 0;
@@ -2697,6 +2706,7 @@ static lbm_value setup_cont_sp(eval_context_t *ctx, lbm_value args) {
   if (sp > 0 && sp <= ctx->K.sp && IS_CONTINUATION(ctx->K.data[sp-1])) {
     is_atomic = atomic ? 1 : 0; // works fine with nil/true
     ctx->K.sp = sp;
+    lbm_bc_stack_replaced(ctx);
     return arg;
   } else {
     ERROR_CTX(ENC_SYM_FATAL_ERROR);
@@ -3667,6 +3677,9 @@ static void application(eval_context_t *ctx, lbm_value *fun_args, lbm_uint arg_c
 
   switch (fun_kind) {
   case SYMBOL_KIND_EXTENSION:
+#ifdef LBM_USE_BYTECODE
+    if (!lbm_extension_is_pure(SYMBOL_IX(fun_val))) lbm_bc_mutation_unknown();
+#endif
     call_fptr(extension_table[SYMBOL_IX(fun_val)].fptr, fun_args, arg_count, ctx);
     (void)handle_blocking_extension();
     break;
@@ -5505,6 +5518,7 @@ static lbm_value append(lbm_value front, lbm_value back) {
     lbm_value b = get_cadr(ql);
 
     lbm_value v = lbm_list_append(f, b);
+    lbm_bc_cell_written(get_cdr(ql));
     lbm_set_car(get_cdr(ql), v);
     return back;
   }
@@ -6179,6 +6193,8 @@ bool lbm_eval_step(int n) {
   if (setjmp(error_jmp_buf) > 0) { return false; }
 
   bool busy = false;
+  // The host may have changed anything since the last step.
+  lbm_bc_mutation_unknown();
 
   if (ctx_running) {
     busy = true;
@@ -6207,6 +6223,7 @@ bool lbm_eval_init(void) {
   queue.first = NULL;
   queue.last = NULL;
   ctx_running = NULL;
+  lbm_bc_flush_all();
 
   if (!lbm_init_env()) return false;
 
@@ -6298,6 +6315,7 @@ void lbm_run_eval(void){
           queue.first = NULL;
           queue.last = NULL;
           ctx_running = NULL;
+          lbm_bc_flush_all();
 #ifdef LBM_USE_TIME_QUOTA
           eval_time_quota = 0; // maybe timestamp here ?
 #else
@@ -6326,6 +6344,8 @@ void lbm_run_eval(void){
         eval_running = false;
         continue;
       default: // running state
+        // Code outside the evaluator may have changed anything while paused.
+        if (eval_cps_run_state == EVAL_CPS_STATE_PAUSED) lbm_bc_mutation_unknown();
         eval_cps_run_state = eval_cps_next_state;
         break;
       }
@@ -6430,6 +6450,7 @@ bool lbm_eval_init(void) {
   queue.first = NULL;
   queue.last = NULL;
   ctx_running = NULL;
+  lbm_bc_flush_all();
 
   eval_cps_run_state = EVAL_CPS_STATE_RUNNING;
   eval_cps_next_state = EVAL_CPS_STATE_RUNNING;
