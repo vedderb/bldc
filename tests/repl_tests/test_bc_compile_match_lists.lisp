@@ -21,8 +21,8 @@
 (define empty   (bc-compile empty))
 
 (define compiled
-  (and (eq (car ok-val) 'bytecode) (eq (car err-val) 'bytecode) (eq (car tl) 'bytecode)
-       (eq (car nest) 'bytecode) (eq (car empty) 'bytecode)))
+  (and (eq (type-of ok-val) 'type-bytecode) (eq (type-of err-val) 'type-bytecode) (eq (type-of tl) 'type-bytecode)
+       (eq (type-of nest) 'type-bytecode) (eq (type-of empty) 'type-bytecode)))
 
 (if (and compiled
          (eq interpreted '(5 other other other other type_error (1 2) nil no (2 3) no_match no_match empty full))

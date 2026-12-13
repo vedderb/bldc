@@ -26,8 +26,8 @@
 (define rto     (bc-compile rto))
 (define ev      (bc-compile ev))
 
-(if (and (eq (car r1) 'bytecode) (eq (car only-ev) 'bytecode) (eq (car rst) 'bytecode)
-         (eq (car rto) 'bytecode) (eq (car ev) 'bytecode)
+(if (and (eq (type-of r1) 'type-bytecode) (eq (type-of only-ev) 'type-bytecode) (eq (type-of rst) 'type-bytecode)
+         (eq (type-of rto) 'type-bytecode) (eq (type-of ev) 'type-bytecode)
          (eq interpreted '(1 (stopped 10) ((2 3) 1) 6 timeout 3))
          (eq (run) interpreted))
     (print "SUCCESS")

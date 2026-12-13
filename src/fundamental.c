@@ -27,7 +27,9 @@
 #include "fundamental.h"
 #include "lbm_defrag_mem.h"
 #include "print.h" // printable string?
+#ifdef LBM_USE_BYTECODE
 #include "eval_bc.h"
+#endif
 
 #include <stdio.h>
 #include <math.h>
@@ -214,6 +216,10 @@ bool struct_eq(lbm_value a, lbm_value b, int rlevel) {
         break;
       }
       res =  array_struct_equality(a, b, rlevel+1); break;
+    case LBM_TYPE_BYTECODE: /* fall through */
+    case LBM_TYPE_CONT_STACK:
+      // Opaque: equal only to themselves.
+      res = (a == b); break;
     }
   }
   return res;
@@ -699,7 +705,6 @@ static lbm_value fundamental_uint_to_symbol(lbm_value *args, lbm_uint nargs) {
 static lbm_value fundamental_set_car(lbm_value *args, lbm_uint nargs) {
   lbm_value res = ENC_SYM_EERROR;
   if (nargs == 2) {
-    lbm_bc_cell_written(args[0]);
     res = lbm_set_car(args[0], args[1]) ? ENC_SYM_TRUE : ENC_SYM_NIL;
   }
   return res;
@@ -708,7 +713,6 @@ static lbm_value fundamental_set_car(lbm_value *args, lbm_uint nargs) {
 static lbm_value fundamental_set_cdr(lbm_value *args, lbm_uint nargs) {
   lbm_value res = ENC_SYM_EERROR;
   if (nargs == 2) {
-    lbm_bc_cell_written(args[0]);
     res = lbm_set_cdr(args[0],args[1]) ? ENC_SYM_TRUE : ENC_SYM_NIL;
   }
   return res;
@@ -730,7 +734,6 @@ static lbm_value fundamental_set_ix(lbm_value *args, lbm_uint nargs) {
         lbm_cons_t *curr_cell = lbm_ref_cell(curr);
         lbm_value next = curr_cell->cdr;
         if (i == ix) {
-          lbm_bc_cell_written(curr);
           curr_cell->car = args[2];
           result = args[0]; // Acts as true and as itself.
           break;
@@ -748,7 +751,6 @@ static lbm_value fundamental_set_ix(lbm_value *args, lbm_uint nargs) {
       lbm_uint size = header->size / sizeof(lbm_value);
       if (index < 0) index = (int32_t)size + index;
       if ((uint32_t)index < size) {
-        lbm_bc_data_written(arrdata);
         arrdata[index] = args[2]; // value
         result = args[0];
       }  // index out of range will be eval error.
@@ -803,7 +805,6 @@ static lbm_value set_assoc(lbm_value assoc_list, lbm_value keyval) {
     lbm_cons_t *curr_cell = lbm_ref_cell(curr);
     if (struct_eq(key, lbm_car(curr_cell->car),0)) {
       if (!lbm_ptr_is_constant(curr)) {
-        lbm_bc_cell_written(curr);
         curr_cell->car = keyval;
       }
       return assoc_list;
@@ -1072,7 +1073,6 @@ static lbm_value fundamental_custom_destruct(lbm_value *args, lbm_uint nargs) {
   if (nargs == 1 && (lbm_type_of(args[0]) == LBM_TYPE_CUSTOM)) {
     lbm_uint *mem_ptr = (lbm_uint*)lbm_dec_custom(args[0]);
     if(!mem_ptr) return ENC_SYM_FATAL_ERROR;
-    lbm_bc_mutation_unknown(); // The destructor is C code
     lbm_custom_type_destroy(mem_ptr);
     lbm_value tmp = lbm_set_ptr_type(args[0], LBM_TYPE_CONS);
     lbm_set_car(tmp, ENC_SYM_NIL);
@@ -1109,6 +1109,8 @@ static lbm_value fundamental_type_of(lbm_value *args, lbm_uint nargs) {
     case LBM_TYPE_LISPARRAY: res = ENC_SYM_TYPE_LISPARRAY; break;
     case LBM_TYPE_DEFRAG_MEM: res = ENC_SYM_TYPE_DEFRAG_MEM; break;
     case LBM_TYPE_CUSTOM: res = ENC_SYM_TYPE_CUSTOM; break;
+    case LBM_TYPE_BYTECODE: res = ENC_SYM_TYPE_BYTECODE; break;
+    case LBM_TYPE_CONT_STACK: res = ENC_SYM_TYPE_CONT_STACK; break;
     }
   }
   return res;
@@ -1314,6 +1316,38 @@ static lbm_value fundamental_is_constant(lbm_value *args, lbm_uint argn) {
   return res;
 }
 
+// (bytecode code consts) or (bytecode code consts offset): a bytecode
+// object from the chunk in the byte array code (at offset) and the
+// constants in the lisp array consts (or nil).
+static lbm_value fundamental_bytecode(lbm_value *args, lbm_uint argn) {
+#ifdef LBM_USE_BYTECODE
+  if (argn < 2 || argn > 3) return ENC_SYM_TERROR;
+  if (!lbm_is_array_r(args[0])) return ENC_SYM_TERROR;
+  const lbm_value *kdata = NULL;
+  lbm_uint nconsts = 0;
+  if (!lbm_is_symbol_nil(args[1])) {
+    if (!lbm_is_lisp_array_r(args[1])) return ENC_SYM_TERROR;
+    lbm_array_header_t *kh = (lbm_array_header_t*)lbm_car(args[1]);
+    kdata = (const lbm_value*)kh->data;
+    nconsts = kh->size / sizeof(lbm_value);
+  }
+  lbm_array_header_t *h = (lbm_array_header_t*)lbm_car(args[0]);
+  lbm_uint off = 0;
+  bool has_offset = argn == 3;
+  if (has_offset) {
+    if (lbm_type_of(args[2]) != LBM_TYPE_I || lbm_dec_i(args[2]) < 0) return ENC_SYM_TERROR;
+    off = (lbm_uint)lbm_dec_i(args[2]);
+  }
+  if (off > h->size) return ENC_SYM_EERROR;
+  return lbm_bc_create((const uint8_t*)h->data + off, h->size - off, has_offset,
+                       lbm_is_constant(args[0]), kdata, nconsts);
+#else
+  (void) args;
+  (void) argn;
+  return ENC_SYM_EERROR;
+#endif
+}
+
 static lbm_value fundamental_member(lbm_value *args, lbm_uint argn) {
   lbm_value res = ENC_SYM_TERROR;
   if (argn == 2 && lbm_is_list(args[1])) {
@@ -1406,7 +1440,8 @@ const fundamental_fun fundamental_table[] =
    fundamental_array,
    fundamental_is_string,
    fundamental_is_constant,
-   fundamental_member
+   fundamental_member,
+   fundamental_bytecode
   };
 
 const lbm_uint lbm_num_fundamentals =

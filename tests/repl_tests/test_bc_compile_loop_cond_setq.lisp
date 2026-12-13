@@ -19,7 +19,7 @@
 (define lnum (bc-compile lnum))
 
 (define all-compiled
-  (and (eq (car lf) 'bytecode) (eq (car lr) 'bytecode) (eq (car lnum) 'bytecode)))
+  (and (eq (type-of lf) 'type-bytecode) (eq (type-of lr) 'type-bytecode) (eq (type-of lnum) 'type-bytecode)))
 
 (define got (list (run lf 10) (run lr 10) (lnum 20)))
 

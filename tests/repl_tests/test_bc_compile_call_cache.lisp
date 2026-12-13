@@ -24,8 +24,8 @@
 (define r3 (progn (define h h1) (f-set 5)))
 (define r4 (progn (define h h1) (f-other 5)))
 
-(if (and (eq (car f-def) 'bytecode) (eq (car f-setq) 'bytecode)
-         (eq (car f-set) 'bytecode) (eq (car f-other) 'bytecode)
+(if (and (eq (type-of f-def) 'type-bytecode) (eq (type-of f-setq) 'type-bytecode)
+         (eq (type-of f-set) 'type-bytecode) (eq (type-of f-other) 'type-bytecode)
          (= r1 213) (= r2 213) (= r3 213)
          (= r4 15) (= other 4) (= other2 4))
     (print "SUCCESS")

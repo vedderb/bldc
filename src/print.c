@@ -235,6 +235,16 @@ static int print_emit_defrag_mem(lbm_char_channel_t *chan, lbm_value v) {
   return print_emit_string(chan, "DM");
 }
 
+static int print_emit_bytecode(lbm_char_channel_t *chan, lbm_value v) {
+  (void) v;
+  return print_emit_string(chan, "~BYTECODE~");
+}
+
+static int print_emit_cont_stack(lbm_char_channel_t *chan, lbm_value v) {
+  (void) v;
+  return print_emit_string(chan, "~CONTINUATION~");
+}
+
 static int print_emit_channel(lbm_char_channel_t *chan, lbm_value v) {
   (void) v;
   return print_emit_string(chan, "~CHANNEL~");
@@ -487,6 +497,12 @@ static int lbm_print_internal(lbm_char_channel_t *chan, lbm_value v) {
       case LBM_TYPE_DEFRAG_MEM:
 	r = print_emit_defrag_mem(chan, curr);
 	break;
+      case LBM_TYPE_BYTECODE:
+        r = print_emit_bytecode(chan, curr);
+        break;
+      case LBM_TYPE_CONT_STACK:
+        r = print_emit_cont_stack(chan, curr);
+        break;
       case LBM_TYPE_LISPARRAY: {
         lbm_value cont[2] = {curr, START_ARRAY};
         int res = push_n(&print_stack, cont, 2);

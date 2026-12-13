@@ -40,6 +40,7 @@
 #include "env.h"
 #include "symrepr.h"
 #include "lbm_memory.h"
+#include "eval_bc.h"
 #include "lbm_bc_format.h"
 #include "extensions/lbm_dyn_lib.h"
 #include "extensions/bc_lite_extensions.h"
@@ -962,21 +963,12 @@ static void compile_closure(lbm_value f, lbm_value *res, const char **why) {
     put16(h + LBM_BC_HDR_MAX_STACK, c->max_stack);
     put16(h + LBM_BC_HDR_CODE_LEN, (int)(c->pc - LBM_BC_HDR_SIZE));
 
-    /* No GC can run inside an extension, so the parts are safe until returned. */
-    lbm_value code, consts = ENC_SYM_NIL;
-    bool ok = lbm_heap_allocate_array(&code, c->pc) &&
-         (c->nconsts == 0 || lbm_heap_allocate_lisp_array(&consts, c->nconsts));
-    if (ok) {
-      memcpy(((lbm_array_header_t*)lbm_car(code))->data, c->code, c->pc);
-      if (c->nconsts) memcpy(((lbm_array_header_t*)lbm_car(consts))->data, c->consts, c->nconsts * sizeof(lbm_value));
-      lbm_value l = lbm_cons(lbm_enc_i(0), ENC_SYM_NIL);
-      if (!lbm_is_symbol_merror(l)) l = lbm_cons(consts, l);
-      if (!lbm_is_symbol_merror(l)) l = lbm_cons(code, l);
-      if (!lbm_is_symbol_merror(l)) l = lbm_cons(ENC_SYM_BYTECODE, l);
-      ok = !lbm_is_symbol_merror(l);
-      if (ok) *res = l;
-    }
-    if (!ok) *why = WHY_NO_MEMORY;
+    /* No GC can run inside an extension, so the constants are safe until
+       they are copied into the object. */
+    lbm_value bc = lbm_bc_create(c->code, c->pc, false, false, c->consts, c->nconsts);
+    if (bc == ENC_SYM_MERROR) *why = WHY_NO_MEMORY;
+    else if (lbm_is_symbol(bc)) *why = "malformed bytecode";
+    else *res = bc;
   }
   lbm_free(c);
 }

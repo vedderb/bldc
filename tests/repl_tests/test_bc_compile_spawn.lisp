@@ -12,6 +12,6 @@
 (define a (recv ((? x) x)))
 (define b (recv ((? x) x)))
 
-(if (and (eq (car worker) 'bytecode) (eq (+ a b) 150000))
+(if (and (eq (type-of worker) 'type-bytecode) (eq (+ a b) 150000))
     (print "SUCCESS")
     (print "FAILURE"))

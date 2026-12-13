@@ -15,8 +15,8 @@
 (define nested (bc-compile nested))
 (define sl     (bc-compile sl))
 
-(if (and (eq (car val) 'bytecode) (eq (car none) 'bytecode) (eq (car nested) 'bytecode)
-         (eq (car sl) 'bytecode)
+(if (and (eq (type-of val) 'type-bytecode) (eq (type-of none) 'type-bytecode) (eq (type-of nested) 'type-bytecode)
+         (eq (type-of sl) 'type-bytecode)
          (eq interpreted '(2 nil exit-error exit-error 3))
          (eq (run) interpreted))
     (print "SUCCESS")

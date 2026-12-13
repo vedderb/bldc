@@ -24,9 +24,9 @@
 (define non-tail   (bc-compile non-tail))
 
 (define compiled
-  (and (eq (car sum-rest) 'bytecode) (eq (car nth-rest) 'bytecode) (eq (car assoc-rest) 'bytecode)
-       (eq (car with-var) 'bytecode) (eq (car count-down) 'bytecode) (eq (car tail-call) 'bytecode)
-       (eq (car non-tail) 'bytecode)))
+  (and (eq (type-of sum-rest) 'type-bytecode) (eq (type-of nth-rest) 'type-bytecode) (eq (type-of assoc-rest) 'type-bytecode)
+       (eq (type-of with-var) 'type-bytecode) (eq (type-of count-down) 'type-bytecode) (eq (type-of tail-call) 'type-bytecode)
+       (eq (type-of non-tail) 'type-bytecode)))
 
 (if (and compiled
          (eq interpreted '(3 10 nil b 2 (2 (x y)) (2 nil) (1) 16 (13 b) 10))

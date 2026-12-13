@@ -109,9 +109,9 @@ do
     fi
     if $const; then
         # Each compiled definition is one line: wrap it in const mode.
-        sed -i '/^(define [^ ]* (bytecode \[/{s/^/@const-start\n/;s/$/\n@const-end/}' $compiled
+        sed -i '/^(define [^ ]* (bytecode /{s/^/@const-start\n/;s/$/\n@const-end/}' $compiled
     fi
-    n=$(grep -c "(list 'bytecode\|(bytecode \[" $compiled)
+    n=$(grep -c "(define [^ ]* (bytecode " $compiled)
     compiled_functions=$((compiled_functions+n))
     if [ "$n" = "0" ]; then
         not_compiled_count=$((not_compiled_count+1))

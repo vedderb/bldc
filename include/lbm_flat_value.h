@@ -44,11 +44,16 @@ typedef struct {
 #define S_LBM_ARRAY       0x0D
 #define S_I56_VALUE       0x0E
 #define S_U56_VALUE       0x0F
-#define S_CONSTANT_REF    0x10
+#define S_CONSTANT_REF    0x10 // Images only
+#define S_BYTECODE        0x11 // [mode:u8][nconsts:u32][chunk][nconsts values]
 #define S_LBM_LISP_ARRAY  0x1F
 
 #define S_SHARED          0x20
 #define S_REF             0x21
+
+// S_BYTECODE chunk modes
+#define S_BYTECODE_INLINE 0x00 // [nbytes:u32][chunk header and code]
+#define S_BYTECODE_REF    0x01 // [chunk address:lbm_uint][nbytes:u32], images only
 
 
 // Maximum number of recursive calls
@@ -100,4 +105,9 @@ int lbm_get_max_flatten_depth(void);
  */
 bool lbm_unflatten_value(lbm_flat_value_t *v, lbm_value *res);
 bool lbm_unflatten_value_sharing(sharing_table *st, lbm_uint *target_map, lbm_flat_value_t *v, lbm_value *res);
+/** Unflatten a value from an image. Images are trusted: they may refer
+ *  to the constant heap (S_CONSTANT_REF, S_BYTECODE_REF), which other
+ *  flat values may not. st and target_map may be NULL.
+ */
+bool lbm_unflatten_value_image(sharing_table *st, lbm_uint *target_map, lbm_flat_value_t *v, lbm_value *res);
 #endif

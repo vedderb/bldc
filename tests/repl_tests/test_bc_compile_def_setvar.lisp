@@ -13,7 +13,7 @@
 (define setvl (bc-compile setvl))
 (define setvc-c (bc-compile setvc))
 
-(if (and (eq (car defg) 'bytecode) (eq (car setvg) 'bytecode) (eq (car setvl) 'bytecode)
+(if (and (eq (type-of defg) 'type-bytecode) (eq (type-of setvg) 'type-bytecode) (eq (type-of setvl) 'type-bytecode)
          (eq setvc-c setvc)
          (eq (bc-compile-reason setvc) "uses eval/setvar/rest-args")
          (= (defg 4) 4) (= h 4)

@@ -23,8 +23,8 @@
 (define logic (bc-compile logic))
 
 (define compiled
-  (and (eq (car add3) 'bytecode) (eq (car fact) 'bytecode) (eq (car fib) 'bytecode)
-       (eq (car sel) 'bytecode) (eq (car lets) 'bytecode) (eq (car logic) 'bytecode)))
+  (and (eq (type-of add3) 'type-bytecode) (eq (type-of fact) 'type-bytecode) (eq (type-of fib) 'type-bytecode)
+       (eq (type-of sel) 'type-bytecode) (eq (type-of lets) 'type-bytecode) (eq (type-of logic) 'type-bytecode)))
 
 (if (and compiled
          (eq (add3 1 2 3) r-add3)

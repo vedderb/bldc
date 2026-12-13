@@ -29,6 +29,8 @@
 #include "lbm_defines.h"
 #include "lbm_channel.h"
 #include "lbm_image.h"
+#include "lbm_bc_format.h"
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -254,6 +256,41 @@ typedef struct {
   lbm_uint *data;
   uint32_t index;         // Limits arrays to max 2^32-1 elements.
 } lbm_array_header_extended_t;
+
+/* Flags of a bytecode object, besides LBM_BC_FLAG_REST_ARGS from the
+   chunk header. */
+#define LBM_BC_FLAG_VERIFIED   0x02u  // Proven by the verifier, runs in the fast VM
+#define LBM_BC_FLAG_OWNS_CODE  0x80u  // The code bytes follow the constants in the block
+
+/** A bytecode object (LBM_TYPE_BYTECODE), immutable once created. The
+ *  heap cell points to one lbm_malloc block (or, in the constant heap,
+ *  to a header written to flash) holding this header, the constants and,
+ *  when LBM_BC_FLAG_OWNS_CODE is set, the code. Otherwise the code is
+ *  borrowed from the constant heap. The first three fields are those of
+ *  lbm_array_header_extended_t, so the GC marks the constants as it
+ *  marks a lisp array.
+ */
+typedef struct {
+  lbm_uint        size;       // nconsts * sizeof(lbm_value)
+  lbm_value      *consts;     // NULL when size == 0
+  uint32_t        index;      // GC bookkeeping, 0 in the constant heap
+  uint8_t         nparams;
+  uint8_t         nlocals;
+  uint8_t         frame_need; // FRAME_HDR_SIZE + verified max stack, or FRAME_HDR_SIZE
+  uint8_t         flags;      // LBM_BC_FLAG_*
+  const uint8_t  *code;       // First instruction, the chunk header is at code - LBM_BC_HDR_SIZE
+} lbm_bc_t;
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(offsetof(lbm_bc_t, size) == offsetof(lbm_array_header_extended_t, size),
+               "lbm_bc_t size must match lbm_array_header_extended_t");
+_Static_assert(offsetof(lbm_bc_t, consts) == offsetof(lbm_array_header_extended_t, data),
+               "lbm_bc_t consts must match lbm_array_header_extended_t data");
+_Static_assert(offsetof(lbm_bc_t, index) == offsetof(lbm_array_header_extended_t, index),
+               "lbm_bc_t index must match lbm_array_header_extended_t");
+_Static_assert(sizeof(lbm_bc_t) % sizeof(lbm_uint) == 0,
+               "lbm_bc_t must be a whole number of words");
+#endif
 
 /** Lock GC mutex
  *  Locks a mutex during GC marking when using the pointer reversal algorithm.
@@ -960,6 +997,20 @@ static inline bool lbm_is_lisp_array_rw(lbm_value x) {
   return( (lbm_type_of(x) == LBM_TYPE_LISPARRAY) && !(x & LBM_PTR_TO_CONSTANT_BIT));
 }
 
+/** Check if value is a bytecode object, in RAM or in the constant heap. */
+static inline bool lbm_is_bytecode(lbm_value x) {
+  return (lbm_type_of(x) & LBM_PTR_TO_CONSTANT_MASK) == LBM_TYPE_BYTECODE;
+}
+
+/** Check if value is a RAM object whose data is an array of values that
+ *  the GC marks: a lisp array, a bytecode object or a continuation stack. */
+static inline bool lbm_is_ptr_array_rw(lbm_value x) {
+  lbm_type t = lbm_type_of(x);
+  return (t == LBM_TYPE_LISPARRAY ||
+          t == LBM_TYPE_BYTECODE ||
+          t == LBM_TYPE_CONT_STACK);
+}
+
 
 static inline bool lbm_is_channel(lbm_value x) {
   return (lbm_type_of(x) == LBM_TYPE_CHANNEL &&
@@ -1045,6 +1096,17 @@ static inline bool lbm_is_error(lbm_value v){
 static inline lbm_cons_t* lbm_ref_cell(lbm_value addr) {
   return &lbm_dec_heap(addr)[lbm_dec_ptr(addr)];
   //return &lbm_heap_state.heap[lbm_dec_ptr(addr)];
+}
+
+/** The bytecode object x refers to. x must be a bytecode object. */
+static inline lbm_bc_t *lbm_dec_bytecode(lbm_value x) {
+  return (lbm_bc_t*)lbm_ref_cell(x)->car;
+}
+
+/** Number of instruction bytes of a bytecode object, from the chunk header. */
+static inline lbm_uint lbm_bc_code_len(const lbm_bc_t *bc) {
+  const uint8_t *h = bc->code - LBM_BC_HDR_SIZE;
+  return (lbm_uint)h[LBM_BC_HDR_CODE_LEN] | ((lbm_uint)h[LBM_BC_HDR_CODE_LEN + 1] << 8);
 }
 
 /** Update the value stored in the car field of a heap cell.

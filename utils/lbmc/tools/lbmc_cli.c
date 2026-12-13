@@ -22,7 +22,7 @@
   parser (no LispBM runtime involved) and writes the program back out
   with every compilable function definition replaced by
 
-      (define name (bytecode [ ...code bytes... ] [| ...constants... |]))
+      (define name (bytecode [ ...code bytes... ] [| ...constants... |] 0))
 
   Forms that are not compiled are copied verbatim from the source.
 
@@ -34,16 +34,17 @@
     -o base     split output: base.lisp (Lisp) + base.lbc (binary code).
                 The Lisp file imports the binary and refers to chunks in it:
                   (import "base.lbc" 'base-bc)
-                  (define f (list 'bytecode base-bc [| consts |] offset))
+                  (define f (bytecode base-bc [| consts |] offset))
     -i path     path used in the import form (default: base.lbc)
     -s sym      symbol the binary is bound to (default: <basename>-bc)
     -t bytes    in split mode, keep functions whose code is at most this
-                many bytes inline as (bytecode [...] ...) literals
+                many bytes inline as (bytecode [...] ...) calls
                 (default 0: everything goes to the .lbc file)
 
   The parser handles the subset needed for testing: lists, {} blocks,
   quote ('), strings, numbers, symbols, byte-array literals [...] and
-  ; comments. Anything else is a parse error.
+  ; comments. A form with quasiquotation (` , ,@) is read but not
+  compiled, as VESC Tool does. Anything else is a parse error.
 */
 
 #include <stdio.h>
@@ -78,6 +79,7 @@ typedef struct {
   const char *err;
   unsigned int err_line;   /* position the error refers to */
   unsigned int err_col;
+  const struct node_s *quasi; /* first quasiquotation in the form being read */
 } parser_t;
 
 static node_t *new_node(lbmc_kind_t k) {
@@ -157,11 +159,15 @@ static node_t *parse(parser_t *p) {
   if (ch == -1) { p->err = "unexpected end of input"; return NULL; }
   if (ch == '(') n = parse_seq(p, NULL);
   else if (ch == '{') n = parse_seq(p, "progn");
-  else if (ch == '\'') {
+  else if (ch == '\'' || ch == '`' || ch == ',') {
     adv(p);
+    if (ch == ',' && peek(p) == '@') adv(p);
+    n = new_node(LBMC_NODE_LIST);
+    /* lbmc does not expand quasiquotation as the reader does, so the
+       form is only passed through. */
+    if (ch != '\'' && !p->quasi) p->quasi = n;
     node_t *q = parse(p);
     if (!q) return NULL;
-    n = new_node(LBMC_NODE_LIST);
     node_t *h = new_node(LBMC_NODE_SYMBOL);
     h->name = "quote"; h->name_len = 5; h->src = "quote"; h->src_len = 5;
     add_elem(n, h);
@@ -381,13 +387,12 @@ static void print_consts(sink_t *s) {
 static bool sk_end(void *o, const uint8_t *code, size_t len) {
   sink_t *s = (sink_t*)o;
   if (s->lbc && len > s->inline_max) {
-    /* The bytecode object must hold the imported array itself, so it is
-       built with list rather than written as a (self-evaluating)
-       (bytecode ...) literal. */
+    /* The chunk is a slice of the imported array. When the array is
+       constant, the bytecode object borrows its code from it. */
     size_t offset = s->lbc_pos;
     if (fwrite(code, 1, len, s->lbc) != len) return false;
     s->lbc_pos += len;
-    fprintf(s->out, "(define %s (list 'bytecode %s ", s->name, s->code_sym);
+    fprintf(s->out, "(define %s (bytecode %s ", s->name, s->code_sym);
     print_consts(s);
     fprintf(s->out, " %lu))\n", (unsigned long)offset);
   } else {
@@ -510,13 +515,15 @@ int main(int argc, char **argv) {
   fclose(f);
 
   /* Parse everything first: on a parse error no output is produced. */
-  parser_t p = { text, (size_t)sz, 0, 1, 1, NULL, 0, 0 };
+  parser_t p = { text, (size_t)sz, 0, 1, 1, NULL, 0, 0, NULL };
   node_t **forms = NULL;
+  const node_t **quasi = NULL;
   size_t nforms = 0;
   for (;;) {
     skip_ws(&p);
     if (peek(&p) == -1) break;
     unsigned int fl = p.line, fc = p.col;
+    p.quasi = NULL;
     node_t *form = parse(&p);
     if (!form) {
       if (!p.err_line) { p.err_line = p.line; p.err_col = p.col; }
@@ -525,7 +532,9 @@ int main(int argc, char **argv) {
       return 1;
     }
     forms = (node_t**)realloc(forms, (nforms + 1) * sizeof(node_t*));
-    if (!forms) { fprintf(stderr, "out of memory\n"); return 1; }
+    quasi = (const node_t**)realloc(quasi, (nforms + 1) * sizeof(node_t*));
+    if (!forms || !quasi) { fprintf(stderr, "out of memory\n"); return 1; }
+    quasi[nforms] = p.quasi;
     forms[nforms++] = form;
   }
 
@@ -568,6 +577,10 @@ int main(int argc, char **argv) {
   for (size_t fi = 0; fi < nforms; fi ++) {
     node_t *form = forms[fi];
     note_macros(&fe, form);
+    if (quasi[fi]) {
+      sk_passthrough(&sink, form, LBMC_UNSUPPORTED_FORM, (lbmc_node)quasi[fi]);
+      continue;
+    }
     lbmc_reason_t r = compile_thread(&api, &fe, form, &sk, &sink, &env);
     if (r == LBMC_NOT_A_FUNCTION) r = lbmc_compile_toplevel(&api, &fe, form, &sk, &sink, &env);
     if (r == LBMC_OK) compiled ++;

@@ -12,7 +12,7 @@
 (define still (bc-compile still))
 (define moves (bc-compile moves))
 
-(if (and (eq (car still) 'bytecode) (eq (car moves) 'bytecode)
+(if (and (eq (type-of still) 'type-bytecode) (eq (type-of moves) 'type-bytecode)
          (still 5000000) (not (moves 5000000)))
     (print "SUCCESS")
     (print "FAILURE"))

@@ -14,6 +14,6 @@
 (start 15)
 (sleep 0.1)
 
-(if (and (eq (car start) 'bytecode) (eq before '(5 3)) (= n 20))
+(if (and (eq (type-of start) 'type-bytecode) (eq before '(5 3)) (= n 20))
     (print "SUCCESS")
     (print "FAILURE"))

@@ -157,6 +157,8 @@ special_sym const special_symbols[] =  {
   {"type-lisparray"   , SYM_TYPE_LISPARRAY},
   {"type-dm"          , SYM_TYPE_DEFRAG_MEM},
   {"type-custom"      , SYM_TYPE_CUSTOM},
+  {"type-bytecode"    , SYM_TYPE_BYTECODE},
+  {"type-cont-stack"  , SYM_TYPE_CONT_STACK},
 
   // Fundamental operations
   {"+"                , SYM_ADD},

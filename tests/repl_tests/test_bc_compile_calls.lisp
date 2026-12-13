@@ -18,7 +18,7 @@
 
 (define uses-compiled (lambda (x) (sq (+ x 1))))  ; closure -> compiled
 
-(if (and (eq (car via-closure) 'bytecode) (eq (car count-up) 'bytecode)
+(if (and (eq (type-of via-closure) 'type-bytecode) (eq (type-of count-up) 'type-bytecode)
          (eq (via-closure 4) 17)
          (eq (uses-compiled 2) 9)
          (eq (higher sq '(1 2 3)) '(1 4 9))

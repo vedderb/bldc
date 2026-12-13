@@ -110,10 +110,10 @@ do
     fi
     if $const; then
         # Each compiled definition is one line: wrap it in const mode.
-        sed -i '/^(define [^ ]* (bytecode \[/{s/^/@const-start\n/;s/$/\n@const-end/}' $compiled
+        sed -i '/^(define [^ ]* (bytecode /{s/^/@const-start\n/;s/$/\n@const-end/}' $compiled
     fi
     if $split; then
-        n=$(grep -c "(list 'bytecode\|(bytecode \[" $compiled)
+        n=$(grep -c "(define [^ ]* (bytecode " $compiled)
     else
         n=$(grep -c "(bytecode \[" $compiled)
     fi

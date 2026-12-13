@@ -25,11 +25,11 @@
 (define mt0 mt)
 ; The compiled test run has compiled the functions already, so ap and mt
 ; are only refused as forms when they are closures here
-(define mt-reason (if (eq (car mt) 'closure) "unsupported form" "not a closure"))
+(define mt-reason (if (and (list? mt) (eq (car mt) 'closure)) "unsupported form" "not a closure"))
 (loopforeach f fns { (gc) (set f (bc-lite-compile (eval f))) })
 
-(if (and (eq (map (fn (f) (car (eval f))) (take fns 11))
-             '(bytecode bytecode bytecode bytecode bytecode bytecode bytecode bytecode bytecode bytecode bytecode))
+(if (and (eq (map (fn (f) (type-of (eval f))) (take fns 11))
+             '(type-bytecode type-bytecode type-bytecode type-bytecode type-bytecode type-bytecode type-bytecode type-bytecode type-bytecode type-bytecode type-bytecode))
          (eq ap ap0)
          (eq mt mt0)
          (eq (bc-lite-compile-reason mt) mt-reason)

@@ -25,7 +25,7 @@
     and body directly as LispBM values (lists via car/cdr, symbol names
     from the symbol table). Symbols are classified using the live
     extension table and global environment.
-  - Heap sink: builds (bytecode code consts 0) directly on the heap.
+  - Heap sink: creates the bytecode object (lbm_bc_create).
     Symbols in the constant array are the existing symbols, datums are
     the original values.
 
@@ -47,6 +47,7 @@
 #include "symrepr.h"
 #include "lbm_memory.h"
 #include "eval_cps.h"
+#include "eval_bc.h"
 #include "lbm_bc_format.h"
 #include "lbmc.h"
 #include "extensions/bc_compile_extensions.h"
@@ -224,25 +225,12 @@ static bool hs_list_end(void *o) {
 
 static bool hs_end(void *o, const uint8_t *code, size_t len) {
   heap_sink_t *s = (heap_sink_t*)o;
-  lbm_value code_arr;
-  if (!lbm_heap_allocate_array(&code_arr, (lbm_uint)len)) { s->merror = true; return false; }
-  memcpy(((lbm_array_header_t*)lbm_car(code_arr))->data, code, len);
-
-  lbm_value consts = ENC_SYM_NIL;
-  if (s->nconsts > 0) {
-    if (!lbm_heap_allocate_lisp_array(&consts, s->nconsts)) { s->merror = true; return false; }
-    lbm_value *data = (lbm_value*)((lbm_array_header_t*)lbm_car(consts))->data;
-    for (unsigned int i = 0; i < s->nconsts; i ++) data[i] = s->consts[i];
-  }
-
-  /* (bytecode code consts 0). No GC can run inside an extension, so the
-     partially built list is safe. */
-  lbm_value l = lbm_cons(lbm_enc_i(0), ENC_SYM_NIL);
-  if (!lbm_is_symbol_merror(l)) l = lbm_cons(consts, l);
-  if (!lbm_is_symbol_merror(l)) l = lbm_cons(code_arr, l);
-  if (!lbm_is_symbol_merror(l)) l = lbm_cons(ENC_SYM_BYTECODE, l);
-  if (lbm_is_symbol_merror(l)) { s->merror = true; return false; }
-  s->result = l;
+  /* No GC can run inside an extension, so the constants are safe until
+     they are copied into the object. */
+  lbm_value bc = lbm_bc_create(code, (lbm_uint)len, false, false, s->consts, s->nconsts);
+  if (bc == ENC_SYM_MERROR) { s->merror = true; return false; }
+  if (lbm_is_symbol(bc)) return false;
+  s->result = bc;
   return true;
 }
 
@@ -276,7 +264,7 @@ static const char *why_no_memory        = "out of memory for the compiler (lbm_m
 
 static compile_status_t compile_closure(lbm_value f, lbm_value *res, const char **why) {
   *res = f;
-  if (lbm_is_cons(f) && lbm_car(f) == ENC_SYM_BYTECODE) {
+  if (lbm_is_bytecode(f)) {
     *why = why_already_bytecode;
     return COMPILE_NOT_COMPILED;
   }
@@ -350,24 +338,12 @@ static lbm_value ext_bc_compile_reason(lbm_value *args, lbm_uint argn) {
 
 /* (bc-disasm f): print the disassembly of a bytecode object. */
 static lbm_value ext_bc_disasm(lbm_value *args, lbm_uint argn) {
-  if (argn != 1 || !lbm_is_cons(args[0]) || lbm_car(args[0]) != ENC_SYM_BYTECODE) {
+  if (argn != 1 || !lbm_is_bytecode(args[0])) {
     return ENC_SYM_TERROR;
   }
-  lbm_value rest = lbm_cdr(args[0]);
-  lbm_value code = lbm_car(rest);
-  lbm_value offset = lbm_car(lbm_cdr(lbm_cdr(rest)));
-  if (!lbm_is_array_r(code)) return ENC_SYM_TERROR;
-  lbm_array_header_t *h = (lbm_array_header_t*)lbm_car(code);
-  const uint8_t *bytes = (const uint8_t*)h->data;
-  size_t len = h->size;
-  if (lbm_type_of(offset) == LBM_TYPE_I) {
-    lbm_int off = lbm_dec_i(offset);
-    if (off < 0 || (size_t)off + LBM_BC_HDR_SIZE > len) return ENC_SYM_EERROR;
-    bytes += off;
-    size_t clen = (size_t)bytes[LBM_BC_HDR_CODE_LEN] | ((size_t)bytes[LBM_BC_HDR_CODE_LEN + 1] << 8);
-    if ((size_t)off + LBM_BC_HDR_SIZE + clen > len) return ENC_SYM_EERROR;
-    len = LBM_BC_HDR_SIZE + clen;
-  }
+  const lbm_bc_t *bc = lbm_dec_bytecode(args[0]);
+  const uint8_t *bytes = bc->code - LBM_BC_HDR_SIZE;
+  size_t len = LBM_BC_HDR_SIZE + lbm_bc_code_len(bc);
   char line[128];   /* one line at a time: no lbm_memory needed */
   lbmc_disassemble_header(bytes, len, line, sizeof(line));
   lbm_printf_callback("%s\n", line);

@@ -90,9 +90,6 @@ typedef struct eval_context_s{
   lbm_value r;
   const char *error_reason;
   bool  app_cont;
-#ifdef LBM_USE_BYTECODE
-  bool  bc_dirty;        // Bytecode frame trust, see eval_bc.c
-#endif
   lbm_stack_t K;
   lbm_uint timestamp;
   lbm_uint sleep_us;
@@ -107,12 +104,6 @@ typedef struct eval_context_s{
   // List structure
   struct eval_context_s *prev;
   struct eval_context_s *next;
-#ifdef LBM_USE_BYTECODE
-  // Bytecode frame trust, see eval_bc.c. The epoch is 64 bits in two
-  // words, as a context is only word aligned.
-  uint32_t bc_epoch[2];
-  lbm_uint bc_floor;
-#endif
 } eval_context_t;
 
 /** Event types */

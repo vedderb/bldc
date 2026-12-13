@@ -22,7 +22,6 @@
 #include "heap.h"
 #include "print.h"
 #include "env.h"
-#include "eval_bc.h"
 #include "lbm_memory.h"
 
 static lbm_value env_global[GLOBAL_ENV_ROOTS];
@@ -134,7 +133,6 @@ lbm_value lbm_env_set(lbm_value env, lbm_value key, lbm_value val) {
     if (lbm_is_cons_rw(car_val)) { // else corrupt environment.
       lbm_cons_t *car_cell = &lbm_heaps[LBM_RAM_HEAP][lbm_dec_ptr(car_val)];
       if (car_cell->car == key) {
-        lbm_bc_cell_written(car_val);
         car_cell->cdr = val;
         return env;
       }
@@ -161,7 +159,6 @@ lbm_value lbm_env_modify_binding(lbm_value env, lbm_value key, lbm_value val) {
     if (lbm_is_cons_rw(car_val)) {
       lbm_cons_t *car_cell = &lbm_heaps[LBM_RAM_HEAP][lbm_dec_ptr(car_val)];
       if (car_cell->car == key) {
-        lbm_bc_cell_written(car_val);
         car_cell->cdr = val;
         return env;
       }
@@ -188,7 +185,6 @@ lbm_value lbm_env_drop_binding(lbm_value env, lbm_value key) {
       return cell->cdr; // New head of env
     }
 
-    lbm_value prev_val = env;
     lbm_cons_t *prev = cell;
     lbm_value curr = cell->cdr;
 
@@ -197,12 +193,10 @@ lbm_value lbm_env_drop_binding(lbm_value env, lbm_value key) {
       if (lbm_is_cons_rw(cell->car)) {
         lbm_cons_t *car_cell = &lbm_heaps[LBM_RAM_HEAP][lbm_dec_ptr(cell->car)];
         if (car_cell->car == key) {
-          lbm_bc_cell_written(prev_val);
           prev->cdr = cell->cdr; // removes "cell" from list
           return env;
         }
       } // the unhandled else here would be an invalid environment.
-      prev_val = curr;
       prev = cell;
       curr = cell->cdr;
     }

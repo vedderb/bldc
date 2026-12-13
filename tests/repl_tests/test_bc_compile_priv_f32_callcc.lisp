@@ -77,9 +77,9 @@
       })
   (if (< v-entries 3) (kk nil) nil))
 
-(if (and (eq (car acc-cc) 'bytecode)
-         (eq (car madd-cc) 'bytecode)
-         (eq (car void-cc) 'bytecode)
+(if (and (eq (type-of acc-cc) 'type-bytecode)
+         (eq (type-of madd-cc) 'type-bytecode)
+         (eq (type-of void-cc) 'type-bytecode)
          (= n-entries 3)
          (= m-entries 3)
          (= v-entries 3)

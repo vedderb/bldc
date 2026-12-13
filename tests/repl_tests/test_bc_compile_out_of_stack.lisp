@@ -24,8 +24,8 @@
 (define wide-via (bc-compile (eval (wide '(w-via n)))))
 
 (define compiled
-  (and (eq (car rec) 'bytecode) (eq (car rec-via) 'bytecode)
-       (eq (car wide-rec) 'bytecode) (eq (car wide-via) 'bytecode)))
+  (and (eq (type-of rec) 'type-bytecode) (eq (type-of rec-via) 'type-bytecode)
+       (eq (type-of wide-rec) 'type-bytecode) (eq (type-of wide-via) 'type-bytecode)))
 
 (defun run (f size) {
        (spawn-trap size f 0)

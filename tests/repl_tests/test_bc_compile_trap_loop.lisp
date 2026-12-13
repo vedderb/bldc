@@ -9,6 +9,6 @@
 (define interpreted (count '(1 a 2 b 3)))
 (define count (bc-compile count))
 
-(if (and (eq (car count) 'bytecode) (eq interpreted 3) (eq (count '(1 a 2 b 3)) interpreted))
+(if (and (eq (type-of count) 'type-bytecode) (eq interpreted 3) (eq (count '(1 a 2 b 3)) interpreted))
     (print "SUCCESS")
     (print "FAILURE"))

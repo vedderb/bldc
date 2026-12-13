@@ -45,10 +45,10 @@
 (define outer-name (bc-compile outer-name))
 
 (define compiled
-  (and (eq (car all-t) 'bytecode) (eq (car add-off) 'bytecode) (eq (car mul-var) 'bytecode)
-       (eq (car shadow) 'bytecode) (eq (car per-iter) 'bytecode) (eq (car adder) 'bytecode)
-       (eq (car nested) 'bytecode)
-       (eq (car earlier) 'bytecode) (eq (car outer-name) 'bytecode)
+  (and (eq (type-of all-t) 'type-bytecode) (eq (type-of add-off) 'type-bytecode) (eq (type-of mul-var) 'type-bytecode)
+       (eq (type-of shadow) 'type-bytecode) (eq (type-of per-iter) 'type-bytecode) (eq (type-of adder) 'type-bytecode)
+       (eq (type-of nested) 'type-bytecode)
+       (eq (type-of earlier) 'type-bytecode) (eq (type-of outer-name) 'type-bytecode)
        (eq (car set-after) 'closure) (eq (car set-inside) 'closure)
        (eq (car rec-var) 'closure) (eq (car rec-let) 'closure) (eq (car mutual) 'closure)))
 
