@@ -24,7 +24,8 @@
   through the continuations LBM_BC_CONTINUE / LBM_BC_RESUME. All VM
   state lives on the context stack ctx->K, so GC, context switching,
   blocking, call-cc and errors work through the evaluator's existing
-  mechanisms.
+  mechanisms. The bytecode format and the instruction set are described
+  in lbm_bc_format.h.
 
   Safety and Verification:
   Bytecode objects can be constructed and mutated from Lisp (u2sym,
