@@ -91,15 +91,6 @@
 #define BC_OPT_VM
 #endif
 
-#ifdef LBM_BC_USE_STM32_CCM
-#define LBM_BC_FAST_BSS         __attribute__((section(".ram4_clear")))
-#define LBM_BC_USE_CCM_DISPATCH 1
-#endif
-
-#ifndef LBM_BC_FAST_BSS
-#define LBM_BC_FAST_BSS
-#endif
-
 #define FRAME_HDR_SIZE     4u
 #define HDR_CHUNK          0
 #define HDR_RET_PC         1
@@ -123,16 +114,16 @@
 #define BC_VERIFY_MAX_DEPTH 115
 #define BC_VERIFY_WL_CAP    64u
 
-/* Direct-mapped verified chunk cache (16 x 16 B, and 16 code array
-   pointers = 320 B on 32-bit) and global binding cell cache (32 x 16 B
-   = 512 B on 32-bit). Entries are invalidated eagerly on mutations, GC
+/* Direct-mapped verified chunk cache (8 x 16 B, and 8 code array
+   pointers = 160 B on 32-bit) and global binding cell cache (8 x 16 B
+   = 128 B on 32-bit). Entries are invalidated eagerly on mutations, GC
    and VM entry so hot lookups need only a single key compare with zero
    epoch loads. */
-#define BC_CCACHE_BITS     4u
+#define BC_CCACHE_BITS     3u
 #define BC_CCACHE_SIZE     (1u << BC_CCACHE_BITS)
 #define BC_CCACHE_MASK     (BC_CCACHE_SIZE - 1u)
 
-#define BC_GCACHE_BITS     5u
+#define BC_GCACHE_BITS     3u
 #define BC_GCACHE_SIZE     (1u << BC_GCACHE_BITS)
 #define BC_GCACHE_MASK     (BC_GCACHE_SIZE - 1u)
 
@@ -216,8 +207,8 @@ static bc_gcache_t                    bc_gcache[BC_GCACHE_SIZE];
    code. bc_ram_code_bloom: Bloom bits of the code arrays of the RAM
    chunks cached since the last flush, zero when there are none; the
    inline paths only test it for zero, bc_bufset_check_ram_code by bit. */
-static LBM_BC_FAST_BSS const uint8_t *bc_safe_buf_data = NULL;
-static LBM_BC_FAST_BSS uint32_t       bc_ram_code_bloom = 0;
+static const uint8_t *bc_safe_buf_data = NULL;
+static uint32_t       bc_ram_code_bloom = 0;
 /* Bumped on every invalidation: bc_run_checked decodes its chunk again. */
 static lbm_uint       bc_checked_epoch  = 1;
 /* Set when a mutable cache entry (gcache, RAM chunk) is added. */
@@ -1963,22 +1954,6 @@ static BC_OPT_VM void bc_run_fast(eval_context_t *ctx, const bc_vchunk_t *c,
   st.ram_reverify          = 0;
 
 #ifdef BC_THREADED
-#ifdef LBM_BC_USE_CCM_DISPATCH
-  /* Keep dispatch table in Flash .rodata and copy once into CCM (.ram4_clear)
-     so dispatch loads hit 0-wait-state private CCM instead of contended SRAM1
-     or the small STM32 Flash D-cache. */
-  static const void *const dispatch_tbl_rom[LBM_BC_NUM_OPCODES] = {
-    [0 ... (LBM_BC_NUM_OPCODES - 1)] = &&lbl_bc_bad_op,
-#define BC_OP(name) [name] = &&lbl_##name,
-    BC_OPCODES
-#undef BC_OP
-  };
-  static LBM_BC_FAST_BSS const void *dispatch_tbl_ccm[LBM_BC_NUM_OPCODES];
-  if (BC_UNLIKELY(dispatch_tbl_ccm[0] == NULL)) {
-    memcpy((void *)dispatch_tbl_ccm, dispatch_tbl_rom, sizeof(dispatch_tbl_rom));
-  }
-  const void *const *disp = dispatch_tbl_ccm;
-#else
   /* Placed in writable .data (not .rodata) so dispatch loads hit
      zero-wait-state SRAM instead of thrashing the tiny Flash D-cache. */
   static const void *dispatch_tbl[LBM_BC_NUM_OPCODES] = {
@@ -1988,7 +1963,6 @@ static BC_OPT_VM void bc_run_fast(eval_context_t *ctx, const bc_vchunk_t *c,
 #undef BC_OP
   };
   const void *const *disp = dispatch_tbl;
-#endif
   __asm__ ("" : "+r"(disp));
 #if defined(__arm__) && defined(__GNUC__) && !defined(__clang__)
 /* Keep ip and sp in low callee-saved registers (r4..r7) so byte-fetch and

@@ -117,7 +117,7 @@ include encoder/encoder.mk
 
 ifeq ($(USE_LISPBM),1)
   include lispBM/lispbm.mk
-  USE_OPT += -DUSE_LISPBM -DLBM_BC_USE_STM32_CCM
+  USE_OPT += -DUSE_LISPBM
 endif
 
 # Define linker script file here
