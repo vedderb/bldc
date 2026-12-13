@@ -115,15 +115,15 @@
 #define BC_VERIFY_WL_CAP    64u
 
 /* Direct-mapped verified chunk cache (8 x 16 B, and 8 code array
-   pointers = 160 B on 32-bit) and global binding cell cache (8 x 16 B
-   = 128 B on 32-bit). Entries are invalidated eagerly on mutations, GC
+   pointers = 160 B on 32-bit) and global binding cell cache (16 x 12 B
+   = 192 B on 32-bit). Entries are invalidated eagerly on mutations, GC
    and VM entry so hot lookups need only a single key compare with zero
    epoch loads. */
 #define BC_CCACHE_BITS     3u
 #define BC_CCACHE_SIZE     (1u << BC_CCACHE_BITS)
 #define BC_CCACHE_MASK     (BC_CCACHE_SIZE - 1u)
 
-#define BC_GCACHE_BITS     3u
+#define BC_GCACHE_BITS     4u
 #define BC_GCACHE_SIZE     (1u << BC_GCACHE_BITS)
 #define BC_GCACHE_MASK     (BC_GCACHE_SIZE - 1u)
 
@@ -193,7 +193,6 @@ typedef struct {
   lbm_value          sym;   // BC_EMPTY_KEY = empty
   lbm_cons_t        *pair;  // (sym . value) cell in global env
   const bc_vchunk_t *vc;    // cached bc_ccache[] entry (validated by vc->self == fun)
-  lbm_uint           _pad;  // power-of-2 stride (16 B on 32-bit, 32 B on 64-bit)
 } bc_gcache_t;
 
 /* Sentinel entry for uncached bc_gcache[].vc pointers (avoids NULL check on CALL_GLOBAL). */
