@@ -128,7 +128,8 @@ do
     # Run, exactly as run_repl_tests.sh does
     ok=false
     fail_timeout=false
-    $TIMEOUT_CMD $timeout_val ../repl/repl --terminate -s $compiled | grep 'SUCCESS' &> /dev/null
+    args=$(sed -n 's/^; repl-args: //p' $fn)
+    $TIMEOUT_CMD $timeout_val ../repl/repl --terminate $args -s $compiled | grep 'SUCCESS' &> /dev/null
     res=$?
     if [ $res == 124 ]; then
         fail_timeout=true
