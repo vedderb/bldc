@@ -96,4 +96,9 @@ void lbm_eval_apply_fun(lbm_uint ix, lbm_value *args, lbm_uint argc, eval_contex
  *  below the arguments. */
 void lbm_eval_apply_stacked(eval_context_t *ctx, lbm_uint argc);
 
+/** True if the running context still has quota remaining and no state
+ *  change (pause/reset/kill) is pending, so the bytecode VM may refill
+ *  its burst counter without yielding back to lbm_run_eval(). */
+bool lbm_eval_quota_remaining(void);
+
 #endif

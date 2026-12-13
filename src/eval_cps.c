@@ -1856,6 +1856,9 @@ static int gc(void) {
   lbm_mutex_unlock(&qmutex);
 
   int r = lbm_gc_sweep_phase();
+#ifdef LBM_USE_BYTECODE
+  lbm_bc_gc_done();
+#endif
   lbm_heap_new_freelist_length();
   lbm_memory_update_min_free();
 
@@ -6265,6 +6268,18 @@ void lbm_eval_apply_stacked(eval_context_t *ctx, lbm_uint argc) {
   sptr[1] = fun;
   sptr[2] = lst;
   apply_apply(&sptr[1], 2, ctx);
+}
+
+bool lbm_eval_quota_remaining(void) {
+  if (eval_cps_state_changed) return false;
+#ifdef LBM_USE_TIME_QUOTA
+  uint32_t unsigned_difference = lbm_timestamp() - eval_current_quota;
+  return (unsigned_difference & (1u << 31)) != 0;
+#else
+  if (eval_steps_quota <= 1) return false;
+  eval_steps_quota--;
+  return true;
+#endif
 }
 #endif
 
