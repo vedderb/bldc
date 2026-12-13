@@ -52,10 +52,10 @@
 #define V(n)  {LBMC_OPD_VAR, (n)}
 #define L(x)  {LBMC_OPD_LIT, (x)}
 
-#define I0(op)          {LBM_BC_##op, NA, NA, NA}
-#define I1(op, a)       {LBM_BC_##op, a,  NA, NA}
-#define I2(op, a, b)    {LBM_BC_##op, a,  b,  NA}
-#define I3(op, a, b, c) {LBM_BC_##op, a,  b,  c}
+#define I0(op)                {LBM_BC_##op, NA, NA, NA, NA}
+#define I1(op, a)             {LBM_BC_##op, a,  NA, NA, NA}
+#define I2(op, a, b)          {LBM_BC_##op, a,  b,  NA, NA}
+#define I3(op, a, b, c)       {LBM_BC_##op, a,  b,  c,  NA}
 
 #define COUNT(...)  (sizeof((lbmc_pinstr_t[]){__VA_ARGS__}) / sizeof(lbmc_pinstr_t))
 #define PATTERN(...) COUNT(__VA_ARGS__), {__VA_ARGS__}
@@ -74,40 +74,133 @@
     PATTERN(I1(GET_LOCAL, V(0)), I1(GET_LOCAL, V(1)), I0(cmp), I1(JMP_NIL, V(2))), \
     REPLACE(I3(fused, V(0), V(1), V(2))),                                 \
     NULL }
+#define CMP_JUMP_IL(cmp, fused)                                           \
+  { "cmp-jump-il-" #cmp,                                                  \
+    PATTERN(I1(PUSH_I8, V(1)), I1(GET_LOCAL, V(0)), I0(cmp), I1(JMP_NIL, V(2))), \
+    REPLACE(I3(fused, V(0), V(1), V(2))),                                 \
+    NULL }
+#define CMP_JUMP_LC(cmp, fused)                                           \
+  { "cmp-jump-lc-" #cmp,                                                  \
+    PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_CONST, V(1)), I0(cmp), I1(JMP_NIL, V(2))), \
+    REPLACE(I3(fused, V(0), V(1), V(2))),                                 \
+    NULL }
+#define CMP_JUMP_CL(cmp, fused)                                           \
+  { "cmp-jump-cl-" #cmp,                                                  \
+    PATTERN(I1(PUSH_CONST, V(1)), I1(GET_LOCAL, V(0)), I0(cmp), I1(JMP_NIL, V(2))), \
+    REPLACE(I3(fused, V(0), V(1), V(2))),                                 \
+    NULL }
+
+static bool guard_shift_imm(int32_t vars[LBMC_MAX_VARS]) {
+  return vars[1] >= 0 && vars[1] < 28;
+}
 
 const lbmc_rule_t lbmc_rules[] = {
 
+  /* 5-instruction rules */
+  /* push a * b + c (5 -> 1) */
+  { "push-madd-lll-ca",
+    PATTERN(I1(GET_LOCAL, V(0)), I1(GET_LOCAL, V(1)), I1(GET_LOCAL, V(2)),
+            I0(MUL), I0(ADD)),
+    REPLACE(I3(PUSH_MADD_LLL, V(1), V(2), V(0))),
+    NULL },
+  { "push-madd-lll-ac",
+    PATTERN(I1(GET_LOCAL, V(1)), I1(GET_LOCAL, V(2)), I0(MUL),
+            I1(GET_LOCAL, V(0)), I0(ADD)),
+    REPLACE(I3(PUSH_MADD_LLL, V(1), V(2), V(0))),
+    NULL },
   /* x = x + k, keeping the value: (setq x (+ y k)) as a loop result */
   { "addi-local-dup",
     PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_I8, V(1)), I0(ADD), I0(DUP), I1(SET_LOCAL, V(2))),
+    REPLACE(I3(ADDI_LOCAL, V(2), V(0), V(1)), I1(GET_LOCAL, V(2))),
+    NULL },
+  { "addi-local-dup-comm",
+    PATTERN(I1(PUSH_I8, V(1)), I1(GET_LOCAL, V(0)), I0(ADD), I0(DUP), I1(SET_LOCAL, V(2))),
     REPLACE(I3(ADDI_LOCAL, V(2), V(0), V(1)), I1(GET_LOCAL, V(2))),
     NULL },
   { "subi-local-dup",
     PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_I8, V(1)), I0(SUB), I0(DUP), I1(SET_LOCAL, V(2))),
     REPLACE(I3(SUBI_LOCAL, V(2), V(0), V(1)), I1(GET_LOCAL, V(2))),
     NULL },
+  { "add-lll-dup",
+    PATTERN(I1(GET_LOCAL, V(0)), I1(GET_LOCAL, V(1)), I0(ADD), I0(DUP), I1(SET_LOCAL, V(2))),
+    REPLACE(I3(ADD_LLL, V(2), V(0), V(1)), I1(GET_LOCAL, V(2))),
+    NULL },
+  { "sub-lll-dup",
+    PATTERN(I1(GET_LOCAL, V(0)), I1(GET_LOCAL, V(1)), I0(SUB), I0(DUP), I1(SET_LOCAL, V(2))),
+    REPLACE(I3(SUB_LLL, V(2), V(0), V(1)), I1(GET_LOCAL, V(2))),
+    NULL },
 
+  /* 4-instruction rules */
   /* dst = src + k / dst = src - k */
   { "addi-local",
     PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_I8, V(1)), I0(ADD), I1(SET_LOCAL, V(2))),
+    REPLACE(I3(ADDI_LOCAL, V(2), V(0), V(1))),
+    NULL },
+  { "addi-local-comm",
+    PATTERN(I1(PUSH_I8, V(1)), I1(GET_LOCAL, V(0)), I0(ADD), I1(SET_LOCAL, V(2))),
     REPLACE(I3(ADDI_LOCAL, V(2), V(0), V(1))),
     NULL },
   { "subi-local",
     PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_I8, V(1)), I0(SUB), I1(SET_LOCAL, V(2))),
     REPLACE(I3(SUBI_LOCAL, V(2), V(0), V(1))),
     NULL },
+  /* dst = a + b / dst = a - b */
+  { "add-lll",
+    PATTERN(I1(GET_LOCAL, V(0)), I1(GET_LOCAL, V(1)), I0(ADD), I1(SET_LOCAL, V(2))),
+    REPLACE(I3(ADD_LLL, V(2), V(0), V(1))),
+    NULL },
+  { "sub-lll",
+    PATTERN(I1(GET_LOCAL, V(0)), I1(GET_LOCAL, V(1)), I0(SUB), I1(SET_LOCAL, V(2))),
+    REPLACE(I3(SUB_LLL, V(2), V(0), V(1))),
+    NULL },
 
-  /* compare local with immediate / local, then branch */
+  /* compare local with immediate / local / const, then branch */
   CMP_JUMP_LI(LT, JNLT_LI),
   CMP_JUMP_LI(GT, JNGT_LI),
   CMP_JUMP_LI(LE, JNLE_LI),
   CMP_JUMP_LI(GE, JNGE_LI),
   CMP_JUMP_LI(NUM_EQ, JNEQ_LI),
+  CMP_JUMP_IL(LT, JNGT_LI),
+  CMP_JUMP_IL(GT, JNLT_LI),
+  CMP_JUMP_IL(LE, JNGE_LI),
+  CMP_JUMP_IL(GE, JNLE_LI),
+  CMP_JUMP_IL(NUM_EQ, JNEQ_LI),
   CMP_JUMP_LL(LT, JNLT_LL),
   CMP_JUMP_LL(GT, JNGT_LL),
   CMP_JUMP_LL(LE, JNLE_LL),
   CMP_JUMP_LL(GE, JNGE_LL),
   CMP_JUMP_LL(NUM_EQ, JNEQ_LL),
+  CMP_JUMP_LC(LT, JNLT_LC),
+  CMP_JUMP_LC(GT, JNGT_LC),
+  CMP_JUMP_LC(LE, JNLE_LC),
+  CMP_JUMP_LC(GE, JNGE_LC),
+  CMP_JUMP_CL(LT, JNGT_LC),
+  CMP_JUMP_CL(GT, JNLT_LC),
+  CMP_JUMP_CL(LE, JNGE_LC),
+  CMP_JUMP_CL(GE, JNLE_LC),
+
+  /* (if (eq x nil) ...) -> jump if x != nil */
+  { "jmp-local-nnil-eq1",
+    PATTERN(I1(GET_LOCAL, V(0)), I0(PUSH_NIL), I0(EQ), I1(JMP_NIL, V(1))),
+    REPLACE(I2(JMP_LOCAL_NNIL, V(0), V(1))),
+    NULL },
+  { "jmp-local-nnil-eq2",
+    PATTERN(I0(PUSH_NIL), I1(GET_LOCAL, V(0)), I0(EQ), I1(JMP_NIL, V(1))),
+    REPLACE(I2(JMP_LOCAL_NNIL, V(0), V(1))),
+    NULL },
+
+  /* 3-instruction rules */
+  /* (setq g ...) immediately followed by reading g */
+  { "setq-global-pop-get",
+    PATTERN(I1(SETQ_GLOBAL, V(0)), I0(POP), I1(GET_GLOBAL, V(0))),
+    REPLACE(I1(SETQ_GLOBAL, V(0))),
+    NULL },
+
+  /* (if (not x) ...) -> jump if x != nil */
+  { "jmp-local-nnil-not",
+    PATTERN(I1(GET_LOCAL, V(0)), I0(NOT), I1(JMP_NIL, V(1))),
+    REPLACE(I2(JMP_LOCAL_NNIL, V(0), V(1))),
+    NULL },
 
   /* (setq x e) whose value is discarded */
   { "dup-set-pop",
@@ -115,10 +208,89 @@ const lbmc_rule_t lbmc_rules[] = {
     REPLACE(I1(SET_LOCAL, V(0))),
     NULL },
 
-  /* local to local move */
+  /* push local op i8 (3 -> 1) */
+  { "push-addi",
+    PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_I8, V(1)), I0(ADD)),
+    REPLACE(I2(PUSH_ADDI, V(0), V(1))),
+    NULL },
+  { "push-addi-comm",
+    PATTERN(I1(PUSH_I8, V(1)), I1(GET_LOCAL, V(0)), I0(ADD)),
+    REPLACE(I2(PUSH_ADDI, V(0), V(1))),
+    NULL },
+  { "push-subi",
+    PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_I8, V(1)), I0(SUB)),
+    REPLACE(I2(PUSH_SUBI, V(0), V(1))),
+    NULL },
+  { "push-muli",
+    PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_I8, V(1)), I0(MUL)),
+    REPLACE(I2(PUSH_MULI, V(0), V(1))),
+    NULL },
+  { "push-muli-comm",
+    PATTERN(I1(PUSH_I8, V(1)), I1(GET_LOCAL, V(0)), I0(MUL)),
+    REPLACE(I2(PUSH_MULI, V(0), V(1))),
+    NULL },
+  /* shift immediate (3 -> 1) */
+  { "push-shli",
+    PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_I8, V(1)), I0(SHL)),
+    REPLACE(I2(PUSH_SHLI, V(0), V(1))),
+    guard_shift_imm },
+  { "push-shri",
+    PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_I8, V(1)), I0(SHR)),
+    REPLACE(I2(PUSH_SHRI, V(0), V(1))),
+    guard_shift_imm },
+
+  /* 2-instruction rules */
+  { "jnlt-stack", PATTERN(I0(LT),     I1(JMP_NIL, V(0))), REPLACE(I1(JNLT, V(0))), NULL },
+  { "jngt-stack", PATTERN(I0(GT),     I1(JMP_NIL, V(0))), REPLACE(I1(JNGT, V(0))), NULL },
+  { "jnle-stack", PATTERN(I0(LE),     I1(JMP_NIL, V(0))), REPLACE(I1(JNLE, V(0))), NULL },
+  { "jnge-stack", PATTERN(I0(GE),     I1(JMP_NIL, V(0))), REPLACE(I1(JNGE, V(0))), NULL },
+  { "jneq-stack", PATTERN(I0(NUM_EQ), I1(JMP_NIL, V(0))), REPLACE(I1(JNEQ, V(0))), NULL },
+  { "band-c",
+    PATTERN(I1(PUSH_CONST, V(0)), I0(BAND)),
+    REPLACE(I1(BAND_C, V(0))),
+    NULL },
+  { "jmp-local-nil",
+    PATTERN(I1(GET_LOCAL, V(0)), I1(JMP_NIL, V(1))),
+    REPLACE(I2(JMP_LOCAL_NIL, V(0), V(1))),
+    NULL },
+  { "add-i8",
+    PATTERN(I1(PUSH_I8, V(0)), I0(ADD)),
+    REPLACE(I1(ADD_I8, V(0))),
+    NULL },
+  { "sub-i8",
+    PATTERN(I1(PUSH_I8, V(0)), I0(SUB)),
+    REPLACE(I1(SUB_I8, V(0))),
+    NULL },
+  { "mul-i8",
+    PATTERN(I1(PUSH_I8, V(0)), I0(MUL)),
+    REPLACE(I1(MUL_I8, V(0))),
+    NULL },
+
+  /* redundant self-copy */
+  { "mov-local-self",
+    PATTERN(I1(GET_LOCAL, V(0)), I1(SET_LOCAL, V(0))),
+    REPLACE_WITH_NOTHING,
+    NULL },
+
+  /* local / const / i8 to local move */
   { "mov-local",
     PATTERN(I1(GET_LOCAL, V(0)), I1(SET_LOCAL, V(1))),
     REPLACE(I2(MOV_LOCAL, V(1), V(0))),
+    NULL },
+  { "mov-lc",
+    PATTERN(I1(PUSH_CONST, V(0)), I1(SET_LOCAL, V(1))),
+    REPLACE(I2(MOV_LC, V(1), V(0))),
+    NULL },
+  { "mov-li",
+    PATTERN(I1(PUSH_I8, V(0)), I1(SET_LOCAL, V(1))),
+    REPLACE(I2(MOV_LI, V(1), V(0))),
+    NULL },
+
+  /* store local while keeping value on stack (SET_LOCAL+GET_LOCAL is folded
+     in lbmc_peephole's post-pass so multi-instruction GET_LOCAL rules win first) */
+  { "dup-set-local",
+    PATTERN(I0(DUP), I1(SET_LOCAL, V(0))),
+    REPLACE(I1(TEE_LOCAL, V(0))),
     NULL },
 
   /* values pushed only to be dropped */

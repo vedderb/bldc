@@ -1,5 +1,7 @@
 ; bc-compile: no other thread runs in a compiled atomic block, while it does
-; in the same loop outside of one.
+; in the same loop outside of one. The loop has to outlast the time quota
+; of the evaluator (400 us in the REPL) many times over, or moves can
+; finish before the other thread gets to run.
 
 (define c 0)
 (spawn (fn () (loopwhile t (setq c (+ c 1)))))
@@ -11,6 +13,6 @@
 (define moves (bc-compile moves))
 
 (if (and (eq (car still) 'bytecode) (eq (car moves) 'bytecode)
-         (still 200000) (not (moves 200000)))
+         (still 5000000) (not (moves 5000000)))
     (print "SUCCESS")
     (print "FAILURE"))

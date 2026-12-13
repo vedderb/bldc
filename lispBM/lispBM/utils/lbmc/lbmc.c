@@ -59,6 +59,7 @@ typedef struct {
   size_t      *patches;     /* break jumps to patch to the loop end    */
   unsigned int npatches;
   unsigned int cap;
+  bool         void_loop;   /* true when loop result is discarded      */
 } loop_t;
 
 typedef enum {
@@ -74,6 +75,8 @@ typedef struct {
   bind_kind_t  kind;
   unsigned int slot;
   loop_t      *loop;
+  bool         is_num;
+  bool         priv_f32;
 } binding_t;
 
 typedef enum { CONST_NUM, CONST_SYM, CONST_DATUM, CONST_RECV } const_kind_t;
@@ -243,6 +246,8 @@ static binding_t *push_binding(comp_t *c, const char *name, size_t len, bind_kin
   b->kind = k;
   b->slot = 0;
   b->loop = NULL;
+  b->is_num = false;
+  b->priv_f32 = false;
   return b;
 }
 
@@ -265,13 +270,18 @@ static unsigned int bind_local(comp_t *c, lbmc_node sym) {
 /* ------------------------------------------------------------------ */
 /* Code emission                                                      */
 
-static void emit(comp_t *c, unsigned int op, int32_t a, int32_t b, int32_t cc) {
+static void emit4(comp_t *c, unsigned int op, int32_t a, int32_t b, int32_t cc, int32_t dd) {
   c->ir = (lbmc_ir_t*)grow(c, c->ir, sizeof(lbmc_ir_t), c->nir, &c->ir_cap, c->nir + 1);
   lbmc_ir_t *x = &c->ir[c->nir++];
   x->op = (uint8_t)op;
   x->a = a;
   x->b = b;
   x->c = cc;
+  x->d = dd;
+}
+
+static void emit(comp_t *c, unsigned int op, int32_t a, int32_t b, int32_t cc) {
+  emit4(c, op, a, b, cc, 0);
 }
 
 #define emit0(c, op)       emit((c), (op), 0, 0, 0)
@@ -378,6 +388,7 @@ static void emit_push_const(comp_t *c, unsigned int ci) {
 /* Expressions                                                        */
 
 static void comp(comp_t *c, lbmc_node n, bool tail);
+static void comp_void(comp_t *c, lbmc_node n);
 
 static void finish(comp_t *c, bool tail) {
   if (tail) {
@@ -480,11 +491,21 @@ static const inline_t inlines[] = {
   {"bitwise-not", LBM_BC_BNOT, 1},
 };
 
+static bool is_i8_node(comp_t *c, lbmc_node n, int *out_v);
+
 static bool try_inline(comp_t *c, const char *name, size_t len,
                        lbmc_node *e, unsigned int k, bool tail) {
   for (unsigned int i = 0; i < sizeof(inlines) / sizeof(inlines[0]); i ++) {
     if (name_eq(name, len, inlines[i].name) && k - 1 == inlines[i].arity) {
-      comp_args(c, e + 1, k - 1);
+      int imm;
+      if (inlines[i].arity == 2 &&
+          (inlines[i].op == LBM_BC_ADD || inlines[i].op == LBM_BC_MUL) &&
+          is_i8_node(c, e[1], &imm) && !is_i8_node(c, e[2], &imm)) {
+        comp(c, e[2], false);
+        comp_number(c, e[1]);
+      } else {
+        comp_args(c, e + 1, k - 1);
+      }
       emit0(c, inlines[i].op);
       adjust(c, 1 - (int)inlines[i].arity);
       finish(c, tail);
@@ -589,10 +610,12 @@ static bool sets_name(comp_t *c, lbmc_node n, const char *name, size_t len) {
   if (k < 2) return false;
   lbmc_node target = e[1];
   if (is_sym(c, e[0], "set") || is_sym(c, e[0], "setvar")) {
-    lbmc_node *q;
-    if (kind_of(c, target) != LBMC_NODE_LIST || list_elems(c, target, &q) != 2 ||
-        !is_sym(c, q[0], "quote")) return false;
-    target = q[1];
+    lbmc_iter_t qit;
+    lbmc_node q0, q1, q2;
+    if (kind_of(c, target) != LBMC_NODE_LIST || !c->ast->list_begin(c->fe, target, &qit) ||
+        !c->ast->list_next(c->fe, &qit, &q0) || !c->ast->list_next(c->fe, &qit, &q1) ||
+        c->ast->list_next(c->fe, &qit, &q2) || !is_sym(c, q0, "quote")) return false;
+    target = q1;
   } else if (!is_sym(c, e[0], "setq")) {
     return false;
   }
@@ -729,26 +752,245 @@ static void comp_loopwhile_thd(comp_t *c, lbmc_node *e, unsigned int k, bool tai
   finish(c, tail);
 }
 
+static bool has_unsafe_var_mutation(comp_t *c, lbmc_node n, const char *name, size_t len) {
+  if (sets_name(c, n, name, len)) return true;
+  lbmc_iter_t it;
+  if (kind_of(c, n) != LBMC_NODE_LIST || !c->ast->list_begin(c->fe, n, &it)) return false;
+  lbmc_node x;
+  bool first = true;
+  while (c->ast->list_next(c->fe, &it, &x)) {
+    if (first) {
+      first = false;
+      if (is_sym(c, x, "set") || is_sym(c, x, "setvar") ||
+          is_sym(c, x, "eval") || is_sym(c, x, "eval-program")) {
+        return true;
+      }
+    }
+    if (has_unsafe_var_mutation(c, x, name, len)) return true;
+  }
+  return false;
+}
+
+static bool is_i8_node(comp_t *c, lbmc_node n, int *out) {
+  if (kind_of(c, n) != LBMC_NODE_NUMBER) return false;
+  lbmc_number_t num;
+  if (!c->ast->number(c->fe, n, &num)) return false;
+  if (num.type == LBMC_NUM_I && num.v.i >= -128 && num.v.i <= 127) {
+    *out = (int)num.v.i;
+    return true;
+  }
+  return false;
+}
+
+static bool is_pure_void_expr(comp_t *c, lbmc_node n) {
+  switch (kind_of(c, n)) {
+  case LBMC_NODE_NUMBER: {
+    lbmc_number_t num;
+    return c->ast->number(c->fe, n, &num);
+  }
+  case LBMC_NODE_SYMBOL: {
+    size_t len;
+    const char *name = sym_name(c, n, &len);
+    binding_t *b = lookup(c, name, len);
+    if (b) return b->kind == BIND_LOCAL;
+    return name_eq(name, len, "nil") || name_eq(name, len, "t");
+  }
+  case LBMC_NODE_LIST: {
+    lbmc_node *e;
+    unsigned int k = list_elems(c, n, &e);
+    if (k == 0) return true;
+    return k == 2 && is_sym(c, e[0], "quote") && !lookup(c, "quote", 5);
+  }
+  default:
+    return false;
+  }
+}
+
+static bool unwrap_not(comp_t *c, lbmc_node cond, lbmc_node *inner) {
+  if (kind_of(c, cond) != LBMC_NODE_LIST || lookup(c, "not", 3)) return false;
+  lbmc_node *ce;
+  if (list_elems(c, cond, &ce) != 2 || !is_sym(c, ce[0], "not")) return false;
+  *inner = ce[1];
+  return true;
+}
+
+static void comp_jump_true(comp_t *c, lbmc_node expr, size_t true_lbl);
+
+static void comp_jump_false(comp_t *c, lbmc_node expr, size_t false_lbl) {
+  if (++c->rec > c->env->max_depth) fail(c, LBMC_DEPTH, expr);
+  if (kind_of(c, expr) == LBMC_NODE_LIST) {
+    lbmc_node *e;
+    unsigned int k = list_elems(c, expr, &e);
+    if (k > 0 && kind_of(c, e[0]) == LBMC_NODE_SYMBOL) {
+      if (k == 2 && is_sym(c, e[0], "not") && !lookup(c, "not", 3)) {
+        comp_jump_true(c, e[1], false_lbl);
+        c->rec --;
+        return;
+      }
+      if (is_sym(c, e[0], "and") && !lookup(c, "and", 3)) {
+        for (unsigned int i = 1; i < k; i ++) {
+          comp_jump_false(c, e[i], false_lbl);
+        }
+        c->rec --;
+        return;
+      }
+      if (is_sym(c, e[0], "or") && !lookup(c, "or", 3)) {
+        if (k == 1) {
+          emit1(c, LBM_BC_JMP, false_lbl);
+        } else {
+          size_t pass = c->nlabels++;
+          for (unsigned int i = 1; i < k - 1; i ++) {
+            comp_jump_true(c, e[i], pass);
+          }
+          comp_jump_false(c, e[k - 1], false_lbl);
+          place_label(c, pass);
+        }
+        c->rec --;
+        return;
+      }
+    }
+  }
+  comp(c, expr, false);
+  emit1(c, LBM_BC_JMP_NIL, false_lbl);
+  adjust(c, -1);
+  c->rec --;
+}
+
+static void comp_jump_true(comp_t *c, lbmc_node expr, size_t true_lbl) {
+  if (++c->rec > c->env->max_depth) fail(c, LBMC_DEPTH, expr);
+  if (kind_of(c, expr) == LBMC_NODE_LIST) {
+    lbmc_node *e;
+    unsigned int k = list_elems(c, expr, &e);
+    if (k > 0 && kind_of(c, e[0]) == LBMC_NODE_SYMBOL) {
+      if (k == 2 && is_sym(c, e[0], "not") && !lookup(c, "not", 3)) {
+        comp_jump_false(c, e[1], true_lbl);
+        c->rec --;
+        return;
+      }
+      if (is_sym(c, e[0], "or") && !lookup(c, "or", 3)) {
+        for (unsigned int i = 1; i < k; i ++) {
+          comp_jump_true(c, e[i], true_lbl);
+        }
+        c->rec --;
+        return;
+      }
+      if (is_sym(c, e[0], "and") && !lookup(c, "and", 3)) {
+        if (k == 1) {
+          emit1(c, LBM_BC_JMP, true_lbl);
+        } else {
+          size_t fail_lbl = c->nlabels++;
+          for (unsigned int i = 1; i < k - 1; i ++) {
+            comp_jump_false(c, e[i], fail_lbl);
+          }
+          comp_jump_true(c, e[k - 1], true_lbl);
+          place_label(c, fail_lbl);
+        }
+        c->rec --;
+        return;
+      }
+    }
+  }
+  comp(c, expr, false);
+  emit0(c, LBM_BC_NOT);
+  emit1(c, LBM_BC_JMP_NIL, true_lbl);
+  adjust(c, -1);
+  c->rec --;
+}
+
 static void comp_if(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
   if (k != 3 && k != 4) fail(c, LBMC_SYNTAX, e[0]);
-  comp(c, e[1], false);
-  size_t jf = emit_jump(c, LBM_BC_JMP_NIL);
-  adjust(c, -1);
+  lbmc_node cond = e[1];
+  lbmc_node thn = e[2];
+  bool has_els = (k == 4);
+  lbmc_node els = has_els ? e[3] : NULL;
+  bool swapped = false;
+  lbmc_node inner;
+  while (unwrap_not(c, cond, &inner)) {
+    cond = inner;
+    swapped = !swapped;
+  }
+  size_t jf = c->nlabels++;
+  comp_jump_false(c, cond, jf);
   int d0 = c->depth;
-  if (tail) {
-    comp(c, e[2], true);
+  if (!swapped) {
+    if (tail) {
+      comp(c, thn, true);
+      patch_jump(c, jf, here(c));
+      c->depth = d0;
+      if (has_els) comp(c, els, true);
+      else { emit0(c, LBM_BC_PUSH_NIL); adjust(c, 1); finish(c, true); }
+      return;
+    }
+    comp(c, thn, false);
+    size_t jend = emit_jump(c, LBM_BC_JMP);
     patch_jump(c, jf, here(c));
     c->depth = d0;
-    if (k == 4) comp(c, e[3], true);
-    else { emit0(c, LBM_BC_PUSH_NIL); adjust(c, 1); finish(c, true); }
+    if (has_els) comp(c, els, false);
+    else { emit0(c, LBM_BC_PUSH_NIL); adjust(c, 1); }
+    patch_jump(c, jend, here(c));
+  } else {
+    if (tail) {
+      if (has_els) comp(c, els, true);
+      else { emit0(c, LBM_BC_PUSH_NIL); adjust(c, 1); finish(c, true); }
+      patch_jump(c, jf, here(c));
+      c->depth = d0;
+      comp(c, thn, true);
+      return;
+    }
+    if (has_els) comp(c, els, false);
+    else { emit0(c, LBM_BC_PUSH_NIL); adjust(c, 1); }
+    size_t jend = emit_jump(c, LBM_BC_JMP);
+    patch_jump(c, jf, here(c));
+    c->depth = d0;
+    comp(c, thn, false);
+    patch_jump(c, jend, here(c));
+  }
+}
+
+static void comp_if_void(comp_t *c, lbmc_node *e, unsigned int k) {
+  if (k != 3 && k != 4) fail(c, LBMC_SYNTAX, e[0]);
+  lbmc_node cond = e[1];
+  lbmc_node thn = e[2];
+  bool has_els = (k == 4);
+  lbmc_node els = has_els ? e[3] : NULL;
+  bool swapped = false;
+  lbmc_node inner;
+  while (unwrap_not(c, cond, &inner)) {
+    cond = inner;
+    swapped = !swapped;
+  }
+  bool thn_empty = swapped ? (!has_els || is_pure_void_expr(c, els)) : is_pure_void_expr(c, thn);
+  bool els_empty = swapped ? is_pure_void_expr(c, thn) : (!has_els || is_pure_void_expr(c, els));
+  if (thn_empty && els_empty) {
+    comp_void(c, cond);
     return;
   }
-  comp(c, e[2], false);
+  if (els_empty) {
+    size_t jf = c->nlabels++;
+    comp_jump_false(c, cond, jf);
+    if (!swapped) comp_void(c, thn);
+    else if (has_els) comp_void(c, els);
+    patch_jump(c, jf, here(c));
+    return;
+  }
+  if (thn_empty) {
+    size_t jf = c->nlabels++;
+    comp_jump_true(c, cond, jf);
+    if (!swapped) comp_void(c, els);
+    else comp_void(c, thn);
+    patch_jump(c, jf, here(c));
+    return;
+  }
+  size_t jf = c->nlabels++;
+  comp_jump_false(c, cond, jf);
+  int d0 = c->depth;
+  if (!swapped) comp_void(c, thn);
+  else comp_void(c, els);
   size_t jend = emit_jump(c, LBM_BC_JMP);
   patch_jump(c, jf, here(c));
   c->depth = d0;
-  if (k == 4) comp(c, e[3], false);
-  else { emit0(c, LBM_BC_PUSH_NIL); adjust(c, 1); }
+  if (!swapped) comp_void(c, els);
+  else comp_void(c, thn);
   patch_jump(c, jend, here(c));
 }
 
@@ -759,9 +1001,8 @@ static void comp_cond(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
   for (unsigned int i = 1; i < k; i ++) {
     lbmc_node *cl;
     if (list_elems(c, e[i], &cl) != 2) fail(c, LBMC_SYNTAX, e[i]);
-    comp(c, cl[0], false);
-    size_t jf = emit_jump(c, LBM_BC_JMP_NIL);
-    adjust(c, -1);
+    size_t jf = c->nlabels++;
+    comp_jump_false(c, cl[0], jf);
     comp(c, cl[1], tail);
     if (!tail) {
       ends = (size_t*)grow(c, ends, sizeof(size_t), nends, &cap, nends + 1);
@@ -846,12 +1087,75 @@ static void comp_pattern(comp_t *c, lbmc_node p, size_t miss) {
   }
 }
 
+/* Match local v directly against pattern p without copying into an
+   extra slot when p is a binder, wildcard, or 2-element dotted pair. */
+static void comp_pattern_local(comp_t *c, lbmc_node p, unsigned int v, size_t miss) {
+  lbmc_node *ps = NULL;
+  unsigned int n = kind_of(c, p) == LBMC_NODE_LIST ? list_elems(c, p, &ps) : 0;
+  if (n >= 2 && is_sym(c, ps[0], "?")) {
+    copy_local(c, v, bind_local(c, ps[1]));
+    return;
+  }
+  if (n == 3 && is_sym(c, ps[1], ".")) {
+    lbmc_node *p0 = NULL, *p2 = NULL;
+    unsigned int n0 = kind_of(c, ps[0]) == LBMC_NODE_LIST ? list_elems(c, ps[0], &p0) : 0;
+    unsigned int n2 = kind_of(c, ps[2]) == LBMC_NODE_LIST ? list_elems(c, ps[2], &p2) : 0;
+    if (n0 >= 2 && is_sym(c, p0[0], "?") && n2 >= 2 && is_sym(c, p2[0], "?")) {
+      unsigned int hs = bind_local(c, p0[1]);
+      unsigned int ts = bind_local(c, p2[1]);
+      transient(c, 4);
+      emit4(c, LBM_BC_UNCONS_JMP, (int32_t)v, (int32_t)hs, (int32_t)ts, (int32_t)miss);
+      return;
+    }
+    emit_slot_op(c, LBM_BC_GET_LOCAL, v);
+    emit2(c, LBM_BC_CALL_FUND, const_sym(c, "list?", 5, ps[0]), 1);
+    jump_if_nil(c, miss);
+    emit_slot_op(c, LBM_BC_GET_LOCAL, v);
+    jump_if_nil(c, miss);
+    if (!is_sym(c, ps[0], "_")) {
+      emit_slot_op(c, LBM_BC_GET_LOCAL, v);
+      emit0(c, LBM_BC_CAR);
+      comp_pattern(c, ps[0], miss);
+    }
+    if (!is_sym(c, ps[2], "_")) {
+      emit_slot_op(c, LBM_BC_GET_LOCAL, v);
+      emit0(c, LBM_BC_CDR);
+      comp_pattern(c, ps[2], miss);
+    }
+    return;
+  }
+  if (n == 0 && is_sym(c, p, "_")) return;
+  emit_slot_op(c, LBM_BC_GET_LOCAL, v);
+  comp_pattern(c, p, miss);
+}
+
 /* (match e (pattern [guard] body) ...), no_match when no clause matches */
 static void comp_match(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
   if (k < 2) fail(c, LBMC_SYNTAX, e[0]);
-  comp(c, e[1], false);
-  unsigned int v = new_slot(c, e[1]);
-  emit_slot_op(c, LBM_BC_SET_LOCAL, v);
+  unsigned int v;
+  bool reuse = false;
+  if (kind_of(c, e[1]) == LBMC_NODE_SYMBOL) {
+    size_t len;
+    const char *name = sym_name(c, e[1], &len);
+    binding_t *b = lookup(c, name, len);
+    if (b && b->kind == BIND_LOCAL) {
+      reuse = true;
+      for (unsigned int i = 2; i < k; i ++) {
+        lbmc_node *cl;
+        unsigned int n = list_elems(c, e[i], &cl);
+        if (n == 3 && has_unsafe_var_mutation(c, cl[1], name, len)) {
+          reuse = false;
+          break;
+        }
+      }
+      if (reuse) v = b->slot;
+    }
+  }
+  if (!reuse) {
+    comp(c, e[1], false);
+    v = new_slot(c, e[1]);
+    emit_slot_op(c, LBM_BC_SET_LOCAL, v);
+  }
   int d0 = c->depth;
   size_t end = c->nlabels++;
   for (unsigned int i = 2; i < k; i ++) {
@@ -860,11 +1164,9 @@ static void comp_match(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
     if (n != 2 && n != 3) fail(c, LBMC_SYNTAX, e[i]);
     unsigned int mark = c->nscope;
     size_t next = c->nlabels++;
-    emit_slot_op(c, LBM_BC_GET_LOCAL, v);
-    comp_pattern(c, cl[0], next);
+    comp_pattern_local(c, cl[0], v, next);
     if (n == 3) {
-      comp(c, cl[1], false);
-      jump_if_nil(c, next);
+      comp_jump_false(c, cl[1], next);
     }
     comp(c, cl[n - 1], tail);
     if (!tail) emit1(c, LBM_BC_JMP, end);
@@ -1037,6 +1339,346 @@ static void fill_pattern(comp_t *c, lbmc_node pat) {
   adjust(c, -1);
 }
 
+/* --- Private unaliased f32 accumulator analysis ------------------------- */
+
+static bool is_f32_node(comp_t *c, lbmc_node n, lbmc_number_t *out) {
+  return kind_of(c, n) == LBMC_NODE_NUMBER &&
+         c->ast->number(c->fe, n, out) &&
+         out->type == LBMC_NUM_F32;
+}
+
+static bool match_mul_sym_f32(comp_t *c, lbmc_node n, const char *x, size_t xlen,
+                              lbmc_node *k_out) {
+  lbmc_iter_t it;
+  if (kind_of(c, n) != LBMC_NODE_LIST || !c->ast->list_begin(c->fe, n, &it)) return false;
+  lbmc_node *e;
+  if (list_elems(c, n, &e) != 3 || !is_sym(c, e[0], "*") || lookup(c, "*", 1)) return false;
+  lbmc_number_t num;
+  if (sym_named(c, e[1], x, xlen) && is_f32_node(c, e[2], &num)) { *k_out = e[2]; return true; }
+  if (sym_named(c, e[2], x, xlen) && is_f32_node(c, e[1], &num)) { *k_out = e[1]; return true; }
+  return false;
+}
+
+static bool match_fma_lc(comp_t *c, lbmc_node n, const char *x, size_t xlen,
+                         lbmc_node *k1_out, lbmc_node *k2_out) {
+  lbmc_iter_t it;
+  if (kind_of(c, n) != LBMC_NODE_LIST || !c->ast->list_begin(c->fe, n, &it)) return false;
+  lbmc_node *e;
+  if (list_elems(c, n, &e) != 3 || !is_sym(c, e[0], "+") || lookup(c, "+", 1)) return false;
+  lbmc_number_t num;
+  if (match_mul_sym_f32(c, e[1], x, xlen, k1_out) && is_f32_node(c, e[2], &num)) {
+    *k2_out = e[2];
+    return true;
+  }
+  if (match_mul_sym_f32(c, e[2], x, xlen, k1_out) && is_f32_node(c, e[1], &num)) {
+    *k2_out = e[1];
+    return true;
+  }
+  return false;
+}
+
+static bool match_madd_local(comp_t *c, lbmc_node n, const char *x, size_t xlen,
+                             lbmc_node *a_out, lbmc_node *b_out) {
+  lbmc_iter_t it;
+  if (kind_of(c, n) != LBMC_NODE_LIST || !c->ast->list_begin(c->fe, n, &it)) return false;
+  lbmc_node *e;
+  if (list_elems(c, n, &e) != 3 || !is_sym(c, e[0], "+") || lookup(c, "+", 1)) return false;
+  lbmc_node prod = NULL;
+  if (sym_named(c, e[1], x, xlen)) prod = e[2];
+  else if (sym_named(c, e[2], x, xlen)) prod = e[1];
+  else return false;
+  if (kind_of(c, prod) != LBMC_NODE_LIST || !c->ast->list_begin(c->fe, prod, &it)) return false;
+  lbmc_node *pe;
+  if (list_elems(c, prod, &pe) != 3 || !is_sym(c, pe[0], "*") || lookup(c, "*", 1)) return false;
+  *a_out = pe[1];
+  *b_out = pe[2];
+  return true;
+}
+
+static bool priv_f32_mentions_or_env(comp_t *c, lbmc_node n, const char *x, size_t xlen,
+                                     int depth) {
+  if (depth > 256) return true;
+  if (kind_of(c, n) == LBMC_NODE_SYMBOL) return sym_named(c, n, x, xlen);
+  lbmc_iter_t it;
+  if (kind_of(c, n) != LBMC_NODE_LIST || !c->ast->list_begin(c->fe, n, &it)) return false;
+  lbmc_node el;
+  bool first = true;
+  while (c->ast->list_next(c->fe, &it, &el)) {
+    if (first) {
+      first = false;
+      if (is_sym(c, el, "quote") && !lookup(c, "quote", 5)) return false;
+      if (is_sym(c, el, "set") || is_sym(c, el, "setvar") ||
+          is_sym(c, el, "eval") || is_sym(c, el, "eval-program")) {
+        return true;
+      }
+    }
+    if (priv_f32_mentions_or_env(c, el, x, xlen, depth + 1)) return true;
+  }
+  return false;
+}
+
+static bool priv_f32_pat_conflicts(comp_t *c, lbmc_node pat, const char *x, size_t xlen) {
+  if (kind_of(c, pat) == LBMC_NODE_SYMBOL) {
+    return sym_named(c, pat, x, xlen) ||
+           is_sym(c, pat, "looprange") || is_sym(c, pat, "loopfor") ||
+           is_sym(c, pat, "loopwhile") || is_sym(c, pat, "loopforeach");
+  }
+  lbmc_iter_t it;
+  if (kind_of(c, pat) != LBMC_NODE_LIST || !c->ast->list_begin(c->fe, pat, &it)) return true;
+  lbmc_node el;
+  while (c->ast->list_next(c->fe, &it, &el)) {
+    if (priv_f32_pat_conflicts(c, el, x, xlen)) return true;
+  }
+  return false;
+}
+
+static bool is_val_only_binop(comp_t *c, lbmc_node sym) {
+  if (kind_of(c, sym) != LBMC_NODE_SYMBOL) return false;
+  size_t len;
+  const char *name = sym_name(c, sym, &len);
+  if (lookup(c, name, len)) return false;
+  return name_eq(name, len, "+") || name_eq(name, len, "-") ||
+         name_eq(name, len, "*") || name_eq(name, len, "/") ||
+         name_eq(name, len, "<") || name_eq(name, len, ">") ||
+         name_eq(name, len, "<=") || name_eq(name, len, ">=") ||
+         name_eq(name, len, "=");
+}
+
+/* True if expression n neither returns raw x, nor passes raw x to anything
+   that can retain a pointer to x, nor mutates/shadows x, nor uses dynamic env. */
+static bool priv_f32_expr_ok(comp_t *c, lbmc_node n, const char *x, size_t xlen, int depth) {
+  if (depth > 256) return false;
+  if (kind_of(c, n) == LBMC_NODE_SYMBOL) return !sym_named(c, n, x, xlen);
+  if (kind_of(c, n) != LBMC_NODE_LIST) return true;
+  lbmc_iter_t it;
+  if (!c->ast->list_begin(c->fe, n, &it)) return false;
+  lbmc_node *e;
+  unsigned int k = list_elems(c, n, &e);
+  if (k == 0) return true;
+  if (kind_of(c, e[0]) == LBMC_NODE_SYMBOL) {
+    size_t len;
+    const char *name = sym_name(c, e[0], &len);
+    if (name_eq(name, len, "quote") && !lookup(c, "quote", 5)) return true;
+    if (name_eq(name, len, "set") || name_eq(name, len, "setvar") ||
+        name_eq(name, len, "eval") || name_eq(name, len, "eval-program")) {
+      return false;
+    }
+    if (name_eq(name, len, "setq") && !lookup(c, "setq", 4)) {
+      if (k != 3 || sym_named(c, e[1], x, xlen)) return false;
+      return priv_f32_expr_ok(c, e[2], x, xlen, depth + 1);
+    }
+    if (name_eq(name, len, "lambda") || name_eq(name, len, "fn") ||
+        name_eq(name, len, "loopwhile-thd") || name_eq(name, len, "recv") ||
+        name_eq(name, len, "recv-to") || name_eq(name, len, "match") ||
+        name_eq(name, len, "trap") || name_eq(name, len, "let") ||
+        name_eq(name, len, "loop") || name_eq(name, len, "progn") ||
+        name_eq(name, len, "var") || name_eq(name, len, "loopfor") ||
+        name_eq(name, len, "looprange") || name_eq(name, len, "loopforeach") ||
+        name_eq(name, len, "loopwhile")) {
+      return !priv_f32_mentions_or_env(c, n, x, xlen, depth + 1);
+    }
+    if (k == 3 && is_val_only_binop(c, e[0])) {
+      bool ok1 = sym_named(c, e[1], x, xlen) || priv_f32_expr_ok(c, e[1], x, xlen, depth + 1);
+      bool ok2 = sym_named(c, e[2], x, xlen) || priv_f32_expr_ok(c, e[2], x, xlen, depth + 1);
+      return ok1 && ok2;
+    }
+    if ((name_eq(name, len, "if") && !lookup(c, "if", 2)) ||
+        (name_eq(name, len, "and") && !lookup(c, "and", 3)) ||
+        (name_eq(name, len, "or") && !lookup(c, "or", 2)) ||
+        (name_eq(name, len, "not") && !lookup(c, "not", 3))) {
+      for (unsigned int i = 1; i < k; i ++) {
+        if (!priv_f32_expr_ok(c, e[i], x, xlen, depth + 1)) return false;
+      }
+      return true;
+    }
+  }
+  for (unsigned int i = 0; i < k; i ++) {
+    if (!priv_f32_expr_ok(c, e[i], x, xlen, depth + 1)) return false;
+  }
+  return true;
+}
+
+/* True if void-context statement n never escapes raw x, never shadows x, and
+   only mutates x via FMA_LC_LOCAL / MADD_LOCAL updates. */
+static bool priv_f32_stmt_ok(comp_t *c, lbmc_node n, const char *x, size_t xlen,
+                             bool *has_upd, int depth) {
+  if (depth > 256) return false;
+  if (kind_of(c, n) != LBMC_NODE_LIST) return true;
+  lbmc_iter_t it;
+  if (!c->ast->list_begin(c->fe, n, &it)) return false;
+  lbmc_node *e;
+  unsigned int k = list_elems(c, n, &e);
+  if (k == 0) return true;
+  if (kind_of(c, e[0]) == LBMC_NODE_SYMBOL) {
+    size_t len;
+    const char *name = sym_name(c, e[0], &len);
+    if (name_eq(name, len, "quote") && !lookup(c, "quote", 5)) return true;
+    if (name_eq(name, len, "set") || name_eq(name, len, "setvar") ||
+        name_eq(name, len, "eval") || name_eq(name, len, "eval-program")) {
+      return false;
+    }
+    if (name_eq(name, len, "setq") && !lookup(c, "setq", 4)) {
+      if (k != 3) return false;
+      if (sym_named(c, e[1], x, xlen)) {
+        lbmc_node a, b;
+        if (match_fma_lc(c, e[2], x, xlen, &a, &b)) {
+          *has_upd = true;
+          return true;
+        }
+        if (match_madd_local(c, e[2], x, xlen, &a, &b) &&
+            priv_f32_expr_ok(c, a, x, xlen, depth + 1) &&
+            priv_f32_expr_ok(c, b, x, xlen, depth + 1)) {
+          *has_upd = true;
+          return true;
+        }
+        return false;
+      }
+      return priv_f32_expr_ok(c, e[2], x, xlen, depth + 1);
+    }
+    if (name_eq(name, len, "progn") && !lookup(c, "progn", 5)) {
+      for (unsigned int i = 1; i < k; i ++) {
+        lbmc_iter_t vit;
+        lbmc_node vh;
+        if (kind_of(c, e[i]) == LBMC_NODE_LIST && c->ast->list_begin(c->fe, e[i], &vit) &&
+            c->ast->list_next(c->fe, &vit, &vh) && is_sym(c, vh, "var") &&
+            !lookup(c, "var", 3)) {
+          lbmc_node *ve;
+          if (i == k - 1 || list_elems(c, e[i], &ve) != 3) return false;
+          if (priv_f32_pat_conflicts(c, ve[1], x, xlen)) return false;
+          if (!priv_f32_expr_ok(c, ve[2], x, xlen, depth + 1)) return false;
+          continue;
+        }
+        if (!priv_f32_stmt_ok(c, e[i], x, xlen, has_upd, depth + 1)) return false;
+      }
+      return true;
+    }
+    if (name_eq(name, len, "if") && !lookup(c, "if", 2) && (k == 3 || k == 4)) {
+      if (!priv_f32_expr_ok(c, e[1], x, xlen, depth + 1)) return false;
+      if (!priv_f32_stmt_ok(c, e[2], x, xlen, has_upd, depth + 1)) return false;
+      return k == 3 || priv_f32_stmt_ok(c, e[3], x, xlen, has_upd, depth + 1);
+    }
+    if (name_eq(name, len, "let") && !lookup(c, "let", 3) && k == 3) {
+      lbmc_iter_t bit;
+      if (kind_of(c, e[1]) != LBMC_NODE_LIST || !c->ast->list_begin(c->fe, e[1], &bit)) return false;
+      lbmc_node *bs;
+      unsigned int nb = list_elems(c, e[1], &bs);
+      for (unsigned int i = 0; i < nb; i ++) {
+        lbmc_iter_t bi;
+        if (kind_of(c, bs[i]) != LBMC_NODE_LIST || !c->ast->list_begin(c->fe, bs[i], &bi)) return false;
+        lbmc_node *pair;
+        if (list_elems(c, bs[i], &pair) != 2) return false;
+        if (priv_f32_pat_conflicts(c, pair[0], x, xlen)) return false;
+        if (!priv_f32_expr_ok(c, pair[1], x, xlen, depth + 1)) return false;
+      }
+      return priv_f32_stmt_ok(c, e[2], x, xlen, has_upd, depth + 1);
+    }
+    if (name_eq(name, len, "looprange") && !lookup(c, "looprange", 9) && k == 5) {
+      return !priv_f32_pat_conflicts(c, e[1], x, xlen) &&
+             priv_f32_expr_ok(c, e[2], x, xlen, depth + 1) &&
+             priv_f32_expr_ok(c, e[3], x, xlen, depth + 1) &&
+             priv_f32_stmt_ok(c, e[4], x, xlen, has_upd, depth + 1);
+    }
+    if (name_eq(name, len, "loopfor") && !lookup(c, "loopfor", 7) && k == 6) {
+      return !priv_f32_pat_conflicts(c, e[1], x, xlen) &&
+             priv_f32_expr_ok(c, e[2], x, xlen, depth + 1) &&
+             priv_f32_expr_ok(c, e[3], x, xlen, depth + 1) &&
+             priv_f32_expr_ok(c, e[4], x, xlen, depth + 1) &&
+             priv_f32_stmt_ok(c, e[5], x, xlen, has_upd, depth + 1);
+    }
+    if (name_eq(name, len, "loopwhile") && !lookup(c, "loopwhile", 9) && k == 3) {
+      return priv_f32_expr_ok(c, e[1], x, xlen, depth + 1) &&
+             priv_f32_stmt_ok(c, e[2], x, xlen, has_upd, depth + 1);
+    }
+    if (name_eq(name, len, "loopforeach") && !lookup(c, "loopforeach", 11) && k == 4) {
+      return !priv_f32_pat_conflicts(c, e[1], x, xlen) &&
+             priv_f32_expr_ok(c, e[2], x, xlen, depth + 1) &&
+             priv_f32_stmt_ok(c, e[3], x, xlen, has_upd, depth + 1);
+    }
+  }
+  return priv_f32_expr_ok(c, n, x, xlen, depth + 1);
+}
+
+/* True if local x (initialized to an f32 literal) is provably unaliased
+   throughout all in-place updates in rem[0..nrem-1] and has at least one. */
+static bool priv_f32_body_ok(comp_t *c, lbmc_node *rem, unsigned int nrem,
+                             const char *x, size_t xlen, bool void_body) {
+  if (nrem == 0) return false;
+  bool has_upd = false;
+  for (unsigned int i = 0; i + 1 < nrem; i ++) {
+    lbmc_iter_t vit;
+    lbmc_node vh;
+    if (kind_of(c, rem[i]) == LBMC_NODE_LIST && c->ast->list_begin(c->fe, rem[i], &vit) &&
+        c->ast->list_next(c->fe, &vit, &vh) && is_sym(c, vh, "var") &&
+        !lookup(c, "var", 3)) {
+      lbmc_node *ve;
+      if (list_elems(c, rem[i], &ve) != 3) return false;
+      if (priv_f32_pat_conflicts(c, ve[1], x, xlen)) return false;
+      if (!priv_f32_expr_ok(c, ve[2], x, xlen, 0)) return false;
+      continue;
+    }
+    if (!priv_f32_stmt_ok(c, rem[i], x, xlen, &has_upd, 0)) return false;
+  }
+  lbmc_node last = rem[nrem - 1];
+  if (has_upd && !has_unsafe_var_mutation(c, last, x, xlen)) {
+    /* All mutations of x finished before last; last may freely read or return x. */
+    return true;
+  }
+  if (void_body && priv_f32_stmt_ok(c, last, x, xlen, &has_upd, 0) && has_upd) {
+    return true;
+  }
+  return false;
+}
+
+/* (var x <f32 literal>) followed by rem: if x is a provably private
+   accumulator, bind it to a fresh box (FBOX_LOCAL) that FMA_LC_LOCAL and
+   MADD_LOCAL then update in place. */
+static bool try_bind_priv_f32(comp_t *c, lbmc_node *ve, lbmc_node *rem, unsigned int nrem,
+                              bool void_body) {
+  if (kind_of(c, ve[1]) != LBMC_NODE_SYMBOL || skip_in_pattern(c, ve[1])) return false;
+  lbmc_number_t fnum;
+  size_t vlen;
+  const char *vname = sym_name(c, ve[1], &vlen);
+  if (builtin(vname, vlen) || !is_f32_node(c, ve[2], &fnum) ||
+      !priv_f32_body_ok(c, rem, nrem, vname, vlen, void_body)) {
+    return false;
+  }
+  unsigned int ci = const_num(c, &fnum, ve[2]);
+  unsigned int slot = bind_local(c, ve[1]);
+  c->scope[c->nscope - 1].priv_f32 = true;
+  c->scope[c->nscope - 1].is_num = true;
+  emit2(c, LBM_BC_FBOX_LOCAL, (int32_t)slot, (int32_t)ci);
+  return true;
+}
+
+/* (var x <number>) just bound: x stays a number if nothing in rem sets it. */
+static void mark_num_var(comp_t *c, lbmc_node *ve, lbmc_node *rem, unsigned int nrem) {
+  if (kind_of(c, ve[1]) != LBMC_NODE_SYMBOL || skip_in_pattern(c, ve[1]) ||
+      kind_of(c, ve[2]) != LBMC_NODE_NUMBER) {
+    return;
+  }
+  size_t vlen;
+  const char *vname = sym_name(c, ve[1], &vlen);
+  for (unsigned int j = 0; j < nrem; j ++) {
+    if (has_unsafe_var_mutation(c, rem[j], vname, vlen)) return;
+  }
+  c->scope[c->nscope - 1].is_num = true;
+}
+
+/* Before the last expression of a body, give each private f32 local of
+   that body that the expression may let escape a fresh box. A continuation
+   captured before an in-place update holds the box in its copy of the
+   locals, and re-entering it would update the box again after it escaped. */
+static void priv_f32_unshare(comp_t *c, unsigned int mark, lbmc_node last) {
+  for (unsigned int i = mark; i < c->nscope; i ++) {
+    binding_t *b = &c->scope[i];
+    if (b->kind == BIND_LOCAL && b->priv_f32 &&
+        !has_unsafe_var_mutation(c, last, b->name, b->len) &&
+        !priv_f32_expr_ok(c, last, b->name, b->len, 0)) {
+      emit1(c, LBM_BC_FCOPY_LOCAL, b->slot);
+    }
+  }
+}
+
 /* Sequence of expressions, with (var x e) adding bindings for the rest
    of the sequence. */
 static void comp_body(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
@@ -1057,6 +1699,7 @@ static void comp_body(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
           c->ast->list_next(c->fe, &it, &head) && is_sym(c, head, "var") &&
           !lookup(c, "var", 3)) {
         if (last || list_elems(c, e[i], &ve) != 3) fail(c, LBMC_SYNTAX, e[i]);
+        if (try_bind_priv_f32(c, ve, e + i + 1, k - i - 1, false)) continue;
         /* The evaluator binds a placeholder that lookups skip, so the value
            sees the outer binding. A lambda in the value that refers to the
            name is left to the interpreter (see push_pending). */
@@ -1066,11 +1709,45 @@ static void comp_body(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
         c->npending = pmark;
         bind_pattern(c, ve[1]);
         fill_pattern(c, ve[1]); /* value of var is discarded */
+        mark_num_var(c, ve, e + i + 1, k - i - 1);
         continue;
       }
     }
-    comp(c, e[i], last && tail);
-    if (!last) { emit0(c, LBM_BC_POP); adjust(c, -1); }
+    if (last) {
+      priv_f32_unshare(c, mark, e[i]);
+      comp(c, e[i], tail);
+    } else {
+      comp_void(c, e[i]);
+    }
+  }
+  c->nscope = mark;
+}
+
+static void comp_body_void(comp_t *c, lbmc_node *e, unsigned int k) {
+  unsigned int mark = c->nscope;
+  for (unsigned int i = 0; i < k; i ++) {
+    bool last = (i == k - 1);
+    lbmc_node *ve;
+    if (kind_of(c, e[i]) == LBMC_NODE_LIST) {
+      lbmc_iter_t it;
+      lbmc_node head;
+      if (c->ast->list_begin(c->fe, e[i], &it) &&
+          c->ast->list_next(c->fe, &it, &head) && is_sym(c, head, "var") &&
+          !lookup(c, "var", 3)) {
+        if (last || list_elems(c, e[i], &ve) != 3) fail(c, LBMC_SYNTAX, e[i]);
+        if (try_bind_priv_f32(c, ve, e + i + 1, k - i - 1, true)) continue;
+        unsigned int pmark = c->npending;
+        push_pending(c, ve[1]);
+        comp(c, ve[2], false);
+        c->npending = pmark;
+        bind_pattern(c, ve[1]);
+        fill_pattern(c, ve[1]);
+        mark_num_var(c, ve, e + i + 1, k - i - 1);
+        continue;
+      }
+    }
+    if (last) priv_f32_unshare(c, mark, e[i]);
+    comp_void(c, e[i]);
   }
   c->nscope = mark;
 }
@@ -1181,35 +1858,37 @@ static void comp_define(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
 }
 
 /* (loop ((x e) ...) cond body), evaluates to nil. */
-static void comp_loop_form(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
+static void comp_loop_form(comp_t *c, lbmc_node *e, unsigned int k, bool tail, bool void_ctx) {
   if (k != 4) fail(c, LBMC_SYNTAX, e[0]);
   unsigned int mark = c->nscope;
   bind_let_list(c, e[1]);
   size_t top = here(c);
-  comp(c, e[2], false);
-  size_t jf = emit_jump(c, LBM_BC_JMP_NIL);
-  adjust(c, -1);
-  comp(c, e[3], false);
-  emit0(c, LBM_BC_POP);
-  adjust(c, -1);
+  size_t jf = c->nlabels++;
+  comp_jump_false(c, e[2], jf);
+  comp_void(c, e[3]);
   emit_jump_back(c, LBM_BC_JMP, top);
   patch_jump(c, jf, here(c));
-  emit0(c, LBM_BC_PUSH_NIL);
-  adjust(c, 1);
+  if (!void_ctx) {
+    emit0(c, LBM_BC_PUSH_NIL);
+    adjust(c, 1);
+    finish(c, tail);
+  }
   c->nscope = mark;
-  finish(c, tail);
 }
 
 /* --- core loop macros -------------------------------------------------- */
 
-/* Common prologue: push the loop result (nil), make break available and
-   poison the names the macro expansion binds. */
-static loop_t *loop_begin(comp_t *c, bool foreach) {
-  emit0(c, LBM_BC_PUSH_NIL);
-  adjust(c, 1);
+/* Common prologue: push the loop result (nil unless void_loop), make break
+   available and poison the names the macro expansion binds. */
+static loop_t *loop_begin(comp_t *c, bool foreach, bool void_loop) {
+  if (!void_loop) {
+    emit0(c, LBM_BC_PUSH_NIL);
+    adjust(c, 1);
+  }
   loop_t *l = (loop_t*)c_alloc(c, sizeof(loop_t));
   memset(l, 0, sizeof(*l));
   l->base_depth = (unsigned int)c->depth;
+  l->void_loop = void_loop;
   push_binding(c, "res", 3, BIND_POISON);
   push_binding(c, "loop", 4, BIND_POISON);
   if (foreach) push_binding(c, "rst", 3, BIND_POISON);
@@ -1222,74 +1901,320 @@ static void loop_end(comp_t *c, loop_t *l, size_t jexit, unsigned int mark, bool
   for (unsigned int i = 0; i < l->npatches; i ++) patch_jump(c, l->patches[i], here(c));
   c->depth = (int)l->base_depth;
   c->nscope = mark;
-  finish(c, tail);
+  if (!l->void_loop) finish(c, tail);
 }
 
-/* L: cond; JMP_NIL end; POP; ... body ...; JMP L */
-static size_t loop_test(comp_t *c) {
+/* L: cond; JMP_NIL end; [POP]; ... body ...; JMP L */
+static size_t loop_test(comp_t *c, const loop_t *l) {
   size_t jf = emit_jump(c, LBM_BC_JMP_NIL);
   adjust(c, -1);
-  emit0(c, LBM_BC_POP); /* previous result */
-  adjust(c, -1);
+  if (!l->void_loop) {
+    emit0(c, LBM_BC_POP); /* previous result */
+    adjust(c, -1);
+  }
   return jf;
 }
 
-static void comp_loopwhile(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
+static bool is_pure_loop_step(comp_t *c, lbmc_node upd, const char *it_name, size_t it_len,
+                              int *out_delta, bool *out_sub) {
+  if (kind_of(c, upd) != LBMC_NODE_LIST) return false;
+  lbmc_node *ue;
+  if (list_elems(c, upd, &ue) != 3) return false;
+  if (is_sym(c, ue[0], "+") && !lookup(c, "+", 1)) {
+    if (sym_named(c, ue[1], it_name, it_len) && is_i8_node(c, ue[2], out_delta)) {
+      *out_sub = false;
+      return true;
+    }
+    if (sym_named(c, ue[2], it_name, it_len) && is_i8_node(c, ue[1], out_delta)) {
+      *out_sub = false;
+      return true;
+    }
+  } else if (is_sym(c, ue[0], "-") && !lookup(c, "-", 1)) {
+    if (sym_named(c, ue[1], it_name, it_len) && is_i8_node(c, ue[2], out_delta)) {
+      *out_sub = true;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool loop_var_guaranteed_num(comp_t *c, lbmc_node start, lbmc_node cond,
+                                    const char *it_name, size_t it_len) {
+  if (kind_of(c, start) == LBMC_NODE_NUMBER) return true;
+  if (kind_of(c, cond) != LBMC_NODE_LIST) return false;
+  lbmc_node *ce;
+  if (list_elems(c, cond, &ce) != 3 || kind_of(c, ce[0]) != LBMC_NODE_SYMBOL) return false;
+  size_t clen;
+  const char *cname = sym_name(c, ce[0], &clen);
+  if (lookup(c, cname, clen)) return false;
+  if (name_eq(cname, clen, "<") || name_eq(cname, clen, ">") ||
+      name_eq(cname, clen, "<=") || name_eq(cname, clen, ">=") ||
+      name_eq(cname, clen, "=")) {
+    return sym_named(c, ce[1], it_name, it_len) || sym_named(c, ce[2], it_name, it_len);
+  }
+  return false;
+}
+
+static void comp_loopwhile(comp_t *c, lbmc_node *e, unsigned int k, bool tail, bool void_ctx) {
   if (k != 3) fail(c, LBMC_SYNTAX, e[0]);
   unsigned int mark = c->nscope;
-  loop_t *l = loop_begin(c, false);
+  loop_t *l = loop_begin(c, false, void_ctx);
   size_t top = here(c);
-  comp(c, e[1], false);
-  size_t jf = loop_test(c);
-  comp(c, e[2], false);
+  size_t jf = c->nlabels++;
+  comp_jump_false(c, e[1], jf);
+  if (!l->void_loop) {
+    emit0(c, LBM_BC_POP);
+    adjust(c, -1);
+  }
+  if (void_ctx) comp_void(c, e[2]);
+  else          comp(c, e[2], false);
   emit_jump_back(c, LBM_BC_JMP, top);
   loop_end(c, l, jf, mark, tail);
 }
 
+static bool match_var_loop_step(comp_t *c, lbmc_node upd, const char *it_name, size_t it_len,
+                                const char **step_name, size_t *step_len,
+                                unsigned int *step_slot, bool *step_is_num) {
+  if (kind_of(c, upd) != LBMC_NODE_LIST) return false;
+  lbmc_node *ue;
+  if (list_elems(c, upd, &ue) != 3 || !is_sym(c, ue[0], "+") || lookup(c, "+", 1)) return false;
+  lbmc_node other = NULL;
+  if (sym_named(c, ue[1], it_name, it_len)) other = ue[2];
+  else if (sym_named(c, ue[2], it_name, it_len)) other = ue[1];
+  else return false;
+  if (kind_of(c, other) != LBMC_NODE_SYMBOL) return false;
+  size_t slen;
+  const char *sname = sym_name(c, other, &slen);
+  binding_t *sb = lookup(c, sname, slen);
+  if (!sb || sb->kind != BIND_LOCAL) return false;
+  *step_name = sname;
+  *step_len = slen;
+  *step_slot = sb->slot;
+  *step_is_num = sb->is_num;
+  return true;
+}
+
+static bool match_counted_rhs(comp_t *c, lbmc_node rhs, bool is_le,
+                              uint8_t *jn_op, uint8_t *step_op, int32_t *rhs_arg) {
+  if (kind_of(c, rhs) == LBMC_NODE_SYMBOL) {
+    size_t rlen;
+    const char *rname = sym_name(c, rhs, &rlen);
+    binding_t *rb = lookup(c, rname, rlen);
+    if (rb && rb->kind == BIND_LOCAL) {
+      *jn_op = is_le ? LBM_BC_JNLE_LL : LBM_BC_JNLT_LL;
+      *step_op = is_le ? LBM_BC_ADDI_JLE_LL : LBM_BC_ADDI_JLT_LL;
+      *rhs_arg = (int32_t)rb->slot;
+      return true;
+    }
+  } else if (!is_le && kind_of(c, rhs) == LBMC_NODE_NUMBER) {
+    lbmc_number_t num;
+    if (c->ast->number(c->fe, rhs, &num)) {
+      if (num.type == LBMC_NUM_I && num.v.i >= -128 && num.v.i <= 127) {
+        *jn_op = LBM_BC_JNLT_LI;
+        *step_op = LBM_BC_ADDI_JLT_LI;
+        *rhs_arg = (int32_t)num.v.i;
+        return true;
+      }
+      unsigned int ci = const_num(c, &num, rhs);
+      if (ci <= 255) {
+        *jn_op = LBM_BC_JNLT_LC;
+        *step_op = LBM_BC_ADDI_JLT_LC;
+        *rhs_arg = (int32_t)ci;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /* (loopfor it start cond update body): update is evaluated before body,
-   both with the old value of it. */
-static void comp_loopfor(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
+   both with the old value of it. When update is a pure (+/- it k) step on
+   a guaranteed number and body does not mutate it, emit it in place after
+   body without a temporary local or MOV_LOCAL, and rotate simple counted
+   loops into a single bottom-of-loop ADDI_J* instruction. A cond that
+   sets it can leave anything in it, so the number is not guaranteed
+   then: the step could fail, and has to fail before body runs. */
+static void comp_loopfor(comp_t *c, lbmc_node *e, unsigned int k, bool tail, bool void_ctx) {
   if (k != 6) fail(c, LBMC_SYNTAX, e[0]);
   unsigned int mark = c->nscope;
-  loop_t *l = loop_begin(c, false);
+  loop_t *l = loop_begin(c, false, void_ctx);
   comp(c, e[2], false);
   unsigned int it = bind_local(c, e[1]);
+  unsigned int it_scope = c->nscope - 1;
   emit_slot_op(c, LBM_BC_SET_LOCAL, it);
+  size_t it_len = 0;
+  const char *it_name = sym_name(c, e[1], &it_len);
+  int delta = 0;
+  bool is_sub = false;
+  bool no_it_mut = !has_unsafe_var_mutation(c, e[3], it_name, it_len) &&
+                   !has_unsafe_var_mutation(c, e[5], it_name, it_len);
+  bool it_num = loop_var_guaranteed_num(c, e[2], e[3], it_name, it_len);
+  bool inplace = is_pure_loop_step(c, e[4], it_name, it_len, &delta, &is_sub) &&
+                 it_num && no_it_mut;
+  if (inplace) {
+    c->scope[it_scope].is_num = true;
+    if ((!is_sub || delta != -128) && kind_of(c, e[3]) == LBMC_NODE_LIST) {
+      lbmc_node *ce;
+      if (list_elems(c, e[3], &ce) == 3 && kind_of(c, ce[0]) == LBMC_NODE_SYMBOL &&
+          sym_named(c, ce[1], it_name, it_len)) {
+        size_t clen;
+        const char *cname = sym_name(c, ce[0], &clen);
+        bool is_lt = name_eq(cname, clen, "<") && !lookup(c, "<", 1);
+        bool is_le = name_eq(cname, clen, "<=") && !lookup(c, "<=", 2);
+        uint8_t jn_op = 0, step_op = 0;
+        int32_t rhs_arg = 0;
+        if ((is_lt || is_le) && match_counted_rhs(c, ce[2], is_le, &jn_op, &step_op, &rhs_arg)) {
+          int step = is_sub ? -delta : delta;
+          size_t jf = c->nlabels++;
+          transient(c, 4);
+          emit(c, jn_op, (int32_t)it, rhs_arg, (int32_t)jf);
+          size_t body_lbl = here(c);
+          if (!l->void_loop) {
+            emit0(c, LBM_BC_POP);
+            adjust(c, -1);
+          }
+          if (void_ctx) comp_void(c, e[5]);
+          else          comp(c, e[5], false);
+          transient(c, 4);
+          emit4(c, step_op, (int32_t)it, (int32_t)step, rhs_arg, (int32_t)body_lbl);
+          loop_end(c, l, jf, mark, tail);
+          return;
+        }
+      }
+    }
+    size_t top = here(c);
+    size_t jf = c->nlabels++;
+    comp_jump_false(c, e[3], jf);
+    if (!l->void_loop) {
+      emit0(c, LBM_BC_POP);
+      adjust(c, -1);
+    }
+    if (void_ctx) comp_void(c, e[5]);
+    else          comp(c, e[5], false);
+    transient(c, 2);
+    emit(c, is_sub ? LBM_BC_SUBI_LOCAL : LBM_BC_ADDI_LOCAL, (int32_t)it, (int32_t)it, (int32_t)delta);
+    emit_jump_back(c, LBM_BC_JMP, top);
+    loop_end(c, l, jf, mark, tail);
+    return;
+  }
+  if (no_it_mut && kind_of(c, e[3]) == LBMC_NODE_LIST) {
+    lbmc_node *ce;
+    const char *step_name = NULL;
+    size_t step_len = 0;
+    unsigned int step_slot = 0;
+    bool step_is_num = false;
+    if (list_elems(c, e[3], &ce) == 3 && is_sym(c, ce[0], "<") && !lookup(c, "<", 1) &&
+        sym_named(c, ce[1], it_name, it_len) && kind_of(c, ce[2]) == LBMC_NODE_SYMBOL &&
+        match_var_loop_step(c, e[4], it_name, it_len, &step_name, &step_len,
+                            &step_slot, &step_is_num)) {
+      size_t llen;
+      const char *lname = sym_name(c, ce[2], &llen);
+      binding_t *lb = lookup(c, lname, llen);
+      if (lb && lb->kind == BIND_LOCAL &&
+          (step_is_num || step_slot == it || step_slot == lb->slot) &&
+          !has_unsafe_var_mutation(c, e[3], step_name, step_len) &&
+          !has_unsafe_var_mutation(c, e[5], step_name, step_len)) {
+        c->scope[it_scope].is_num = true;
+        size_t jf = c->nlabels++;
+        transient(c, 4);
+        emit(c, LBM_BC_JNLT_LL, (int32_t)it, (int32_t)lb->slot, (int32_t)jf);
+        size_t body_lbl = here(c);
+        if (!l->void_loop) {
+          emit0(c, LBM_BC_POP);
+          adjust(c, -1);
+        }
+        if (void_ctx) comp_void(c, e[5]);
+        else          comp(c, e[5], false);
+        transient(c, 4);
+        emit4(c, LBM_BC_ADD_JLT_LLL, (int32_t)it, (int32_t)step_slot,
+              (int32_t)lb->slot, (int32_t)body_lbl);
+        loop_end(c, l, jf, mark, tail);
+        return;
+      }
+    }
+  }
   unsigned int tmp = new_slot(c, e[0]);
   size_t top = here(c);
-  comp(c, e[3], false);
-  size_t jf = loop_test(c);
+  size_t jf = c->nlabels++;
+  comp_jump_false(c, e[3], jf);
+  if (!l->void_loop) {
+    emit0(c, LBM_BC_POP);
+    adjust(c, -1);
+  }
   comp(c, e[4], false);
   emit_slot_op(c, LBM_BC_SET_LOCAL, tmp);
-  comp(c, e[5], false);
+  if (void_ctx) comp_void(c, e[5]);
+  else          comp(c, e[5], false);
   emit_slot_op(c, LBM_BC_GET_LOCAL, tmp);
   emit_slot_op(c, LBM_BC_SET_LOCAL, it);
   emit_jump_back(c, LBM_BC_JMP, top);
   loop_end(c, l, jf, mark, tail);
 }
 
-/* (looprange it start end body): end is re-evaluated every iteration. */
-static void comp_looprange(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
+/* (looprange it start end body): end is re-evaluated every iteration.
+   (< it end) has it a number for the step that follows, unless end
+   sets it: the step is then not moved after body, as in loopfor. */
+static void comp_looprange(comp_t *c, lbmc_node *e, unsigned int k, bool tail, bool void_ctx) {
   if (k != 5) fail(c, LBMC_SYNTAX, e[0]);
   unsigned int mark = c->nscope;
-  loop_t *l = loop_begin(c, false);
+  loop_t *l = loop_begin(c, false, void_ctx);
   comp(c, e[2], false);
   unsigned int it = bind_local(c, e[1]);
+  unsigned int it_scope = c->nscope - 1;
   emit_slot_op(c, LBM_BC_SET_LOCAL, it);
+  size_t it_len = 0;
+  const char *it_name = sym_name(c, e[1], &it_len);
+  bool inplace = !has_unsafe_var_mutation(c, e[3], it_name, it_len) &&
+                 !has_unsafe_var_mutation(c, e[4], it_name, it_len);
+  if (inplace) {
+    c->scope[it_scope].is_num = true;
+    uint8_t jn_op = 0, step_op = 0;
+    int32_t rhs_arg = 0;
+    if (match_counted_rhs(c, e[3], false, &jn_op, &step_op, &rhs_arg)) {
+      size_t jf = c->nlabels++;
+      transient(c, 4);
+      emit(c, jn_op, (int32_t)it, rhs_arg, (int32_t)jf);
+      size_t body_lbl = here(c);
+      if (!l->void_loop) {
+        emit0(c, LBM_BC_POP);
+        adjust(c, -1);
+      }
+      if (void_ctx) comp_void(c, e[4]);
+      else          comp(c, e[4], false);
+      transient(c, 4);
+      emit4(c, step_op, (int32_t)it, 1, rhs_arg, (int32_t)body_lbl);
+      loop_end(c, l, jf, mark, tail);
+      return;
+    }
+    size_t top = here(c);
+    emit_slot_op(c, LBM_BC_GET_LOCAL, it);
+    comp(c, e[3], false);
+    emit0(c, LBM_BC_LT);
+    adjust(c, -1);
+    size_t jf = loop_test(c, l);
+    if (void_ctx) comp_void(c, e[4]);
+    else          comp(c, e[4], false);
+    transient(c, 2);
+    emit(c, LBM_BC_ADDI_LOCAL, (int32_t)it, (int32_t)it, 1);
+    emit_jump_back(c, LBM_BC_JMP, top);
+    loop_end(c, l, jf, mark, tail);
+    return;
+  }
   unsigned int tmp = new_slot(c, e[0]);
   size_t top = here(c);
   emit_slot_op(c, LBM_BC_GET_LOCAL, it);
   comp(c, e[3], false);
   emit0(c, LBM_BC_LT);
   adjust(c, -1);
-  size_t jf = loop_test(c);
+  size_t jf = loop_test(c, l);
   emit_slot_op(c, LBM_BC_GET_LOCAL, it);
   emit1(c, LBM_BC_PUSH_I8, 1);
   adjust(c, 1);
   emit0(c, LBM_BC_ADD);
   adjust(c, -1);
   emit_slot_op(c, LBM_BC_SET_LOCAL, tmp);
-  comp(c, e[4], false);
+  if (void_ctx) comp_void(c, e[4]);
+  else          comp(c, e[4], false);
   emit_slot_op(c, LBM_BC_GET_LOCAL, tmp);
   emit_slot_op(c, LBM_BC_SET_LOCAL, it);
   emit_jump_back(c, LBM_BC_JMP, top);
@@ -1298,13 +2223,12 @@ static void comp_looprange(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
 
 /* (loopforeach it lst body): like the expansion, lst is evaluated twice
    ((car lst) and (cdr lst)) and the loop stops at the first nil element. */
-static void comp_loopforeach(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
+static void comp_loopforeach(comp_t *c, lbmc_node *e, unsigned int k, bool tail, bool void_ctx) {
   if (k != 4) fail(c, LBMC_SYNTAX, e[0]);
   unsigned int mark = c->nscope;
-  loop_t *l = loop_begin(c, true);
+  loop_t *l = loop_begin(c, true, void_ctx);
   unsigned int rst = new_slot(c, e[0]);
   unsigned int t1 = new_slot(c, e[0]);
-  unsigned int t2 = new_slot(c, e[0]);
   comp(c, e[2], false);
   emit0(c, LBM_BC_CAR);
   emit_slot_op(c, LBM_BC_SET_LOCAL, t1);
@@ -1314,21 +2238,32 @@ static void comp_loopforeach(comp_t *c, lbmc_node *e, unsigned int k, bool tail)
   unsigned int it = bind_local(c, e[1]);
   emit_slot_op(c, LBM_BC_GET_LOCAL, t1);
   emit_slot_op(c, LBM_BC_SET_LOCAL, it);
+  size_t jf = c->nlabels++;
+  transient(c, 4);
+  emit2(c, LBM_BC_JMP_LOCAL_NIL, (int32_t)it, (int32_t)jf);
   size_t top = here(c);
-  emit_slot_op(c, LBM_BC_GET_LOCAL, it);
-  size_t jf = loop_test(c);
+  if (!l->void_loop) {
+    emit0(c, LBM_BC_POP);
+    adjust(c, -1);
+  }
+  int d_body = c->depth;
+  size_t tail_check = c->nlabels++;
+  transient(c, 4);
+  emit4(c, LBM_BC_UNCONS_JMP, (int32_t)rst, (int32_t)t1, (int32_t)rst, (int32_t)tail_check);
+  size_t body_lbl = here(c);
+  if (void_ctx) comp_void(c, e[3]);
+  else          comp(c, e[3], false);
+  emit_slot_op(c, LBM_BC_GET_LOCAL, t1);
+  emit_slot_op(c, LBM_BC_SET_LOCAL, it);
+  transient(c, 4);
+  emit2(c, LBM_BC_JMP_LOCAL_NNIL, (int32_t)it, (int32_t)top);
+  emit1(c, LBM_BC_JMP, jf);
+  place_label(c, tail_check);
+  c->depth = d_body;
   emit_slot_op(c, LBM_BC_GET_LOCAL, rst);
   emit0(c, LBM_BC_CAR);
   emit_slot_op(c, LBM_BC_SET_LOCAL, t1);
-  emit_slot_op(c, LBM_BC_GET_LOCAL, rst);
-  emit0(c, LBM_BC_CDR);
-  emit_slot_op(c, LBM_BC_SET_LOCAL, t2);
-  comp(c, e[3], false);
-  emit_slot_op(c, LBM_BC_GET_LOCAL, t1);
-  emit_slot_op(c, LBM_BC_SET_LOCAL, it);
-  emit_slot_op(c, LBM_BC_GET_LOCAL, t2);
-  emit_slot_op(c, LBM_BC_SET_LOCAL, rst);
-  emit_jump_back(c, LBM_BC_JMP, top);
+  emit_jump_back(c, LBM_BC_JMP, body_lbl);
   loop_end(c, l, jf, mark, tail);
 }
 
@@ -1336,9 +2271,20 @@ static void comp_loopforeach(comp_t *c, lbmc_node *e, unsigned int k, bool tail)
 static void comp_break(comp_t *c, binding_t *b, lbmc_node *e, unsigned int k) {
   if (k > 2) fail(c, LBMC_SYNTAX, e[0]);
   int d0 = c->depth;
+  loop_t *l = b->loop;
+  if (l->void_loop) {
+    if (k == 2) comp_void(c, e[1]);
+    int n = c->depth - (int)l->base_depth;
+    if (n < 0 || n > 255) fail(c, LBMC_LIMIT, e[0]);
+    for (int i = 0; i < n; i ++) emit0(c, LBM_BC_POP);
+    l->patches = (size_t*)grow(c, l->patches, sizeof(size_t), l->npatches,
+                               &l->cap, l->npatches + 1);
+    l->patches[l->npatches++] = emit_jump(c, LBM_BC_JMP);
+    c->depth = d0 + 1; /* unreachable; keep the enclosing accounting */
+    return;
+  }
   if (k == 2) comp(c, e[1], false);
   else { emit0(c, LBM_BC_PUSH_NIL); adjust(c, 1); }
-  loop_t *l = b->loop;
   int n = c->depth - (int)l->base_depth;
   if (n < 0 || n > 255) fail(c, LBMC_LIMIT, e[0]);
   if (n > 0) {
@@ -1437,7 +2383,7 @@ static void comp_list(comp_t *c, lbmc_node n, bool tail) {
       if (name_eq(name, len, "let"))    { comp_let(c, e, k, tail); return; }
       if (name_eq(name, len, "setq"))   { comp_setq(c, e, k, tail); return; }
       if (name_eq(name, len, "define") || name_eq(name, len, "def")) { comp_define(c, e, k, tail); return; }
-      if (name_eq(name, len, "loop"))   { comp_loop_form(c, e, k, tail); return; }
+      if (name_eq(name, len, "loop"))   { comp_loop_form(c, e, k, tail, false); return; }
       if (name_eq(name, len, "trap"))   { comp_trap(c, e, k, tail); return; }
       if (name_eq(name, len, "atomic")) { comp_atomic(c, e, k, tail); return; }
       if (name_eq(name, len, "recv"))   { comp_recv(c, e, k, tail, false); return; }
@@ -1462,17 +2408,18 @@ static void comp_list(comp_t *c, lbmc_node n, bool tail) {
     }
   }
 
-  if (name_eq(name, len, "loopwhile"))   { comp_loopwhile(c, e, k, tail); return; }
-  if (name_eq(name, len, "loopfor"))     { comp_loopfor(c, e, k, tail); return; }
-  if (name_eq(name, len, "looprange"))   { comp_looprange(c, e, k, tail); return; }
-  if (name_eq(name, len, "loopforeach")) { comp_loopforeach(c, e, k, tail); return; }
+  if (name_eq(name, len, "loopwhile"))   { comp_loopwhile(c, e, k, tail, false); return; }
+  if (name_eq(name, len, "loopfor"))     { comp_loopfor(c, e, k, tail, false); return; }
+  if (name_eq(name, len, "looprange"))   { comp_looprange(c, e, k, tail, false); return; }
+  if (name_eq(name, len, "loopforeach")) { comp_loopforeach(c, e, k, tail, false); return; }
   if (name_eq(name, len, "loopwhile-thd")) { comp_loopwhile_thd(c, e, k, tail); return; }
   if (known_macro(name, len)) fail(c, LBMC_MACRO, n);
+  lbmc_sym_class_t sk = classify(c, name, len);
+  if (sk == LBMC_SYM_MACRO) fail(c, LBMC_MACRO, n);
   if (try_inline_buf(c, name, len, e, k, tail)) return;
 
-  switch (classify(c, name, len)) {
+  switch (sk) {
   case LBMC_SYM_EXTENSION: comp_named_call(c, LBM_BC_CALL_EXT, e[0], e, k, tail); return;
-  case LBMC_SYM_MACRO:     fail(c, LBMC_MACRO, n);
   default:                 comp_named_call(c, LBM_BC_CALL_GLOBAL, e[0], e, k, tail); return;
   }
 }
@@ -1488,44 +2435,173 @@ static void comp(comp_t *c, lbmc_node n, bool tail) {
   c->rec --;
 }
 
+/* Compile an expression whose value is discarded (statement position). */
+static void comp_void(comp_t *c, lbmc_node n) {
+  if (++c->rec > c->env->max_depth) fail(c, LBMC_DEPTH, n);
+  if (is_pure_void_expr(c, n)) {
+    c->rec --;
+    return;
+  }
+  if (kind_of(c, n) == LBMC_NODE_LIST) {
+    lbmc_node *e;
+    unsigned int k = list_elems(c, n, &e);
+    if (k > 0 && kind_of(c, e[0]) == LBMC_NODE_SYMBOL) {
+      size_t len;
+      const char *name = sym_name(c, e[0], &len);
+      binding_t *b = lookup(c, name, len);
+      if (b) {
+        if (b->kind == BIND_BREAK) {
+          int d0 = c->depth;
+          comp_break(c, b, e, k);
+          c->depth = d0;
+          c->rec --;
+          return;
+        }
+        if (b->kind == BIND_RETURN) {
+          int d0 = c->depth;
+          comp_return(c, e, k);
+          c->depth = d0;
+          c->rec --;
+          return;
+        }
+      } else {
+        if (name_eq(name, len, "progn")) { comp_body_void(c, e + 1, k - 1); c->rec --; return; }
+        if (name_eq(name, len, "if"))    { comp_if_void(c, e, k); c->rec --; return; }
+        if (name_eq(name, len, "let") && k == 3) {
+          unsigned int mark = c->nscope;
+          bind_let_list(c, e[1]);
+          comp_void(c, e[2]);
+          c->nscope = mark;
+          c->rec --;
+          return;
+        }
+        if (name_eq(name, len, "setq") && k == 3 && kind_of(c, e[1]) == LBMC_NODE_SYMBOL) {
+          size_t vlen;
+          const char *vname = sym_name(c, e[1], &vlen);
+          binding_t *vb = lookup(c, vname, vlen);
+          if (vb && vb->kind == BIND_LOCAL) {
+            if (vb->priv_f32) {
+              lbmc_node k1, k2, ma, mb;
+              if (match_fma_lc(c, e[2], vname, vlen, &k1, &k2)) {
+                lbmc_number_t n1, n2;
+                c->ast->number(c->fe, k1, &n1);
+                c->ast->number(c->fe, k2, &n2);
+                unsigned int c1 = const_num(c, &n1, k1);
+                unsigned int c2 = const_num(c, &n2, k2);
+                transient(c, 3);
+                emit(c, LBM_BC_FMA_LC_LOCAL, (int32_t)vb->slot, (int32_t)c1, (int32_t)c2);
+                c->rec --;
+                return;
+              }
+              if (match_madd_local(c, e[2], vname, vlen, &ma, &mb)) {
+                comp(c, ma, false);
+                comp(c, mb, false);
+                transient(c, 2);
+                emit1(c, LBM_BC_MADD_LOCAL, (int32_t)vb->slot);
+                adjust(c, -2);
+                c->rec --;
+                return;
+              }
+            }
+            if (kind_of(c, e[2]) == LBMC_NODE_LIST) {
+              lbmc_node *ae;
+              if (list_elems(c, e[2], &ae) == 3 && is_sym(c, ae[0], "+") &&
+                  !lookup(c, "+", 1) && sym_named(c, ae[1], vname, vlen) &&
+                  kind_of(c, ae[2]) == LBMC_NODE_LIST &&
+                  !has_unsafe_var_mutation(c, ae[2], vname, vlen)) {
+                lbmc_node *re;
+                unsigned int rk = list_elems(c, ae[2], &re);
+                bool is_mul = (rk == 3 && is_sym(c, re[0], "*") && !lookup(c, "*", 1));
+                if (!is_mul) {
+                  comp(c, ae[2], false);
+                  transient(c, 1);
+                  emit1(c, LBM_BC_ADD_TO_LOCAL, vb->slot);
+                  adjust(c, -1);
+                  c->rec --;
+                  return;
+                }
+              }
+            }
+            comp(c, e[2], false);
+            emit_slot_op(c, LBM_BC_SET_LOCAL, vb->slot);
+            c->rec --;
+            return;
+          }
+        }
+        if (name_eq(name, len, "loop"))        { comp_loop_form(c, e, k, false, true); c->rec --; return; }
+        if (name_eq(name, len, "loopwhile"))   { comp_loopwhile(c, e, k, false, true); c->rec --; return; }
+        if (name_eq(name, len, "loopfor"))     { comp_loopfor(c, e, k, false, true); c->rec --; return; }
+        if (name_eq(name, len, "looprange"))   { comp_looprange(c, e, k, false, true); c->rec --; return; }
+        if (name_eq(name, len, "loopforeach")) { comp_loopforeach(c, e, k, false, true); c->rec --; return; }
+      }
+    }
+  }
+  c->rec --;
+  comp(c, n, false);
+  emit0(c, LBM_BC_POP);
+  adjust(c, -1);
+}
+
 /* ------------------------------------------------------------------ */
 /* Assembler: instruction list -> bytes                               */
 
 typedef enum {
-  FMT_NONE,       /* op                                 */
-  FMT_U8,         /* op a                               */
-  FMT_U16,        /* op a(u16)                          */
-  FMT_J16,        /* op label(i16 offset)               */
-  FMT_U8_U8,      /* op a b                             */
-  FMT_U8_U8_U8,   /* op a b c                           */
-  FMT_U8_U8_J16   /* op a b label(i16 offset in c)      */
+  FMT_NONE,         /* op                                     */
+  FMT_U8,           /* op a                                   */
+  FMT_U16,          /* op a(u16)                              */
+  FMT_J16,          /* op label(i16 offset in a)              */
+  FMT_U8_U8,        /* op a b                                 */
+  FMT_U8_J16,       /* op a label(i16 offset in b)            */
+  FMT_U8_U8_U8,     /* op a b c                               */
+  FMT_U8_U8_J16,    /* op a b label(i16 offset in c)          */
+  FMT_U8_U8_U8_J16  /* op a b c label(i16 offset in d)        */
 } fmt_t;
 
 static fmt_t op_format(uint8_t op) {
   switch (op) {
   case LBM_BC_PUSH_I8: case LBM_BC_PUSH_CONST: case LBM_BC_SLIDE:
-  case LBM_BC_GET_LOCAL: case LBM_BC_SET_LOCAL: case LBM_BC_GET_GLOBAL:
+  case LBM_BC_GET_LOCAL: case LBM_BC_SET_LOCAL: case LBM_BC_TEE_LOCAL:
+  case LBM_BC_GET_GLOBAL:
   case LBM_BC_SETQ_GLOBAL: case LBM_BC_DEFINE_GLOBAL:
+  case LBM_BC_ADD_I8: case LBM_BC_SUB_I8: case LBM_BC_MUL_I8:
+  case LBM_BC_BAND_C: case LBM_BC_ADD_TO_LOCAL: case LBM_BC_MADD_LOCAL:
+  case LBM_BC_FCOPY_LOCAL:
   case LBM_BC_CALL: case LBM_BC_TAIL_CALL:
     return FMT_U8;
   case LBM_BC_PUSH_CONST_W:
     return FMT_U16;
   case LBM_BC_JMP: case LBM_BC_JMP_NIL: case LBM_BC_JMP_NIL_KEEP: case LBM_BC_JMP_NNIL_KEEP:
   case LBM_BC_TRAP_BEGIN:
+  case LBM_BC_JNLT: case LBM_BC_JNGT: case LBM_BC_JNLE:
+  case LBM_BC_JNGE: case LBM_BC_JNEQ:
     return FMT_J16;
+  case LBM_BC_JMP_LOCAL_NIL: case LBM_BC_JMP_LOCAL_NNIL:
+    return FMT_U8_J16;
   case LBM_BC_CALL_FUND: case LBM_BC_CALL_EXT: case LBM_BC_CALL_APPFUN:
-  case LBM_BC_CALL_GLOBAL: case LBM_BC_TAIL_CALL_GLOBAL: case LBM_BC_MOV_LOCAL:
+  case LBM_BC_CALL_GLOBAL: case LBM_BC_TAIL_CALL_GLOBAL:
+  case LBM_BC_MOV_LOCAL: case LBM_BC_MOV_LC: case LBM_BC_MOV_LI: case LBM_BC_FBOX_LOCAL:
+  case LBM_BC_PUSH_ADDI: case LBM_BC_PUSH_SUBI: case LBM_BC_PUSH_MULI:
+  case LBM_BC_PUSH_SHLI: case LBM_BC_PUSH_SHRI:
   case LBM_BC_BUFGET_U8: case LBM_BC_BUFGET_I8: case LBM_BC_BUFGET_U16:
   case LBM_BC_BUFGET_I16: case LBM_BC_BUFSET_8: case LBM_BC_BUFSET_16:
   case LBM_BC_BUFGET_F32: case LBM_BC_BUFSET_F32:
     return FMT_U8_U8;
   case LBM_BC_ADDI_LOCAL: case LBM_BC_SUBI_LOCAL:
+  case LBM_BC_ADD_LLL: case LBM_BC_SUB_LLL:
+  case LBM_BC_PUSH_MADD_LLL: case LBM_BC_FMA_LC_LOCAL:
     return FMT_U8_U8_U8;
   case LBM_BC_JNLT_LI: case LBM_BC_JNGT_LI: case LBM_BC_JNLE_LI:
   case LBM_BC_JNGE_LI: case LBM_BC_JNEQ_LI:
   case LBM_BC_JNLT_LL: case LBM_BC_JNGT_LL: case LBM_BC_JNLE_LL:
   case LBM_BC_JNGE_LL: case LBM_BC_JNEQ_LL:
+  case LBM_BC_JNLT_LC: case LBM_BC_JNGT_LC: case LBM_BC_JNLE_LC:
+  case LBM_BC_JNGE_LC:
     return FMT_U8_U8_J16;
+  case LBM_BC_UNCONS_JMP:
+  case LBM_BC_ADDI_JLT_LL: case LBM_BC_ADDI_JLE_LL:
+  case LBM_BC_ADDI_JLT_LI: case LBM_BC_ADDI_JLT_LC:
+  case LBM_BC_ADD_JLT_LLL:
+    return FMT_U8_U8_U8_J16;
   default:
     return FMT_NONE;
   }
@@ -1566,10 +2642,14 @@ static void assemble(comp_t *c) {
     case FMT_U8:        p[1] = (uint8_t)x->a; break;
     case FMT_U16:       p[1] = (uint8_t)(x->a & 0xFF); p[2] = (uint8_t)((x->a >> 8) & 0xFF); break;
     case FMT_J16:       put_jump(c, p + 1, next, label_pos[x->a]); break;
-    case FMT_U8_U8:     p[1] = (uint8_t)x->a; p[2] = (uint8_t)x->b; break;
-    case FMT_U8_U8_U8:  p[1] = (uint8_t)x->a; p[2] = (uint8_t)x->b; p[3] = (uint8_t)x->c; break;
-    case FMT_U8_U8_J16: p[1] = (uint8_t)x->a; p[2] = (uint8_t)x->b;
-                        put_jump(c, p + 3, next, label_pos[x->c]); break;
+    case FMT_U8_U8:        p[1] = (uint8_t)x->a; p[2] = (uint8_t)x->b; break;
+    case FMT_U8_J16:       p[1] = (uint8_t)x->a;
+                           put_jump(c, p + 2, next, label_pos[x->b]); break;
+    case FMT_U8_U8_U8:     p[1] = (uint8_t)x->a; p[2] = (uint8_t)x->b; p[3] = (uint8_t)x->c; break;
+    case FMT_U8_U8_J16:    p[1] = (uint8_t)x->a; p[2] = (uint8_t)x->b;
+                           put_jump(c, p + 3, next, label_pos[x->c]); break;
+    case FMT_U8_U8_U8_J16: p[1] = (uint8_t)x->a; p[2] = (uint8_t)x->b; p[3] = (uint8_t)x->c;
+                           put_jump(c, p + 4, next, label_pos[x->d]); break;
     }
     p += len;
     pos = next;
@@ -1680,10 +2760,64 @@ static void compile_function_body(comp_t *c, lbmc_node params, lbmc_node body,
   end_function(c, np, at);
 }
 
+/* Thread jumps to jumps, convert JMP-to-RETURN into RETURN, and remove
+   redundant fall-through JMPs to an immediately following label. */
+static void opt_jumps(comp_t *c) {
+  if (c->nlabels == 0 || c->nir == 0) return;
+  unsigned int *lpos = (unsigned int*)c_alloc(c, (c->nlabels + 1) * sizeof(unsigned int));
+  for (unsigned int i = 0; i < c->nlabels; i ++) lpos[i] = c->nir;
+  for (unsigned int i = 0; i < c->nir; i ++) {
+    if (c->ir[i].op == LBMC_IR_LABEL) lpos[c->ir[i].a] = i;
+  }
+  for (unsigned int i = 0; i < c->nir; i ++) {
+    lbmc_ir_t *x = &c->ir[i];
+    if (x->op == LBMC_IR_LABEL) continue;
+    fmt_t f = op_format(x->op);
+    if (f != FMT_J16 && f != FMT_U8_J16 && f != FMT_U8_U8_J16 && f != FMT_U8_U8_U8_J16) continue;
+    if (x->op == LBM_BC_TRAP_BEGIN) continue;
+    int32_t *tgt = (f == FMT_J16) ? &x->a :
+                   (f == FMT_U8_J16) ? &x->b :
+                   (f == FMT_U8_U8_J16) ? &x->c : &x->d;
+    int32_t cur = *tgt;
+    for (int hop = 0; hop < 8; hop ++) {
+      unsigned int p = lpos[cur];
+      while (p < c->nir && c->ir[p].op == LBMC_IR_LABEL) p ++;
+      if (p < c->nir && c->ir[p].op == LBM_BC_JMP && c->ir[p].a != cur) {
+        cur = c->ir[p].a;
+      } else {
+        break;
+      }
+    }
+    *tgt = cur;
+    if (x->op == LBM_BC_JMP) {
+      unsigned int p = lpos[cur];
+      while (p < c->nir && c->ir[p].op == LBMC_IR_LABEL) p ++;
+      if (p < c->nir && c->ir[p].op == LBM_BC_RETURN) {
+        x->op = LBM_BC_RETURN;
+        x->a = 0;
+      }
+    }
+  }
+  /* Delete fall-through JMPs (JMP L immediately followed by LABEL L). */
+  unsigned int w = 0;
+  for (unsigned int i = 0; i < c->nir; i ++) {
+    if (c->ir[i].op == LBM_BC_JMP) {
+      bool fall = false;
+      for (unsigned int j = i + 1; j < c->nir && c->ir[j].op == LBMC_IR_LABEL; j ++) {
+        if (c->ir[j].a == c->ir[i].a) { fall = true; break; }
+      }
+      if (fall) continue;
+    }
+    c->ir[w++] = c->ir[i];
+  }
+  c->nir = w;
+}
+
 /* Assemble the function compiled into c->ir into c->code (header +
    instructions). */
 static void end_function(comp_t *c, unsigned int np, lbmc_node at) {
   c->nir = lbmc_peephole(c->ir, c->nir);
+  opt_jumps(c);
   assemble(c);
 
   if (c->max_stack > 0xFFFF) fail(c, LBMC_LIMIT, at);
@@ -1779,7 +2913,7 @@ lbmc_reason_t lbmc_compile_thread(const lbmc_ast_api_t *ast, void *fe,
     c.rest_slot = -1;
     c.fun_body = form;
     // e[1], the stack size, stands in for the loopwhile head
-    comp_loopwhile(&c, e + 1, 3, true);
+    comp_loopwhile(&c, e + 1, 3, true, false);
     end_function(&c, 0, form);
     result = deliver(&c, sink, out, name, name_len) ? LBMC_OK : LBMC_SINK_ERROR;
   } else {
