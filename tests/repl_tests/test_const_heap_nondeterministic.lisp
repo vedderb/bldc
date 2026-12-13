@@ -60,8 +60,14 @@
            (eq m-access '(exit-ok (1 2 3))))
       (and (eq r-l `(exit-error ,cid-l fatal_error))
            (eq l-access '(exit-error variable_not_bound))
-           (eq r-m `(exit-error ,cid-m fatal_error))
-           (eq m-access '(exit-error variable_not_bound)))))
+           ;; The desync only follows a mismatch in a boxed value. The
+           ;; u32 from (systime) is boxed on 32-bit but stored in the
+           ;; cons cell itself on 64-bit, where m therefore succeeds.
+           (if (is-64bit)
+               (and (eq r-m `(exit-ok ,cid-m (1 2 3)))
+                    (eq m-access '(exit-ok (1 2 3))))
+               (and (eq r-m `(exit-error ,cid-m fatal_error))
+                    (eq m-access '(exit-error variable_not_bound)))))))
 
 (if ok
     (print "SUCCESS")

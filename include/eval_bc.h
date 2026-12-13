@@ -20,6 +20,11 @@
  * Bytecode VM entry points, called from eval_cps.c, and the write
  * barrier that keeps the VM's cache of verified RAM bytecode valid.
  * See eval_cps_internal.h for the rules on calling into the evaluator.
+ *
+ * C stack: the deepest path through the VM uses about 430 B of the
+ * evaluator thread's stack on Cortex-M4 (arm-none-eabi-gcc -O2), about
+ * 180 B more than the previous VM. An integration with a small
+ * evaluator thread stack may have to raise it.
  */
 
 #ifndef EVAL_BC_H_

@@ -33,7 +33,9 @@
          (eq (car br) 'bytecode) (eq (car consts) 'bytecode)
          (= mismatches 0)
          (eq (consts) e-consts)
-         (eq (ar 134217727 1) (list -134217728 134217726 134217727))
+         (if (is-64bit)   ; i is 56 bits on 64-bit, 28 bits on 32-bit
+             (eq (ar 36028797018963967 1) (list -36028797018963968 36028797018963966 36028797018963967))
+             (eq (ar 134217727 1) (list -134217728 134217726 134217727)))
          (eq (cm nan 1) '(nil nil t t t)))     ; NaN compares as equal
     (print "SUCCESS")
     (print "FAILURE"))
