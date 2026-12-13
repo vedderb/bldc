@@ -29,6 +29,7 @@
 #include "lispif.h"
 #include "lispbm.h"
 #include "lbm_bc_format.h"
+#include "eval_bc.h"
 #include "extensions/lbm_dyn_lib.h"
 #include "utils.h"
 #include "c_libs/vesc_c_if.h"
@@ -1094,6 +1095,7 @@ lbm_value ext_load_native_lib(lbm_value *args, lbm_uint argn) {
 
 #ifdef LBM_USE_BYTECODE
 		cif.cif.lbm_bc_format = LBM_BC_FORMAT_VERSION;
+		cif.cif.lbm_bc_create = lbm_bc_create;
 #endif
 		cif.cif.lbm_global_env_lookup = lbm_global_env_lookup;
 		cif.cif.lbm_create_lisp_array = lbm_heap_allocate_lisp_array;

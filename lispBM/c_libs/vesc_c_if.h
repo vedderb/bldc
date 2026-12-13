@@ -682,6 +682,8 @@ typedef struct {
 	int (*lbm_create_lisp_array)(lbm_value *value, lbm_uint num_elt);
 	const char* (*lbm_get_name_by_symbol)(lbm_uint sym);
 	bool (*lbm_dyn_lib_find)(const char *name, const char **code);
+	lbm_value (*lbm_bc_create)(const uint8_t *chunk, lbm_uint avail, bool has_offset,
+			bool is_const, const lbm_value *consts, lbm_uint nconsts);
 } vesc_c_if;
 
 typedef struct {
