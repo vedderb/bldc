@@ -129,7 +129,8 @@ float batt_esr_get_usable_resistance(const batt_esr_state_t *st, float v_ref);
 float batt_esr_get_uncertainty(const batt_esr_state_t *st);
 float batt_esr_get_r_squared(const batt_esr_state_t *st);
 float batt_esr_get_time_since_fit_s(const batt_esr_state_t *st);
-void batt_esr_voltage_estimate_step(float *estimate, bool *seeded, float voltage, float alpha);
+// Pass zero for an unseeded display or after changing packs.
+float batt_esr_display_voltage_step(const batt_esr_state_t *st, float previous, float alpha);
 float batt_esr_compensate(const batt_esr_state_t *st, float v_in, float i_batt);
 float batt_esr_step(batt_esr_state_t *st, float v_in, float i_batt, float dt);
 float batt_esr_step_can(batt_esr_state_t *st, float v_in, float i_batt, float dt, bool can_mode);

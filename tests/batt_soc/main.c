@@ -584,6 +584,54 @@ static void test_startup_reset_override_poor_fit_and_edges(void) {
 	ASSERT_NEAR(batt_esr_get_override_resistance(&st), 0.0f, 1e-6f);
 }
 
+static void test_display_voltage_selection(void) {
+	batt_esr_state_t st;
+	batt_esr_init(&st);
+	batt_esr_step(&st, 42.0f, 20.0f, 0.01f);
+	float display = batt_esr_display_voltage_step(&st, 0.0f, 0.25f);
+	ASSERT_NEAR(display, 42.0f, 1e-5f);
+
+	// Enabling compensation and losing current both feed the same display filter.
+	batt_esr_set_override(&st, true, 0.3f);
+	batt_esr_step(&st, 42.0f, 20.0f, 0.01f);
+	display = batt_esr_display_voltage_step(&st, display, 0.25f);
+	ASSERT_NEAR(display, 43.5f, 1e-5f);
+	batt_esr_step(&st, 41.5f, NAN, 0.01f);
+	ASSERT_TRUE(st.v_valid && !st.i_valid && !st.meas_valid && !st.compensated);
+	display = batt_esr_display_voltage_step(&st, display, 0.25f);
+	ASSERT_NEAR(display, 43.0f, 1e-5f);
+	for (int k = 0; k < 100; k++) {
+		batt_esr_step(&st, 40.0f, NAN, 0.01f);
+		display = batt_esr_display_voltage_step(&st, display, 0.25f);
+	}
+	ASSERT_NEAR(display, 40.0f, 1e-4f);
+	batt_esr_step(&st, 40.0f, 20.0f, 0.01f);
+	display = batt_esr_display_voltage_step(&st, display, 0.25f);
+	ASSERT_NEAR(display, 41.5f, 1e-4f);
+
+	// Let the CAN discontinuity holdoff expire so the outlier reaches EWLS.
+	for (int k = 0; k < 100; k++) {
+		batt_esr_step(&st, 40.0f, 20.0f, 0.01f);
+	}
+	ASSERT_TRUE(st.holdoff_s == 0.0f);
+	// A rejected finite pair must hold even though v_comp contains terminal voltage.
+	batt_esr_step(&st, 1.0e22f, 20.0f, 0.01f);
+	ASSERT_TRUE(st.v_valid && st.i_valid && !st.meas_valid);
+	ASSERT_NEAR(batt_esr_display_voltage_step(&st, display, 0.25f), display, 1e-6f);
+	batt_esr_step(&st, 50.0f, 1.0e22f, 0.01f);
+	ASSERT_TRUE(st.v_valid && !st.i_valid && !st.meas_valid);
+	ASSERT_NEAR(batt_esr_display_voltage_step(&st, display, 0.25f), display, 1e-6f);
+	batt_esr_step(&st, NAN, 20.0f, 0.01f);
+	ASSERT_NEAR(batt_esr_display_voltage_step(&st, display, 0.25f), display, 1e-6f);
+
+	// A new pack can seed from voltage alone, including with compensation disabled.
+	batt_esr_init(&st);
+	ASSERT_NEAR(batt_esr_display_voltage_step(&st, 0.0f, 0.25f), 0.0f, 1e-6f);
+	batt_esr_set_override(&st, true, 0.0f);
+	batt_esr_step(&st, 51.0f, NAN, 0.01f);
+	ASSERT_NEAR(batt_esr_display_voltage_step(&st, 0.0f, 0.25f), 51.0f, 1e-6f);
+}
+
 static void test_overflow_asymmetric_excitation_and_gain_error(void) {
 	// 1) Finite outlier large enough to overflow sufficient statistics resets regression state cleanly.
 	batt_esr_state_t st_ovf;
@@ -3290,6 +3338,7 @@ int main(void) {
 	test_thermal_and_soc_resistance_drift();
 	test_pack_diversity_and_config_independence();
 	test_startup_reset_override_poor_fit_and_edges();
+	test_display_voltage_selection();
 	test_overflow_asymmetric_excitation_and_gain_error();
 	test_esr_can_mode_and_discontinuity_holdoff();
 	test_ctrl_invalidation_vs_newer_override();

@@ -200,17 +200,15 @@ float batt_esr_get_time_since_fit_s(const batt_esr_state_t *st) {
 	return st ? (float)st->time_since_fit_ms * 0.001f : 0.0f;
 }
 
-void batt_esr_voltage_estimate_step(float *estimate, bool *seeded, float voltage, float alpha) {
-	if (!estimate || !seeded || !isfinite(voltage) || voltage <= 0.0f ||
+float batt_esr_display_voltage_step(const batt_esr_state_t *st, float previous, float alpha) {
+	// v_comp falls back to terminal voltage when current is missing. A finite
+	// pair rejected by the estimator must instead leave the display unchanged.
+	if (!st || !st->v_valid || (!st->meas_valid && (st->status_flags & BATT_ESR_STATUS_DISCONTINUITY)) ||
+			!isfinite(st->v_comp) || st->v_comp <= 0.0f ||
 			!isfinite(alpha) || alpha <= 0.0f || alpha > 1.0f) {
-		return;
+		return previous;
 	}
-	if (!*seeded) {
-		*estimate = voltage;
-		*seeded = true;
-	} else {
-		*estimate += alpha * (voltage - *estimate);
-	}
+	return previous > 0.0f ? previous + alpha * (st->v_comp - previous) : st->v_comp;
 }
 
 static float compensate_with_ref(const batt_esr_state_t *st, float v_in, float i_batt, float v_ref,
@@ -406,7 +404,8 @@ float batt_esr_step_can(batt_esr_state_t *st, float v_in, float i_batt, float dt
 		st->compensated = false;
 		st->comp_clamped = false;
 		st->v_comp = v_valid ? v_in : 0.0f;
-		const uint32_t events = (v_valid && i_valid) ? BATT_ESR_STATUS_DISCONTINUITY :
+		// A finite outlier is a numerical rejection, not a missing current reading.
+		const uint32_t events = (v_valid && isfinite(i_batt)) ? BATT_ESR_STATUS_DISCONTINUITY :
 				BATT_ESR_STATUS_NONE;
 		st->status_flags = build_status_flags(st, events);
 		return st->v_comp;

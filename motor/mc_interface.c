@@ -236,7 +236,6 @@ static float m_batt_acc_v = 0.0f;
 static float m_batt_acc_i = 0.0f;
 static int m_batt_acc_n = 0;
 static uint8_t m_batt_acc_bad_flags = 0;
-static float m_batt_v_comp_last = 0.0f;
 static float m_batt_v_ocv_est = 0.0f;
 static bool m_batt_v_ocv_seeded = false;
 static int m_batt_esr_div = 0;
@@ -558,7 +557,6 @@ void mc_interface_init(bool reset_conf) {
 	m_prev_can_peers = 0;
 	memset(m_prev_can_peer_ids, 0, sizeof(m_prev_can_peer_ids));
 #endif
-	m_batt_v_comp_last = 0.0f;
 	m_batt_v_ocv_est = 0.0f;
 	m_batt_v_ocv_seeded = false;
 	m_batt_esr_div = 0;
@@ -656,7 +654,6 @@ void mc_interface_init(bool reset_conf) {
 	m_motor_2.m_batt_isr_bad = 0;
 	m_motor_2.m_batt_i_needs_seed = false;
 #endif
-	m_batt_v_comp_last = v_seed;
 	m_batt_v_ocv_est = v_seed;
 	m_batt_v_ocv_seeded = (raw_ok || filt1_converged) && (v_seed > 0.0f);
 	batt_esr_telemetry_t tel_seed = {0};
@@ -860,7 +857,6 @@ static void batt_ctrl_sync_conf_mtx_locked(BATTERY_TYPE batt_type, int cells,
 #ifdef HW_HAS_DUAL_MOTORS
 			m_motor_2.m_input_voltage_filtered_slower = v_raw;
 #endif
-			m_batt_v_comp_last = v_raw;
 			m_batt_v_ocv_est = v_raw;
 			m_batt_v_ocv_seeded = true;
 			m_batt_tel.v_in = v_raw;
@@ -903,7 +899,6 @@ static void batt_ctrl_sync_conf_mtx_locked(BATTERY_TYPE batt_type, int cells,
 #ifdef HW_HAS_DUAL_MOTORS
 			m_motor_2.m_input_voltage_filtered_slower = v_raw;
 #endif
-			m_batt_v_comp_last = v_raw;
 			m_batt_v_ocv_est = v_raw;
 			m_batt_v_ocv_seeded = true;
 			m_batt_tel.v_in = v_raw;
@@ -4027,7 +4022,6 @@ static __attribute__((noinline)) void run_batt_esr_task(void) {
 		batt_soc_reset(&m_batt_soc);
 		m_batt_v_ocv_seeded = false;
 		m_batt_v_ocv_est = 0.0f;
-		m_batt_v_comp_last = 0.0f;
 		m_motor_1.m_input_voltage_filtered_slower = NAN;
 		v_in = NAN;
 		i_batt_tot = NAN;
@@ -4067,12 +4061,10 @@ static __attribute__((noinline)) void run_batt_esr_task(void) {
 #endif
 
 	float v_comp = batt_esr_step_can(&m_batt_esr, v_in, i_batt_tot, dt, can_active > 0);
-	if (m_batt_esr.meas_valid) {
-		m_batt_v_comp_last = v_comp;
-		if (!m_batt_v_ocv_seeded) {
-			batt_esr_voltage_estimate_step(&m_batt_v_ocv_est,
-					&m_batt_v_ocv_seeded, v_comp, 1.0f);
-		}
+	if (m_batt_esr.v_valid && m_batt_v_ocv_est <= 0.0f) {
+		m_batt_v_ocv_est = batt_esr_display_voltage_step(&m_batt_esr,
+				m_batt_v_ocv_est, 1.0f);
+		m_batt_v_ocv_seeded = m_batt_v_ocv_est > 0.0f;
 	}
 
 	static batt_esr_telemetry_t tel_snap;
@@ -4234,9 +4226,10 @@ static void run_timer_tasks(volatile motor_if_state_t *motor) {
 			UTILS_LP_FAST(motor->m_input_voltage_filtered_slower, v_filt_now, voltage_fc);
 		}
 	}
-	if (is_motor_1 && m_batt_esr.meas_valid) {
-		batt_esr_voltage_estimate_step(&m_batt_v_ocv_est, &m_batt_v_ocv_seeded,
-				m_batt_v_comp_last, voltage_fc);
+	if (is_motor_1 && m_batt_esr.v_valid) {
+		m_batt_v_ocv_est = batt_esr_display_voltage_step(&m_batt_esr,
+				m_batt_v_ocv_est, voltage_fc);
+		m_batt_v_ocv_seeded = m_batt_v_ocv_est > 0.0f;
 	}
 
 	// Update backup data (for motor 1 only)
