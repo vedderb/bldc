@@ -6827,6 +6827,7 @@ Timestamp fields are displayed with the format hh:mm:ss.
     rate-hz
     append-time
     apped-gnss
+    optBinary
 )
 ```
 
@@ -6846,6 +6847,9 @@ If set to true the log device will append a timestamp to each sample.
 
 **append-gnss**  
 If set to true the log device will append a GNSS-position to each sample. This requires a GNSS-receiver on the log device and the log will not start until a valid position is available.
+
+**optBinary**  
+If set to true the log device will write a binary `.vesclog` file instead of CSV. Log devices that do not support it write CSV. Added in FW 8.00.
 
 ---
 

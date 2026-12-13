@@ -5588,13 +5588,14 @@ static lbm_value ext_ioboard_set_pwm(lbm_value *args, lbm_uint argn) {
 
 // Logging
 static lbm_value ext_log_start(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN(5);
+	LBM_CHECK_ARGN_RANGE(5, 6);
 
 	if (!lbm_is_number(args[0]) ||
 			!lbm_is_number(args[1]) ||
 			!lbm_is_number(args[2]) ||
 			!is_symbol_true_false(args[3]) ||
-			!is_symbol_true_false(args[4])) {
+			!is_symbol_true_false(args[4]) ||
+			(argn == 6 && !is_symbol_true_false(args[5]))) {
 		return ENC_SYM_EERROR;
 	}
 
@@ -5604,7 +5605,8 @@ static lbm_value ext_log_start(lbm_value *args, lbm_uint argn) {
 			lbm_dec_as_float(args[2]),
 			lbm_is_symbol_true(args[3]),
 			lbm_is_symbol_true(args[4]),
-			lbm_is_symbol_true(args[4]));
+			lbm_is_symbol_true(args[4]),
+			argn == 6 && lbm_is_symbol_true(args[5]));
 
 	return ENC_SYM_TRUE;
 }
