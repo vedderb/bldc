@@ -67,7 +67,7 @@ static int image_max_ind = 0;
 
 static thread_t *eval_tp = 0;
 static THD_FUNCTION(eval_thread, arg);
-__attribute__((section(".ram4"))) static THD_WORKING_AREA(eval_thread_wa, 2048);
+__attribute__((section(".ram4"))) static THD_WORKING_AREA(eval_thread_wa, 2560);
 static volatile bool lisp_thd_running = false;
 static mutex_t lbm_mutex;
 
