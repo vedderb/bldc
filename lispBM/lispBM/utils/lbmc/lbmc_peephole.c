@@ -46,8 +46,7 @@ static bool match_rule(const lbmc_rule_t *r, const lbmc_ir_t *ir, unsigned int n
     if (!match_opd(&p->a, x->a, vars, bound) ||
         !match_opd(&p->b, x->b, vars, bound) ||
         !match_opd(&p->c, x->c, vars, bound) ||
-        !match_opd(&p->d, x->d, vars, bound) ||
-        !match_opd(&p->e, x->e, vars, bound)) return false;
+        !match_opd(&p->d, x->d, vars, bound)) return false;
   }
   return r->guard ? r->guard(vars) : true;
 }
@@ -75,7 +74,6 @@ unsigned int lbmc_peephole(lbmc_ir_t *ir, unsigned int n) {
         rep[j].b = build_opd(&r->rep[j].b, vars);
         rep[j].c = build_opd(&r->rep[j].c, vars);
         rep[j].d = build_opd(&r->rep[j].d, vars);
-        rep[j].e = build_opd(&r->rep[j].e, vars);
       }
       memmove(&ir[i + r->nrep], &ir[i + r->npat], (n - i - r->npat) * sizeof(lbmc_ir_t));
       memcpy(&ir[i], rep, r->nrep * sizeof(lbmc_ir_t));

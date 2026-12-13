@@ -52,12 +52,10 @@
 #define V(n)  {LBMC_OPD_VAR, (n)}
 #define L(x)  {LBMC_OPD_LIT, (x)}
 
-#define I0(op)                {LBM_BC_##op, NA, NA, NA, NA, NA}
-#define I1(op, a)             {LBM_BC_##op, a,  NA, NA, NA, NA}
-#define I2(op, a, b)          {LBM_BC_##op, a,  b,  NA, NA, NA}
-#define I3(op, a, b, c)       {LBM_BC_##op, a,  b,  c,  NA, NA}
-#define I4(op, a, b, c, d)    {LBM_BC_##op, a,  b,  c,  d,  NA}
-#define I5(op, a, b, c, d, e) {LBM_BC_##op, a,  b,  c,  d,  e}
+#define I0(op)                {LBM_BC_##op, NA, NA, NA, NA}
+#define I1(op, a)             {LBM_BC_##op, a,  NA, NA, NA}
+#define I2(op, a, b)          {LBM_BC_##op, a,  b,  NA, NA}
+#define I3(op, a, b, c)       {LBM_BC_##op, a,  b,  c,  NA}
 
 #define COUNT(...)  (sizeof((lbmc_pinstr_t[]){__VA_ARGS__}) / sizeof(lbmc_pinstr_t))
 #define PATTERN(...) COUNT(__VA_ARGS__), {__VA_ARGS__}
@@ -98,20 +96,8 @@ static bool guard_shift_imm(int32_t vars[LBMC_MAX_VARS]) {
 
 const lbmc_rule_t lbmc_rules[] = {
 
-  /* 6-instruction fused multiply-accumulate into local (6 -> 1, saves float alloc) */
-  { "madd-lll-ca",
-    PATTERN(I1(GET_LOCAL, V(0)), I1(GET_LOCAL, V(1)), I1(GET_LOCAL, V(2)),
-            I0(MUL), I0(ADD), I1(SET_LOCAL, V(3))),
-    REPLACE(I4(MADD_LLL, V(3), V(1), V(2), V(0))),
-    NULL },
-  { "madd-lll-ac",
-    PATTERN(I1(GET_LOCAL, V(1)), I1(GET_LOCAL, V(2)), I0(MUL),
-            I1(GET_LOCAL, V(0)), I0(ADD), I1(SET_LOCAL, V(3))),
-    REPLACE(I4(MADD_LLL, V(3), V(1), V(2), V(0))),
-    NULL },
-
   /* 5-instruction rules */
-  /* push a * b + c (5 -> 1; must follow 6-instr madd-lll) */
+  /* push a * b + c (5 -> 1) */
   { "push-madd-lll-ca",
     PATTERN(I1(GET_LOCAL, V(0)), I1(GET_LOCAL, V(1)), I1(GET_LOCAL, V(2)),
             I0(MUL), I0(ADD)),
@@ -143,11 +129,6 @@ const lbmc_rule_t lbmc_rules[] = {
     PATTERN(I1(GET_LOCAL, V(0)), I1(GET_LOCAL, V(1)), I0(SUB), I0(DUP), I1(SET_LOCAL, V(2))),
     REPLACE(I3(SUB_LLL, V(2), V(0), V(1)), I1(GET_LOCAL, V(2))),
     NULL },
-  /* (+ (* local k1) k2) -> push k2; MADD_LC local, k1 (5 -> 2, saves float alloc) */
-  { "madd-lc-comm",
-    PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_CONST, V(1)), I0(MUL), I1(PUSH_CONST, V(2)), I0(ADD)),
-    REPLACE(I1(PUSH_CONST, V(2)), I2(MADD_LC, V(0), V(1))),
-    NULL },
 
   /* 4-instruction rules */
   /* dst = src + k / dst = src - k */
@@ -171,28 +152,6 @@ const lbmc_rule_t lbmc_rules[] = {
   { "sub-lll",
     PATTERN(I1(GET_LOCAL, V(0)), I1(GET_LOCAL, V(1)), I0(SUB), I1(SET_LOCAL, V(2))),
     REPLACE(I3(SUB_LLL, V(2), V(0), V(1))),
-    NULL },
-  /* dst = src + const / dst = const - src */
-  { "add-llc",
-    PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_CONST, V(1)), I0(ADD), I1(SET_LOCAL, V(2))),
-    REPLACE(I3(ADD_LLC, V(2), V(0), V(1))),
-    NULL },
-  { "add-llc-comm",
-    PATTERN(I1(PUSH_CONST, V(1)), I1(GET_LOCAL, V(0)), I0(ADD), I1(SET_LOCAL, V(2))),
-    REPLACE(I3(ADD_LLC, V(2), V(0), V(1))),
-    NULL },
-  { "sub-lcl",
-    PATTERN(I1(PUSH_CONST, V(1)), I1(GET_LOCAL, V(0)), I0(SUB), I1(SET_LOCAL, V(2))),
-    REPLACE(I3(SUB_LCL, V(2), V(1), V(0))),
-    NULL },
-  /* stack + local * const (4 -> 1, saves float alloc; must precede push-mul-lc) */
-  { "madd-lc",
-    PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_CONST, V(1)), I0(MUL), I0(ADD)),
-    REPLACE(I2(MADD_LC, V(0), V(1))),
-    NULL },
-  { "madd-lc-sym",
-    PATTERN(I1(PUSH_CONST, V(1)), I1(GET_LOCAL, V(0)), I0(MUL), I0(ADD)),
-    REPLACE(I2(MADD_LC, V(0), V(1))),
     NULL },
 
   /* compare local with immediate / local / const, then branch */
@@ -231,12 +190,6 @@ const lbmc_rule_t lbmc_rules[] = {
     NULL },
 
   /* 3-instruction rules */
-  /* dst = a*k1 + b*k2 (after push-mul-lc + madd-lc; saves 1 float alloc) */
-  { "lincomb-lclc",
-    PATTERN(I2(PUSH_MUL_LC, V(0), V(1)), I2(MADD_LC, V(2), V(3)), I1(SET_LOCAL, V(4))),
-    REPLACE(I5(LINCOMB_LCLC, V(4), V(0), V(1), V(2), V(3))),
-    NULL },
-
   /* (setq g ...) immediately followed by reading g */
   { "setq-global-pop-get",
     PATTERN(I1(SETQ_GLOBAL, V(0)), I0(POP), I1(GET_GLOBAL, V(0))),
@@ -276,19 +229,7 @@ const lbmc_rule_t lbmc_rules[] = {
     PATTERN(I1(PUSH_I8, V(1)), I1(GET_LOCAL, V(0)), I0(MUL)),
     REPLACE(I2(PUSH_MULI, V(0), V(1))),
     NULL },
-  /* push local op const / shift immediate (3 -> 1) */
-  { "push-mul-lc",
-    PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_CONST, V(1)), I0(MUL)),
-    REPLACE(I2(PUSH_MUL_LC, V(0), V(1))),
-    NULL },
-  { "push-mul-lc-comm",
-    PATTERN(I1(PUSH_CONST, V(1)), I1(GET_LOCAL, V(0)), I0(MUL)),
-    REPLACE(I2(PUSH_MUL_LC, V(0), V(1))),
-    NULL },
-  { "push-sub-lc",
-    PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_CONST, V(1)), I0(SUB)),
-    REPLACE(I2(PUSH_SUB_LC, V(0), V(1))),
-    NULL },
+  /* shift immediate (3 -> 1) */
   { "push-shli",
     PATTERN(I1(GET_LOCAL, V(0)), I1(PUSH_I8, V(1)), I0(SHL)),
     REPLACE(I2(PUSH_SHLI, V(0), V(1))),
@@ -298,21 +239,7 @@ const lbmc_rule_t lbmc_rules[] = {
     REPLACE(I2(PUSH_SHRI, V(0), V(1))),
     guard_shift_imm },
 
-  /* push local op local (3 -> 1; placed after 4+ instr add-lll/sub-lll) */
-  { "push-add-ll",
-    PATTERN(I1(GET_LOCAL, V(0)), I1(GET_LOCAL, V(1)), I0(ADD)),
-    REPLACE(I2(PUSH_ADD_LL, V(0), V(1))),
-    NULL },
-  { "push-sub-ll",
-    PATTERN(I1(GET_LOCAL, V(0)), I1(GET_LOCAL, V(1)), I0(SUB)),
-    REPLACE(I2(PUSH_SUB_LL, V(0), V(1))),
-    NULL },
-
   /* 2-instruction rules */
-  { "setq-global-pop-get2",
-    PATTERN(I1(SETQ_GLOBAL_POP, V(0)), I1(GET_GLOBAL, V(0))),
-    REPLACE(I1(SETQ_GLOBAL, V(0))),
-    NULL },
   { "jnlt-stack", PATTERN(I0(LT),     I1(JMP_NIL, V(0))), REPLACE(I1(JNLT, V(0))), NULL },
   { "jngt-stack", PATTERN(I0(GT),     I1(JMP_NIL, V(0))), REPLACE(I1(JNGT, V(0))), NULL },
   { "jnle-stack", PATTERN(I0(LE),     I1(JMP_NIL, V(0))), REPLACE(I1(JNLE, V(0))), NULL },
@@ -322,21 +249,9 @@ const lbmc_rule_t lbmc_rules[] = {
     PATTERN(I1(PUSH_CONST, V(0)), I0(BAND)),
     REPLACE(I1(BAND_C, V(0))),
     NULL },
-  { "setq-global-pop",
-    PATTERN(I1(SETQ_GLOBAL, V(0)), I0(POP)),
-    REPLACE(I1(SETQ_GLOBAL_POP, V(0))),
-    NULL },
   { "jmp-local-nil",
     PATTERN(I1(GET_LOCAL, V(0)), I1(JMP_NIL, V(1))),
     REPLACE(I2(JMP_LOCAL_NIL, V(0), V(1))),
-    NULL },
-  { "madd",
-    PATTERN(I0(MUL), I0(ADD)),
-    REPLACE(I0(MADD)),
-    NULL },
-  { "msub",
-    PATTERN(I0(MUL), I0(SUB)),
-    REPLACE(I0(MSUB)),
     NULL },
   { "add-i8",
     PATTERN(I1(PUSH_I8, V(0)), I0(ADD)),

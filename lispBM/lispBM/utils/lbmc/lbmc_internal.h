@@ -53,7 +53,6 @@ extern const unsigned int lbmc_num_builtins;
      PUSH_ADDI, PUSH_SUBI, PUSH_MULI  a = src, b = immediate
      ADDI_LOCAL, SUBI_LOCAL           a = dst, b = src, c = immediate
      ADD_LLL, SUB_LLL                 a = dst, b = lhs, c = rhs
-     MADD_LLL                         a = dst, b = lhs, c = rhs, d = acc
      JN*_LI / JN*_LL / JN*_LC         a = slot, b = immediate / slot / const, c = label
      UNCONS_JMP                       a = src, b = car_d, c = cdr_d, d = label
      ADDI_JLT_* / ADDI_JLE_LL         a = slot, b = step, c = lim/const, d = label
@@ -63,7 +62,7 @@ extern const unsigned int lbmc_num_builtins;
 
 typedef struct {
   uint8_t op;
-  int32_t a, b, c, d, e;
+  int32_t a, b, c, d;
 } lbmc_ir_t;
 
 /* ------------------------------------------------------------------ */
@@ -83,7 +82,7 @@ typedef struct {
 
 typedef struct {
   uint8_t    op;
-  lbmc_opd_t a, b, c, d, e;
+  lbmc_opd_t a, b, c, d;
 } lbmc_pinstr_t;
 
 #define LBMC_MAX_PATTERN 6

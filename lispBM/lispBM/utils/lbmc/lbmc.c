@@ -278,7 +278,6 @@ static void emit4(comp_t *c, unsigned int op, int32_t a, int32_t b, int32_t cc, 
   x->b = b;
   x->c = cc;
   x->d = dd;
-  x->e = 0;
 }
 
 static void emit(comp_t *c, unsigned int op, int32_t a, int32_t b, int32_t cc) {
@@ -526,52 +525,10 @@ static const inline_t buf_inlines[] = {
   {"bufget-f32", LBM_BC_BUFGET_F32, 2}, {"bufset-f32", LBM_BC_BUFSET_F32, 3},
 };
 
-static bool has_unsafe_var_mutation(comp_t *c, lbmc_node n, const char *vname, size_t vlen);
-
-static lbm_bc_op_t buf_imm_op(lbm_bc_op_t op) {
-  switch (op) {
-  case LBM_BC_BUFGET_U8:  return LBM_BC_BUFGET_U8_I;
-  case LBM_BC_BUFGET_U16: return LBM_BC_BUFGET_U16_I;
-  case LBM_BC_BUFGET_I16: return LBM_BC_BUFGET_I16_I;
-  case LBM_BC_BUFGET_F32: return LBM_BC_BUFGET_F32_I;
-  case LBM_BC_BUFSET_8:   return LBM_BC_BUFSET_8_I;
-  case LBM_BC_BUFSET_16:  return LBM_BC_BUFSET_16_I;
-  case LBM_BC_BUFSET_F32: return LBM_BC_BUFSET_F32_I;
-  default:                return LBM_BC_INVALID;
-  }
-}
-
 static bool try_inline_buf(comp_t *c, const char *name, size_t len,
                            lbmc_node *e, unsigned int k, bool tail) {
   for (unsigned int i = 0; i < sizeof(buf_inlines) / sizeof(buf_inlines[0]); i ++) {
     if (name_eq(name, len, buf_inlines[i].name) && k - 1 == buf_inlines[i].arity) {
-      lbm_bc_op_t iop = buf_imm_op(buf_inlines[i].op);
-      int off = 0;
-      if (iop != LBM_BC_INVALID && kind_of(c, e[1]) == LBMC_NODE_SYMBOL &&
-          is_i8_node(c, e[2], &off) && off >= 0) {
-        size_t blen;
-        const char *bname = sym_name(c, e[1], &blen);
-        binding_t *bb = lookup(c, bname, blen);
-        if (bb && bb->kind == BIND_LOCAL) {
-          if (buf_inlines[i].arity == 2) {
-            unsigned int ci = const_sym(c, name, len, e[0]);
-            transient(c, CALL_EXIT_EXTRA + 2);
-            emit(c, iop, (int32_t)ci, (int32_t)bb->slot, (int32_t)off);
-            adjust(c, 1);
-            finish(c, tail);
-            return true;
-          }
-          if (buf_inlines[i].arity == 3 &&
-              !has_unsafe_var_mutation(c, e[3], bname, blen)) {
-            unsigned int ci = const_sym(c, name, len, e[0]);
-            comp(c, e[3], false);
-            transient(c, CALL_EXIT_EXTRA + 2);
-            emit(c, iop, (int32_t)ci, (int32_t)bb->slot, (int32_t)off);
-            finish(c, tail);
-            return true;
-          }
-        }
-      }
       comp_named_call(c, buf_inlines[i].op, e[0], e, k, tail);
       return true;
     }
@@ -2597,8 +2554,6 @@ typedef enum {
   FMT_U8_J16,       /* op a label(i16 offset in b)            */
   FMT_U8_U8_U8,     /* op a b c                               */
   FMT_U8_U8_J16,    /* op a b label(i16 offset in c)          */
-  FMT_U8_U8_U8_U8,  /* op a b c d                             */
-  FMT_U8_U8_U8_U8_U8, /* op a b c d e                         */
   FMT_U8_U8_U8_J16  /* op a b c label(i16 offset in d)        */
 } fmt_t;
 
@@ -2608,7 +2563,6 @@ static fmt_t op_format(uint8_t op) {
   case LBM_BC_GET_LOCAL: case LBM_BC_SET_LOCAL: case LBM_BC_TEE_LOCAL:
   case LBM_BC_GET_GLOBAL:
   case LBM_BC_SETQ_GLOBAL: case LBM_BC_DEFINE_GLOBAL:
-  case LBM_BC_SETQ_GLOBAL_POP:
   case LBM_BC_ADD_I8: case LBM_BC_SUB_I8: case LBM_BC_MUL_I8:
   case LBM_BC_BAND_C: case LBM_BC_ADD_TO_LOCAL: case LBM_BC_MADD_LOCAL:
   case LBM_BC_FCOPY_LOCAL:
@@ -2627,8 +2581,6 @@ static fmt_t op_format(uint8_t op) {
   case LBM_BC_CALL_GLOBAL: case LBM_BC_TAIL_CALL_GLOBAL:
   case LBM_BC_MOV_LOCAL: case LBM_BC_MOV_LC: case LBM_BC_MOV_LI: case LBM_BC_FBOX_LOCAL:
   case LBM_BC_PUSH_ADDI: case LBM_BC_PUSH_SUBI: case LBM_BC_PUSH_MULI:
-  case LBM_BC_PUSH_MUL_LC: case LBM_BC_PUSH_SUB_LC: case LBM_BC_MADD_LC:
-  case LBM_BC_PUSH_ADD_LL: case LBM_BC_PUSH_SUB_LL:
   case LBM_BC_PUSH_SHLI: case LBM_BC_PUSH_SHRI:
   case LBM_BC_BUFGET_U8: case LBM_BC_BUFGET_I8: case LBM_BC_BUFGET_U16:
   case LBM_BC_BUFGET_I16: case LBM_BC_BUFSET_8: case LBM_BC_BUFSET_16:
@@ -2636,11 +2588,7 @@ static fmt_t op_format(uint8_t op) {
     return FMT_U8_U8;
   case LBM_BC_ADDI_LOCAL: case LBM_BC_SUBI_LOCAL:
   case LBM_BC_ADD_LLL: case LBM_BC_SUB_LLL:
-  case LBM_BC_ADD_LLC: case LBM_BC_SUB_LCL:
   case LBM_BC_PUSH_MADD_LLL: case LBM_BC_FMA_LC_LOCAL:
-  case LBM_BC_BUFGET_U8_I: case LBM_BC_BUFGET_U16_I:
-  case LBM_BC_BUFGET_I16_I: case LBM_BC_BUFGET_F32_I:
-  case LBM_BC_BUFSET_8_I: case LBM_BC_BUFSET_16_I: case LBM_BC_BUFSET_F32_I:
     return FMT_U8_U8_U8;
   case LBM_BC_JNLT_LI: case LBM_BC_JNGT_LI: case LBM_BC_JNLE_LI:
   case LBM_BC_JNGE_LI: case LBM_BC_JNEQ_LI:
@@ -2649,10 +2597,6 @@ static fmt_t op_format(uint8_t op) {
   case LBM_BC_JNLT_LC: case LBM_BC_JNGT_LC: case LBM_BC_JNLE_LC:
   case LBM_BC_JNGE_LC:
     return FMT_U8_U8_J16;
-  case LBM_BC_MADD_LLL:
-    return FMT_U8_U8_U8_U8;
-  case LBM_BC_LINCOMB_LCLC:
-    return FMT_U8_U8_U8_U8_U8;
   case LBM_BC_UNCONS_JMP:
   case LBM_BC_ADDI_JLT_LL: case LBM_BC_ADDI_JLE_LL:
   case LBM_BC_ADDI_JLT_LI: case LBM_BC_ADDI_JLT_LC:
@@ -2704,11 +2648,6 @@ static void assemble(comp_t *c) {
     case FMT_U8_U8_U8:     p[1] = (uint8_t)x->a; p[2] = (uint8_t)x->b; p[3] = (uint8_t)x->c; break;
     case FMT_U8_U8_J16:    p[1] = (uint8_t)x->a; p[2] = (uint8_t)x->b;
                            put_jump(c, p + 3, next, label_pos[x->c]); break;
-    case FMT_U8_U8_U8_U8:  p[1] = (uint8_t)x->a; p[2] = (uint8_t)x->b;
-                           p[3] = (uint8_t)x->c; p[4] = (uint8_t)x->d; break;
-    case FMT_U8_U8_U8_U8_U8: p[1] = (uint8_t)x->a; p[2] = (uint8_t)x->b;
-                           p[3] = (uint8_t)x->c; p[4] = (uint8_t)x->d;
-                           p[5] = (uint8_t)x->e; break;
     case FMT_U8_U8_U8_J16: p[1] = (uint8_t)x->a; p[2] = (uint8_t)x->b; p[3] = (uint8_t)x->c;
                            put_jump(c, p + 4, next, label_pos[x->d]); break;
     }

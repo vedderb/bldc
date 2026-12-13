@@ -31,18 +31,10 @@ static const char *op_name(uint8_t op) {
   case LBM_BC_DUP: return "DUP";
   case LBM_BC_SLIDE: return "SLIDE";
   case LBM_BC_BAND_C: return "BAND_C";
-  case LBM_BC_ADD_LLC: return "ADD_LLC";
-  case LBM_BC_SUB_LCL: return "SUB_LCL";
-  case LBM_BC_PUSH_MUL_LC: return "PUSH_MUL_LC";
-  case LBM_BC_PUSH_SUB_LC: return "PUSH_SUB_LC";
   case LBM_BC_ADD_TO_LOCAL: return "ADD_TO_LOCAL";
-  case LBM_BC_MADD_LC: return "MADD_LC";
   case LBM_BC_GET_LOCAL: return "GET_LOCAL";
   case LBM_BC_SET_LOCAL: return "SET_LOCAL";
   case LBM_BC_TEE_LOCAL: return "TEE_LOCAL";
-  case LBM_BC_PUSH_ADD_LL: return "PUSH_ADD_LL";
-  case LBM_BC_PUSH_SUB_LL: return "PUSH_SUB_LL";
-  case LBM_BC_LINCOMB_LCLC: return "LINCOMB_LCLC";
   case LBM_BC_ADD_JLT_LLL: return "ADD_JLT_LLL";
   case LBM_BC_MUL_I8: return "MUL_I8";
   case LBM_BC_PUSH_MADD_LLL: return "PUSH_MADD_LLL";
@@ -53,7 +45,6 @@ static const char *op_name(uint8_t op) {
   case LBM_BC_GET_GLOBAL: return "GET_GLOBAL";
   case LBM_BC_SETQ_GLOBAL: return "SETQ_GLOBAL";
   case LBM_BC_DEFINE_GLOBAL: return "DEFINE_GLOBAL";
-  case LBM_BC_SETQ_GLOBAL_POP: return "SETQ_GLOBAL_POP";
   case LBM_BC_JMP: return "JMP";
   case LBM_BC_JMP_NIL: return "JMP_NIL";
   case LBM_BC_JMP_NIL_KEEP: return "JMP_NIL_KEEP";
@@ -109,13 +100,6 @@ static const char *op_name(uint8_t op) {
   case LBM_BC_BUFSET_16: return "BUFSET_16";
   case LBM_BC_BUFGET_F32: return "BUFGET_F32";
   case LBM_BC_BUFSET_F32: return "BUFSET_F32";
-  case LBM_BC_BUFGET_U8_I: return "BUFGET_U8_I";
-  case LBM_BC_BUFGET_U16_I: return "BUFGET_U16_I";
-  case LBM_BC_BUFGET_I16_I: return "BUFGET_I16_I";
-  case LBM_BC_BUFGET_F32_I: return "BUFGET_F32_I";
-  case LBM_BC_BUFSET_8_I: return "BUFSET_8_I";
-  case LBM_BC_BUFSET_16_I: return "BUFSET_16_I";
-  case LBM_BC_BUFSET_F32_I: return "BUFSET_F32_I";
   case LBM_BC_MOV_LOCAL: return "MOV_LOCAL";
   case LBM_BC_MOV_LC: return "MOV_LC";
   case LBM_BC_MOV_LI: return "MOV_LI";
@@ -128,9 +112,6 @@ static const char *op_name(uint8_t op) {
   case LBM_BC_PUSH_MULI: return "PUSH_MULI";
   case LBM_BC_ADD_LLL: return "ADD_LLL";
   case LBM_BC_SUB_LLL: return "SUB_LLL";
-  case LBM_BC_MADD: return "MADD";
-  case LBM_BC_MSUB: return "MSUB";
-  case LBM_BC_MADD_LLL: return "MADD_LLL";
   case LBM_BC_JNLT_LI: return "JNLT_LI";
   case LBM_BC_JNGT_LI: return "JNGT_LI";
   case LBM_BC_JNLE_LI: return "JNLE_LI";
@@ -190,7 +171,7 @@ static unsigned int fmt_instr(out_t *o, const uint8_t *c, size_t n, size_t pc) {
       put(o, " k%u", (unsigned int)(c[pc + 1] | (c[pc + 2] << 8)));
       break;
     case LBM_BC_PUSH_CONST: case LBM_BC_GET_GLOBAL: case LBM_BC_SETQ_GLOBAL:
-    case LBM_BC_DEFINE_GLOBAL: case LBM_BC_SETQ_GLOBAL_POP:
+    case LBM_BC_DEFINE_GLOBAL:
     case LBM_BC_BAND_C:
       put(o, " k%u", c[pc + 1]);
       break;
@@ -208,11 +189,6 @@ static unsigned int fmt_instr(out_t *o, const uint8_t *c, size_t n, size_t pc) {
     case LBM_BC_BUFGET_I16: case LBM_BC_BUFSET_8: case LBM_BC_BUFSET_16:
     case LBM_BC_BUFGET_F32: case LBM_BC_BUFSET_F32:
       put(o, " k%u %u", c[pc + 1], c[pc + 2]);
-      break;
-    case LBM_BC_BUFGET_U8_I: case LBM_BC_BUFGET_U16_I:
-    case LBM_BC_BUFGET_I16_I: case LBM_BC_BUFGET_F32_I:
-    case LBM_BC_BUFSET_8_I: case LBM_BC_BUFSET_16_I: case LBM_BC_BUFSET_F32_I:
-      put(o, " k%u local %u [%u]", c[pc + 1], c[pc + 2], c[pc + 3]);
       break;
     case LBM_BC_MOV_LOCAL:
       put(o, " %u <- %u", c[pc + 1], c[pc + 2]);
@@ -236,30 +212,9 @@ static unsigned int fmt_instr(out_t *o, const uint8_t *c, size_t n, size_t pc) {
       put(o, " %u <- %u %s %u", c[pc + 1], c[pc + 2],
           op == LBM_BC_ADD_LLL ? "+" : "-", c[pc + 3]);
       break;
-    case LBM_BC_ADD_LLC:
-      put(o, " %u <- %u + k%u", c[pc + 1], c[pc + 2], c[pc + 3]);
-      break;
-    case LBM_BC_SUB_LCL:
-      put(o, " %u <- k%u - %u", c[pc + 1], c[pc + 2], c[pc + 3]);
-      break;
-    case LBM_BC_PUSH_MUL_LC:
-      put(o, " local %u * k%u", c[pc + 1], c[pc + 2]);
-      break;
-    case LBM_BC_MADD_LC:
-      put(o, " + local %u * k%u", c[pc + 1], c[pc + 2]);
-      break;
-    case LBM_BC_PUSH_SUB_LC:
-      put(o, " local %u - k%u", c[pc + 1], c[pc + 2]);
-      break;
     case LBM_BC_PUSH_SHLI: case LBM_BC_PUSH_SHRI:
       put(o, " local %u %s %u", c[pc + 1],
           op == LBM_BC_PUSH_SHLI ? "<<" : ">>", c[pc + 2]);
-      break;
-    case LBM_BC_MADD_LLL:
-      put(o, " %u <- %u * %u + %u", c[pc + 1], c[pc + 2], c[pc + 3], c[pc + 4]);
-      break;
-    case LBM_BC_LINCOMB_LCLC:
-      put(o, " %u <- %u * k%u + %u * k%u", c[pc + 1], c[pc + 2], c[pc + 3], c[pc + 4], c[pc + 5]);
       break;
     case LBM_BC_PUSH_MADD_LLL:
       put(o, " local %u * local %u + local %u", c[pc + 1], c[pc + 2], c[pc + 3]);
@@ -272,10 +227,6 @@ static unsigned int fmt_instr(out_t *o, const uint8_t *c, size_t n, size_t pc) {
       break;
     case LBM_BC_MADD_LOCAL:
       put(o, " local %u", c[pc + 1]);
-      break;
-    case LBM_BC_PUSH_ADD_LL: case LBM_BC_PUSH_SUB_LL:
-      put(o, " local %u %s local %u", c[pc + 1],
-          op == LBM_BC_PUSH_ADD_LL ? "+" : "-", c[pc + 2]);
       break;
     case LBM_BC_JNLT_LI: case LBM_BC_JNGT_LI: case LBM_BC_JNLE_LI:
     case LBM_BC_JNGE_LI: case LBM_BC_JNEQ_LI: {

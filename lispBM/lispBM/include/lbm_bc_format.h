@@ -92,12 +92,7 @@ typedef enum {
   LBM_BC_DUP              = 0x07, /* v -> v v                         */
   LBM_BC_SLIDE            = 0x08, /* [u8 n] x1..xn v -> v             */
   LBM_BC_BAND_C           = 0x09, /* [u8 c] a -> (bitwise-and a consts[c]) */
-  LBM_BC_ADD_LLC          = 0x0A, /* [u8 d, u8 s, u8 c] L[d] = (+ L[s] consts[c]) */
-  LBM_BC_SUB_LCL          = 0x0B, /* [u8 d, u8 c, u8 s] L[d] = (- consts[c] L[s]) */
-  LBM_BC_PUSH_MUL_LC      = 0x0C, /* [u8 s, u8 c] -> (* L[s] consts[c]) */
-  LBM_BC_PUSH_SUB_LC      = 0x0D, /* [u8 s, u8 c] -> (- L[s] consts[c]) */
   LBM_BC_ADD_TO_LOCAL     = 0x0E, /* [u8 d] v -> (L[d] = (+ L[d] v))  */
-  LBM_BC_MADD_LC          = 0x0F, /* [u8 s, u8 c] v -> (+ v (* L[s] consts[c])) */
 
   /* Variables */
   LBM_BC_GET_LOCAL        = 0x10, /* [u8 s] -> locals[s]              */
@@ -105,18 +100,7 @@ typedef enum {
   LBM_BC_GET_GLOBAL       = 0x12, /* [u8 c] -> value of consts[c]     */
   LBM_BC_SETQ_GLOBAL      = 0x13, /* [u8 c] v -> v                    */
   LBM_BC_DEFINE_GLOBAL    = 0x14, /* [u8 c] v -> v                    */
-  LBM_BC_SETQ_GLOBAL_POP  = 0x15, /* [u8 c] v ->                      */
-  /* Inlined byte array extensions with local buffer and u8 offset (0..127) */
-  LBM_BC_BUFGET_U8_I      = 0x16, /* [u8 c, u8 buf, u8 off] -> r      */
-  LBM_BC_BUFGET_U16_I     = 0x17, /* [u8 c, u8 buf, u8 off] -> r      */
-  LBM_BC_BUFGET_I16_I     = 0x18, /* [u8 c, u8 buf, u8 off] -> r      */
-  LBM_BC_BUFGET_F32_I     = 0x19, /* [u8 c, u8 buf, u8 off] -> r      */
-  LBM_BC_BUFSET_8_I       = 0x1A, /* [u8 c, u8 buf, u8 off] v -> t    */
-  LBM_BC_BUFSET_16_I      = 0x1B, /* [u8 c, u8 buf, u8 off] v -> t    */
-  LBM_BC_BUFSET_F32_I     = 0x1C, /* [u8 c, u8 buf, u8 off] v -> t    */
   LBM_BC_TEE_LOCAL        = 0x1D, /* [u8 s] v -> v (locals[s] = v)    */
-  LBM_BC_PUSH_ADD_LL      = 0x1E, /* [u8 a, u8 b] -> (+ L[a] L[b])    */
-  LBM_BC_PUSH_SUB_LL      = 0x1F, /* [u8 a, u8 b] -> (- L[a] L[b])    */
 
   /* Control flow */
   LBM_BC_JMP              = 0x20, /* [i16]                            */
@@ -151,7 +135,6 @@ typedef enum {
   LBM_BC_CALL             = 0x35, /* [u8 argc] f a1..an -> r          */
   LBM_BC_TAIL_CALL        = 0x36, /* [u8 argc] f a1..an ->            */
   LBM_BC_RETURN           = 0x37, /* r ->                             */
-  LBM_BC_LINCOMB_LCLC     = 0x38, /* [u8 d, u8 a, u8 k1, u8 b, u8 k2] L[d] = (+ (* L[a] K[k1]) (* L[b] K[k2])) */
   LBM_BC_ADD_JLT_LLL      = 0x39, /* [u8 it, u8 st, u8 lim, i16 off] L[it]+=L[st]; if (< L[it] L[lim]) jmp */
   LBM_BC_MUL_I8           = 0x3A, /* [i8 k] a -> (* a k)              */
   LBM_BC_PUSH_MADD_LLL    = 0x3B, /* [u8 a, u8 b, u8 c] -> (+ (* L[a] L[b]) L[c]) */
@@ -198,8 +181,6 @@ typedef enum {
   LBM_BC_JNGE_LI          = 0x5B,
   LBM_BC_JNEQ_LI          = 0x5C, /* numerical = */
   LBM_BC_SUB_LLL          = 0x5D, /* [u8 d, u8 a, u8 b] L[d] = (- L[a] L[b]) */
-  LBM_BC_MADD             = 0x5E, /* c a b -> (+ c (* a b))           */
-  LBM_BC_MSUB             = 0x5F, /* c a b -> (- c (* a b))           */
   LBM_BC_JNLT_LL          = 0x60,
   LBM_BC_JNGT_LL          = 0x61,
   LBM_BC_JNLE_LL          = 0x62,
@@ -209,7 +190,6 @@ typedef enum {
   LBM_BC_JNGT_LC          = 0x66,
   LBM_BC_JNLE_LC          = 0x67,
   LBM_BC_JNGE_LC          = 0x68,
-  LBM_BC_MADD_LLL         = 0x69, /* [u8 d, u8 a, u8 b, u8 c] L[d] = (+ L[c] (* L[a] L[b])) */
   LBM_BC_MOV_LC           = 0x6A, /* [u8 d, u8 c] L[d] = consts[c]    */
   LBM_BC_MOV_LI           = 0x6B, /* [u8 d, i8 k] L[d] = k            */
   /* Counted loop step-and-branch: L[s] = (+ L[s] k); if (L[s] OP lim) jump off */
@@ -255,7 +235,6 @@ static inline unsigned int lbm_bc_instr_len(uint8_t op) {
   case LBM_BC_MOD: case LBM_BC_NUM_EQ: case LBM_BC_LT: case LBM_BC_GT:
   case LBM_BC_LE: case LBM_BC_GE: case LBM_BC_EQ: case LBM_BC_NOT:
   case LBM_BC_CAR: case LBM_BC_CDR: case LBM_BC_CONS:
-  case LBM_BC_MADD: case LBM_BC_MSUB:
   case LBM_BC_SHL: case LBM_BC_SHR: case LBM_BC_BAND: case LBM_BC_BOR:
   case LBM_BC_BXOR: case LBM_BC_BNOT: case LBM_BC_TRAP_END:
   case LBM_BC_ATOMIC_BEGIN: case LBM_BC_ATOMIC_END:
@@ -264,7 +243,6 @@ static inline unsigned int lbm_bc_instr_len(uint8_t op) {
   case LBM_BC_GET_LOCAL: case LBM_BC_SET_LOCAL: case LBM_BC_TEE_LOCAL:
   case LBM_BC_GET_GLOBAL:
   case LBM_BC_SETQ_GLOBAL: case LBM_BC_DEFINE_GLOBAL:
-  case LBM_BC_SETQ_GLOBAL_POP:
   case LBM_BC_ADD_I8: case LBM_BC_SUB_I8: case LBM_BC_MUL_I8:
   case LBM_BC_BAND_C: case LBM_BC_ADD_TO_LOCAL: case LBM_BC_MADD_LOCAL:
   case LBM_BC_FCOPY_LOCAL:
@@ -280,8 +258,6 @@ static inline unsigned int lbm_bc_instr_len(uint8_t op) {
   case LBM_BC_MOV_LOCAL: case LBM_BC_MOV_LC: case LBM_BC_MOV_LI:
   case LBM_BC_FBOX_LOCAL:
   case LBM_BC_PUSH_ADDI: case LBM_BC_PUSH_SUBI: case LBM_BC_PUSH_MULI:
-  case LBM_BC_PUSH_MUL_LC: case LBM_BC_PUSH_SUB_LC: case LBM_BC_MADD_LC:
-  case LBM_BC_PUSH_ADD_LL: case LBM_BC_PUSH_SUB_LL:
   case LBM_BC_PUSH_SHLI: case LBM_BC_PUSH_SHRI:
   case LBM_BC_BUFGET_U8: case LBM_BC_BUFGET_I8: case LBM_BC_BUFGET_U16:
   case LBM_BC_BUFGET_I16: case LBM_BC_BUFSET_8: case LBM_BC_BUFSET_16:
@@ -289,12 +265,8 @@ static inline unsigned int lbm_bc_instr_len(uint8_t op) {
     return 3;
   case LBM_BC_ADDI_LOCAL: case LBM_BC_SUBI_LOCAL:
   case LBM_BC_ADD_LLL: case LBM_BC_SUB_LLL:
-  case LBM_BC_ADD_LLC: case LBM_BC_SUB_LCL:
   case LBM_BC_PUSH_MADD_LLL: case LBM_BC_FMA_LC_LOCAL:
   case LBM_BC_JMP_LOCAL_NIL: case LBM_BC_JMP_LOCAL_NNIL:
-  case LBM_BC_BUFGET_U8_I: case LBM_BC_BUFGET_U16_I:
-  case LBM_BC_BUFGET_I16_I: case LBM_BC_BUFGET_F32_I:
-  case LBM_BC_BUFSET_8_I: case LBM_BC_BUFSET_16_I: case LBM_BC_BUFSET_F32_I:
     return 4;
   case LBM_BC_JNLT_LI: case LBM_BC_JNGT_LI: case LBM_BC_JNLE_LI:
   case LBM_BC_JNGE_LI: case LBM_BC_JNEQ_LI:
@@ -302,10 +274,8 @@ static inline unsigned int lbm_bc_instr_len(uint8_t op) {
   case LBM_BC_JNGE_LL: case LBM_BC_JNEQ_LL:
   case LBM_BC_JNLT_LC: case LBM_BC_JNGT_LC: case LBM_BC_JNLE_LC:
   case LBM_BC_JNGE_LC:
-  case LBM_BC_MADD_LLL:
     return 5;
   case LBM_BC_UNCONS_JMP:
-  case LBM_BC_LINCOMB_LCLC:
   case LBM_BC_ADDI_JLT_LL: case LBM_BC_ADDI_JLE_LL:
   case LBM_BC_ADDI_JLT_LI: case LBM_BC_ADDI_JLT_LC:
   case LBM_BC_ADD_JLT_LLL:
