@@ -1,3 +1,5 @@
+; repl-args: -M 16384
+; The built-in compiler needs more lbm_memory for these functions than the default 10 KB.
 ; bc-compile: short-circuit and/or/not in jump contexts, loopforeach UNCONS_JMP,
 ; variable-step loopfor (ADD_JLT_LLL), MUL_I8, commuted +/* i8, PUSH_MADD_LLL.
 

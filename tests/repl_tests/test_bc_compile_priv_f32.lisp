@@ -1,3 +1,5 @@
+; repl-args: -M 16384
+; The built-in compiler needs more lbm_memory for these functions than the default 10 KB.
 ; bc-compile: private unaliased f32 accumulators (FBOX_LOCAL, FMA_LC_LOCAL, MADD_LOCAL)
 ; including exact IEEE-754 non-FMA bit equality, repeated-call isolation,
 ; mixed numeric types, and adversarial alias/escape cases that must NOT alias.
