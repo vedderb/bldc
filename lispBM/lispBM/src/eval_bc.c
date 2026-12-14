@@ -36,7 +36,7 @@
   local/constant/symbol bounds, jump targets and operand stack depths
   (computing frame_need, the stack a frame can use), and rejects
   malformed chunks. Chunks it cannot prove safe, such as ones with a
-  trap nested in another trap or more than BC_VERIFY_MAX_DEPTH operands,
+  trap nested in another trap or more than LBM_BC_MAX_STACK operands,
   are refused too: lbmc leaves such functions to the interpreter. All
   bytecode therefore runs in bc_run_fast(), with the stack checked once
   per frame entry and no per-instruction bounds checks.
@@ -117,14 +117,7 @@
    evaluator thread creates bytecode objects); larger chunks temporarily
    use lbm_malloc. Depths are bytes, and frame_need must fit in one. */
 #define BC_VERIFY_STACK_BUF 256u
-#define BC_VERIFY_MAX_DEPTH LBM_BC_MAX_STACK
 _Static_assert(LBM_BC_MAX_STACK + FRAME_HDR_SIZE <= 255u, "frame_need is a byte");
-/* Each instruction that adds a branch target is at least 3 bytes, and
-   a target is added once, so this bounds the work list. */
-#define BC_VERIFY_WL_CAP(clen) ((clen) / 3u + 1u)
-/* Depth of a pc that is not an instruction start, or not yet reached. */
-#define BC_V_NONE   0xFFu
-#define BC_V_UNSEEN 0xFEu
 
 /* Global binding cell cache (16 entries). Values are read through the
    cached (sym . value) cell, so only removing a binding cell makes an
@@ -575,188 +568,36 @@ static BC_NOINLINE BC_OPT_SIZE void bc_define_global_slow(eval_context_t *ctx, l
 /****************************************************/
 /* Linear-time verifier and bytecode object creation */
 
-static inline int16_t bc_rd_i16_at(const uint8_t *p) {
-  uint16_t u = (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
-  return (int16_t)u;
-}
-
-static inline uint16_t bc_rd_u16_at(const uint8_t *p) {
-  return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
-}
-
-/* Packed per-opcode verifier metadata (16 bits/opcode):
-   bits  0..4 : Pass-1 operand check kind (VCHK_*)
-   bits  5..7 : Pass-2 pops mode (0..3 literal, 4:op1+1, 5:op2, 6:TRAP_BEGIN, 7:TRAP_END)
-   bits  8..9 : Pass-2 pushes (0..2)
-   bits 10..12: Pass-2 transient headroom (0..7; EXIT_RECORD_SIZE == 4)
-   bits 13..15: Pass-2 control flow (VFLOW_*) */
-_Static_assert(EXIT_RECORD_SIZE == 4u, "bc_vinfo transient encoding assumes EXIT_RECORD_SIZE == 4");
-
-enum {
-  VCHK_NONE = 0,
-  VCHK_CW1,
-  VCHK_C1,
-  VCHK_L1,
-  VCHK_L1_SH2,
-  VCHK_L1_C2,
-  VCHK_L1_C2_C3,
-  VCHK_L1_L2,
-  VCHK_L1_L2_L3,
-  VCHK_L1_L3,
-  VCHK_L1_C3,
-  VCHK_SYM1,
-  VCHK_RT_SYM1,
-  VCHK_FUND1,
-  VCHK_APPFUN1,
-  VCHK_EXT1,
-  VCHK_EXT1_A2,
-  VCHK_EXT1_A3,
-  VCHK_TRAP_B,
-  VCHK_TRAP_E
-};
-
-enum {
-  VPOP_0 = 0, VPOP_1 = 1, VPOP_2 = 2, VPOP_3 = 3,
-  VPOP_OP1_P1 = 4, VPOP_OP2 = 5, VPOP_TRAP_B = 6, VPOP_TRAP_E = 7
-};
-
-enum {
-  VFLOW_SEQ = 0,
-  VFLOW_JMP1 = 1,
-  VFLOW_JMP2 = 2,
-  VFLOW_JMP3 = 3,
-  VFLOW_JMP4 = 4,
-  VFLOW_JMP1_KEEP = 5,
-  VFLOW_UNCOND = 6,
-  VFLOW_TERM_NOTRAP = 7
-};
-
-#define VI(chk, pop, push, tr, fl) \
-  ((uint16_t)(((chk) & 31u) | (((pop) & 7u) << 5) | (((push) & 3u) << 8) | \
-              (((tr) & 7u) << 10) | (((fl) & 7u) << 13)))
-
-#define BC_OPCODE_LIST \
-  BC_OP(LBM_BC_PUSH_NIL,         VCHK_NONE,        VPOP_0,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_PUSH_T,           VCHK_NONE,        VPOP_0,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_PUSH_I8,          VCHK_NONE,        VPOP_0,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_PUSH_CONST,       VCHK_C1,          VPOP_0,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_PUSH_CONST_W,     VCHK_CW1,         VPOP_0,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_POP,              VCHK_NONE,        VPOP_1,      0, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_DUP,              VCHK_NONE,        VPOP_1,      2, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_SLIDE,            VCHK_NONE,        VPOP_OP1_P1, 1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_BAND_C,           VCHK_C1,          VPOP_1,      1, 1, VFLOW_SEQ) \
-  BC_OP(LBM_BC_ADD_TO_LOCAL,     VCHK_L1,          VPOP_1,      0, 1, VFLOW_SEQ) \
-  BC_OP(LBM_BC_GET_LOCAL,        VCHK_L1,          VPOP_0,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_SET_LOCAL,        VCHK_L1,          VPOP_1,      0, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_GET_GLOBAL,       VCHK_SYM1,        VPOP_0,      1, 4, VFLOW_SEQ) \
-  BC_OP(LBM_BC_SETQ_GLOBAL,      VCHK_RT_SYM1,     VPOP_1,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_DEFINE_GLOBAL,    VCHK_RT_SYM1,     VPOP_1,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_TEE_LOCAL,        VCHK_L1,          VPOP_1,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_JMP,              VCHK_NONE,        VPOP_0,      0, 4, VFLOW_UNCOND) \
-  BC_OP(LBM_BC_JMP_NIL,          VCHK_NONE,        VPOP_1,      0, 4, VFLOW_JMP1) \
-  BC_OP(LBM_BC_JMP_NIL_KEEP,     VCHK_NONE,        VPOP_1,      0, 4, VFLOW_JMP1_KEEP) \
-  BC_OP(LBM_BC_JMP_NNIL_KEEP,    VCHK_NONE,        VPOP_1,      0, 4, VFLOW_JMP1_KEEP) \
-  BC_OP(LBM_BC_TRAP_BEGIN,       VCHK_TRAP_B,      VPOP_TRAP_B, 0, 7, VFLOW_SEQ) \
-  BC_OP(LBM_BC_TRAP_END,         VCHK_TRAP_E,      VPOP_TRAP_E, 0, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_ATOMIC_BEGIN,     VCHK_NONE,        VPOP_0,      0, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_ATOMIC_END,       VCHK_NONE,        VPOP_0,      0, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_JMP_LOCAL_NIL,    VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP2) \
-  BC_OP(LBM_BC_JMP_LOCAL_NNIL,   VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP2) \
-  BC_OP(LBM_BC_UNCONS_JMP,       VCHK_L1_L2_L3,    VPOP_0,      0, 4, VFLOW_JMP4) \
-  BC_OP(LBM_BC_JNLT,             VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1) \
-  BC_OP(LBM_BC_JNGT,             VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1) \
-  BC_OP(LBM_BC_JNLE,             VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1) \
-  BC_OP(LBM_BC_JNGE,             VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1) \
-  BC_OP(LBM_BC_JNEQ,             VCHK_NONE,        VPOP_2,      0, 4, VFLOW_JMP1) \
-  BC_OP(LBM_BC_CALL_FUND,        VCHK_FUND1,       VPOP_OP2,    1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_CALL_EXT,         VCHK_EXT1,        VPOP_OP2,    1, 4, VFLOW_SEQ) \
-  BC_OP(LBM_BC_CALL_APPFUN,      VCHK_APPFUN1,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
-  BC_OP(LBM_BC_CALL_GLOBAL,      VCHK_SYM1,        VPOP_OP2,    1, 5, VFLOW_SEQ) \
-  BC_OP(LBM_BC_TAIL_CALL_GLOBAL, VCHK_SYM1,        VPOP_OP2,    0, 5, VFLOW_TERM_NOTRAP) \
-  BC_OP(LBM_BC_CALL,             VCHK_NONE,        VPOP_OP1_P1, 1, 5, VFLOW_SEQ) \
-  BC_OP(LBM_BC_TAIL_CALL,        VCHK_NONE,        VPOP_OP1_P1, 0, 5, VFLOW_TERM_NOTRAP) \
-  BC_OP(LBM_BC_RETURN,           VCHK_NONE,        VPOP_1,      0, 0, VFLOW_TERM_NOTRAP) \
-  BC_OP(LBM_BC_ADD_JLT_LLL,      VCHK_L1_L2_L3,    VPOP_0,      0, 4, VFLOW_JMP4) \
-  BC_OP(LBM_BC_MUL_I8,           VCHK_NONE,        VPOP_1,      1, 1, VFLOW_SEQ) \
-  BC_OP(LBM_BC_PUSH_MADD_LLL,    VCHK_L1_L2_L3,    VPOP_0,      1, 3, VFLOW_SEQ) \
-  BC_OP(LBM_BC_FBOX_LOCAL,       VCHK_L1_C2,       VPOP_0,      0, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_FMA_LC_LOCAL,     VCHK_L1_C2_C3,    VPOP_0,      0, 3, VFLOW_SEQ) \
-  BC_OP(LBM_BC_MADD_LOCAL,       VCHK_L1,          VPOP_2,      0, 2, VFLOW_SEQ) \
-  BC_OP(LBM_BC_FCOPY_LOCAL,      VCHK_L1,          VPOP_0,      0, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_ADD,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_SUB,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_MUL,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_DIV,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_MOD,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_NUM_EQ,           VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_LT,               VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_GT,               VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_LE,               VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_GE,               VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_EQ,               VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_NOT,              VCHK_NONE,        VPOP_1,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_CAR,              VCHK_NONE,        VPOP_1,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_CDR,              VCHK_NONE,        VPOP_1,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_CONS,             VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_ADD_I8,           VCHK_NONE,        VPOP_1,      1, 1, VFLOW_SEQ) \
-  BC_OP(LBM_BC_MOV_LOCAL,        VCHK_L1_L2,       VPOP_0,      0, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_ADDI_LOCAL,       VCHK_L1_L2,       VPOP_0,      0, 2, VFLOW_SEQ) \
-  BC_OP(LBM_BC_SUBI_LOCAL,       VCHK_L1_L2,       VPOP_0,      0, 2, VFLOW_SEQ) \
-  BC_OP(LBM_BC_SUB_I8,           VCHK_NONE,        VPOP_1,      1, 1, VFLOW_SEQ) \
-  BC_OP(LBM_BC_PUSH_ADDI,        VCHK_L1,          VPOP_0,      1, 2, VFLOW_SEQ) \
-  BC_OP(LBM_BC_PUSH_SUBI,        VCHK_L1,          VPOP_0,      1, 2, VFLOW_SEQ) \
-  BC_OP(LBM_BC_PUSH_MULI,        VCHK_L1,          VPOP_0,      1, 2, VFLOW_SEQ) \
-  BC_OP(LBM_BC_ADD_LLL,          VCHK_L1_L2_L3,    VPOP_0,      0, 2, VFLOW_SEQ) \
-  BC_OP(LBM_BC_JNLT_LI,          VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3) \
-  BC_OP(LBM_BC_JNGT_LI,          VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3) \
-  BC_OP(LBM_BC_JNLE_LI,          VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3) \
-  BC_OP(LBM_BC_JNGE_LI,          VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3) \
-  BC_OP(LBM_BC_JNEQ_LI,          VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP3) \
-  BC_OP(LBM_BC_SUB_LLL,          VCHK_L1_L2_L3,    VPOP_0,      0, 2, VFLOW_SEQ) \
-  BC_OP(LBM_BC_JNLT_LL,          VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3) \
-  BC_OP(LBM_BC_JNGT_LL,          VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3) \
-  BC_OP(LBM_BC_JNLE_LL,          VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3) \
-  BC_OP(LBM_BC_JNGE_LL,          VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3) \
-  BC_OP(LBM_BC_JNEQ_LL,          VCHK_L1_L2,       VPOP_0,      0, 4, VFLOW_JMP3) \
-  BC_OP(LBM_BC_JNLT_LC,          VCHK_L1_C2,       VPOP_0,      0, 4, VFLOW_JMP3) \
-  BC_OP(LBM_BC_JNGT_LC,          VCHK_L1_C2,       VPOP_0,      0, 4, VFLOW_JMP3) \
-  BC_OP(LBM_BC_JNLE_LC,          VCHK_L1_C2,       VPOP_0,      0, 4, VFLOW_JMP3) \
-  BC_OP(LBM_BC_JNGE_LC,          VCHK_L1_C2,       VPOP_0,      0, 4, VFLOW_JMP3) \
-  BC_OP(LBM_BC_MOV_LC,           VCHK_L1_C2,       VPOP_0,      0, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_MOV_LI,           VCHK_L1,          VPOP_0,      0, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_ADDI_JLT_LL,      VCHK_L1_L3,       VPOP_0,      0, 4, VFLOW_JMP4) \
-  BC_OP(LBM_BC_ADDI_JLE_LL,      VCHK_L1_L3,       VPOP_0,      0, 4, VFLOW_JMP4) \
-  BC_OP(LBM_BC_ADDI_JLT_LI,      VCHK_L1,          VPOP_0,      0, 4, VFLOW_JMP4) \
-  BC_OP(LBM_BC_ADDI_JLT_LC,      VCHK_L1_C3,       VPOP_0,      0, 4, VFLOW_JMP4) \
-  BC_OP(LBM_BC_SHL,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_SHR,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_BAND,             VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_BOR,              VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_BXOR,             VCHK_NONE,        VPOP_2,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_BNOT,             VCHK_NONE,        VPOP_1,      1, 0, VFLOW_SEQ) \
-  BC_OP(LBM_BC_PUSH_SHLI,        VCHK_L1_SH2,      VPOP_0,      1, 2, VFLOW_SEQ) \
-  BC_OP(LBM_BC_PUSH_SHRI,        VCHK_L1_SH2,      VPOP_0,      1, 2, VFLOW_SEQ) \
-  BC_OP(LBM_BC_BUFGET_U8,        VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
-  BC_OP(LBM_BC_BUFGET_I8,        VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
-  BC_OP(LBM_BC_BUFGET_U16,       VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
-  BC_OP(LBM_BC_BUFGET_I16,       VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
-  BC_OP(LBM_BC_BUFSET_8,         VCHK_EXT1_A3,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
-  BC_OP(LBM_BC_BUFSET_16,        VCHK_EXT1_A3,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
-  BC_OP(LBM_BC_BUFGET_F32,       VCHK_EXT1_A2,     VPOP_OP2,    1, 5, VFLOW_SEQ) \
-  BC_OP(LBM_BC_BUFSET_F32,       VCHK_EXT1_A3,     VPOP_OP2,    1, 5, VFLOW_SEQ)
-
-static const uint16_t bc_vinfo[LBM_BC_NUM_OPCODES] = {
-#define BC_OP(op, chk, pop, push, tr, fl) [op] = VI(chk, pop, push, tr, fl),
-  BC_OPCODE_LIST
-#undef BC_OP
-};
-#undef VI
+#define LBM_BC_VERIFY_ATTR BC_OPT_SIZE
+#include "lbm_bc_verify.h"
+_Static_assert(EXIT_RECORD_SIZE == LBM_BC_EXIT_RECORD, "bc_vinfo encodes the exit record size");
 
 typedef enum {
   BC_VERIFY_OK,        /* Proven: runs in bc_run_fast */
   BC_VERIFY_MALFORMED, /* Rejected */
   BC_VERIFY_OOM        /* No lbm_memory for the verifier's buffers */
 } bc_verify_t;
+
+static BC_OPT_SIZE bool bc_sym_ok(void *arg, unsigned int chk, const uint8_t *instr) {
+  lbm_value v = ((const lbm_value *)arg)[instr[1]];
+  if (!lbm_is_symbol(v)) return false;
+  lbm_uint s = lbm_dec_sym(v);
+  switch (chk) {
+  case VCHK_RT_SYM1:
+    return s >= RUNTIME_SYMBOLS_START;
+  case VCHK_FUND1:
+    return SYMBOL_KIND(s) == SYMBOL_KIND_FUNDAMENTAL && SYMBOL_IX(s) < lbm_num_fundamentals;
+  case VCHK_APPFUN1:
+    return SYMBOL_KIND(s) == SYMBOL_KIND_APPFUN && SYMBOL_IX(s) < lbm_eval_num_apply_funs();
+  case VCHK_EXT1: case VCHK_EXT1_A2: case VCHK_EXT1_A3:
+    /* An extension may be registered or cleared after creation (cleared
+       slots hold lbm_extensions_default and the VM also checks for NULL
+       at the call); here only its table index is checked. */
+    return SYMBOL_KIND(s) == SYMBOL_KIND_EXTENSION && SYMBOL_IX(s) < lbm_get_max_extensions();
+  default:
+    return true;
+  }
+}
 
 /* Verify the chunk of bc in linear time. On BC_VERIFY_OK, *max_out is
    the bound on the operand stack, transient exit records included. */
@@ -765,241 +606,45 @@ static BC_NOINLINE BC_OPT_SIZE bc_verify_t verify_chunk(const lbm_bc_t *bc, int 
   if (clen == 0) return BC_VERIFY_MALFORMED;
 
   static uint8_t stack_buf[BC_VERIFY_STACK_BUF];
-  static uint16_t wl_buf[BC_VERIFY_WL_CAP(BC_VERIFY_STACK_BUF)];
+  static uint8_t tfloor_buf[64];
+  static uint16_t wl_buf[LBM_BC_VERIFY_WL_CAP(BC_VERIFY_STACK_BUF)];
   uint8_t *depth = stack_buf;
+  uint8_t *tfloor = NULL;
   uint16_t *wl = wl_buf;
   bool heap_buf = clen > BC_VERIFY_STACK_BUF;
+  bool heap_tfloor = false;
   if (heap_buf) {
     depth = (uint8_t *)lbm_malloc(clen);
-    wl = (uint16_t *)lbm_malloc(BC_VERIFY_WL_CAP(clen) * sizeof(uint16_t));
-    if (!depth || !wl) {
-      if (depth) lbm_free(depth);
-      if (wl) lbm_free(wl);
-      return BC_VERIFY_OOM;
-    }
+    if (!depth) return BC_VERIFY_OOM;
   }
 
-  memset(depth, BC_V_NONE, clen);
-  const uint8_t *code = bc->code;
-  const lbm_value *consts = bc->consts;
-  uint32_t nconsts = (uint32_t)(bc->size / sizeof(lbm_value));
-  uint32_t nlocals = bc->nlocals;
-  bc_verify_t res = BC_VERIFY_OK;
-  bool has_trap = false;
-
-  /* Pass 1: instruction boundaries, opcodes and operand bounds. */
-  uint32_t pc = 0;
-  while (pc < clen) {
-    uint8_t op = code[pc];
-    unsigned int len = lbm_bc_instr_len(op);
-    if (len == 0 || pc + len > clen) { res = BC_VERIFY_MALFORMED; break; }
-    depth[pc] = BC_V_UNSEEN;
-    unsigned int chk = bc_vinfo[op] & 31u;
-    bool ok = true;
-    if (chk == VCHK_NONE) {
-      /* no operand bounds check */
-    } else if (chk == VCHK_CW1) {
-      if (bc_rd_u16_at(code + pc + 1) >= nconsts) ok = false;
-    } else if (chk <= VCHK_L1_C3) {
-      /* 2 bits per operand byte pc+1..pc+3: 0=none, 1=<nlocals, 2=<nconsts, 3=<28 */
-#define VM(a, b, c) ((uint8_t)((a) | ((b) << 2) | ((c) << 4)))
-      static const uint8_t vchk_mask[9] = {
-        /* VCHK_C1       */ VM(2, 0, 0),
-        /* VCHK_L1       */ VM(1, 0, 0),
-        /* VCHK_L1_SH2   */ VM(1, 3, 0),
-        /* VCHK_L1_C2    */ VM(1, 2, 0),
-        /* VCHK_L1_C2_C3 */ VM(1, 2, 2),
-        /* VCHK_L1_L2    */ VM(1, 1, 0),
-        /* VCHK_L1_L2_L3 */ VM(1, 1, 1),
-        /* VCHK_L1_L3    */ VM(1, 0, 1),
-        /* VCHK_L1_C3    */ VM(1, 0, 2),
-      };
-#undef VM
-      uint8_t m = vchk_mask[chk - VCHK_C1];
-      for (unsigned int k = 1u; m != 0u; k++, m >>= 2) {
-        unsigned int t = m & 3u;
-        if (t == 1u)      { if (code[pc + k] >= nlocals) ok = false; }
-        else if (t == 2u) { if (code[pc + k] >= nconsts) ok = false; }
-        else if (t == 3u) { if (code[pc + k] >= 28u)     ok = false; }
-      }
-    } else if (chk >= VCHK_TRAP_B) {
-      has_trap = true;
-      if (chk == VCHK_TRAP_B && bc_rd_i16_at(code + pc + 1) < 0) ok = false;
-    } else {
-      /* VCHK_SYM1 .. VCHK_EXT1_A3: constant symbol checks. An extension
-         may be registered or cleared after creation (cleared slots hold
-         lbm_extensions_default and the VM also checks for NULL at the
-         call); here only its table index is checked. */
-      uint8_t ci = code[pc + 1];
-      if (ci >= nconsts || !lbm_is_symbol(consts[ci])) {
-        ok = false;
-      } else {
-        lbm_uint s = lbm_dec_sym(consts[ci]);
-        if (chk == VCHK_RT_SYM1) {
-          if (s < RUNTIME_SYMBOLS_START) ok = false;
-        } else if (chk == VCHK_FUND1) {
-          if (SYMBOL_KIND(s) != SYMBOL_KIND_FUNDAMENTAL ||
-              SYMBOL_IX(s) >= lbm_num_fundamentals) ok = false;
-        } else if (chk == VCHK_APPFUN1) {
-          if (SYMBOL_KIND(s) != SYMBOL_KIND_APPFUN ||
-              SYMBOL_IX(s) >= lbm_eval_num_apply_funs()) ok = false;
-        } else if (chk >= VCHK_EXT1) {
-          if (SYMBOL_KIND(s) != SYMBOL_KIND_EXTENSION ||
-              SYMBOL_IX(s) >= lbm_get_max_extensions()) {
-            ok = false;
-          } else if (chk == VCHK_EXT1_A2) {
-            if (code[pc + 2] != 2u) ok = false;
-          } else if (chk == VCHK_EXT1_A3) {
-            if (code[pc + 2] != 3u) ok = false;
-          }
-        }
-      }
-    }
-    if (!ok) { res = BC_VERIFY_MALFORMED; break; }
-    pc += len;
-  }
-
-  static uint8_t tfloor_buf[64];
-  uint8_t *tfloor = NULL;
-  bool heap_tfloor = false;
-  if (res == BC_VERIFY_OK && has_trap) {
-    if (clen <= sizeof(tfloor_buf)) {
+  bc_verify_t res = BC_VERIFY_MALFORMED;
+  bool has_trap;
+  if (lbm_bc_verify_instrs(bc->code, clen, bc->nlocals, (uint32_t)(bc->size / sizeof(lbm_value)),
+                           depth, bc_sym_ok, (void *)bc->consts, &has_trap)) {
+    res = BC_VERIFY_OK;
+    if (has_trap) {
       tfloor = tfloor_buf;
-    } else {
-      tfloor = (uint8_t *)lbm_malloc(clen);
-      if (!tfloor) res = BC_VERIFY_OOM;
-      else heap_tfloor = true;
-    }
-    if (tfloor) {
-      memset(tfloor, BC_V_NONE, clen);
-      tfloor[0] = 0;
-    }
-  }
-
-  /* Pass 2: operand stack depths along all paths. */
-  uint32_t wl_top = 0;
-  int max_d = 0;
-
-  if (res == BC_VERIFY_OK) {
-    depth[0] = 0;
-    wl[wl_top++] = 0;
-
-    while (wl_top > 0 && res == BC_VERIFY_OK) {
-      pc = wl[--wl_top];
-      int d = depth[pc];
-      int tf = tfloor ? tfloor[pc] : 0;
-
-      for (;;) {
-        uint8_t op = code[pc];
-        unsigned int len = lbm_bc_instr_len(op);
-        uint32_t next = pc + len;
-        uint16_t vi = bc_vinfo[op];
-        unsigned int pmode = (vi >> 5) & 7u;
-        unsigned int flow  = (vi >> 13) & 7u;
-        int pops = 0;
-        int pushes = (int)((vi >> 8) & 3u);
-        int transient = (int)((vi >> 10) & 7u);
-        int tf_next = tf;
-        int tf_jmp = tf;
-        bool term = false;
-        bool has_jmp = false;
-        int jmp_target = 0;
-        int jmp_depth = 0;
-
-        if (pmode <= 3u) {
-          pops = (int)pmode;
-        } else if (pmode == VPOP_OP1_P1) {
-          pops = (int)code[pc + 1] + 1;
-        } else if (pmode == VPOP_OP2) {
-          pops = (int)code[pc + 2];
-        } else if (pmode == VPOP_TRAP_B) {
-          /* Nested traps are refused, so one scalar floor suffices. */
-          if (tf != 0) { res = BC_VERIFY_MALFORMED; break; }
-          pushes = (int)EXIT_RECORD_SIZE + 3;
-          tf_next = d + (int)EXIT_RECORD_SIZE + 3;
-          tf_jmp = 0;
-          has_jmp = true;
-          jmp_target = (int)next + (int)bc_rd_i16_at(code + pc + 1);
-          jmp_depth = d + 1;
-        } else {
-          /* LBM_BC_TRAP_END */
-          if (tf <= 0 || d != tf + 1) { res = BC_VERIFY_MALFORMED; break; }
-          pops = 4 + (int)EXIT_RECORD_SIZE;
-          pushes = 1;
-          tf_next = 0;
-        }
-
-        if (flow != VFLOW_SEQ) {
-          if (flow == VFLOW_TERM_NOTRAP) {
-            /* A return or tail call would leave the trap record behind. */
-            if (tf != 0) { res = BC_VERIFY_MALFORMED; break; }
-            term = true;
-          } else {
-            static const uint8_t joff_tbl[6] = { 1, 2, 3, 4, 1, 1 };
-            has_jmp = true;
-            jmp_target = (int)next + (int)bc_rd_i16_at(code + pc + joff_tbl[flow - 1u]);
-            jmp_depth = (flow == VFLOW_JMP1) ? (d - pops) : d;
-            if (flow == VFLOW_UNCOND) term = true;
-          }
-        }
-
-        /* Stack underflow, or popping the trap record. */
-        if (d < pops || (op != LBM_BC_TRAP_END && d - pops < tf)) {
-          res = BC_VERIFY_MALFORMED;
-          break;
-        }
-        int peak = d + transient;
-        int d_next = d - pops + pushes;
-        if (d_next > peak) peak = d_next;
-        if (peak > max_d) max_d = peak;
-        if (max_d > BC_VERIFY_MAX_DEPTH) { res = BC_VERIFY_MALFORMED; break; }
-
-        if (has_jmp) {
-          if (jmp_target < 0 || (uint32_t)jmp_target >= clen ||
-              depth[jmp_target] == BC_V_NONE || jmp_depth < 0) {
-            res = BC_VERIFY_MALFORMED;
-            break;
-          }
-          if (jmp_depth > BC_VERIFY_MAX_DEPTH) { res = BC_VERIFY_MALFORMED; break; }
-          if (depth[jmp_target] == BC_V_UNSEEN) {
-            depth[jmp_target] = (uint8_t)jmp_depth;
-            if (tfloor) tfloor[jmp_target] = (uint8_t)tf_jmp;
-            wl[wl_top++] = (uint16_t)jmp_target;
-          } else if (depth[jmp_target] != jmp_depth ||
-                     (tfloor && tfloor[jmp_target] != tf_jmp)) {
-            res = BC_VERIFY_MALFORMED;
-            break;
-          }
-        }
-
-        if (term) break;
-        if (next >= clen) { res = BC_VERIFY_MALFORMED; break; }
-        if (depth[next] == BC_V_UNSEEN) {
-          depth[next] = (uint8_t)d_next;
-          if (tfloor) tfloor[next] = (uint8_t)tf_next;
-          pc = next;
-          d = d_next;
-          tf = tf_next;
-        } else if (depth[next] != d_next ||
-                   (tfloor && tfloor[next] != tf_next)) {
-          res = BC_VERIFY_MALFORMED;
-          break;
-        } else {
-          break;
-        }
+      if (clen > sizeof(tfloor_buf)) {
+        tfloor = (uint8_t *)lbm_malloc(clen);
+        heap_tfloor = true;
       }
     }
+    if (heap_buf) wl = (uint16_t *)lbm_malloc(LBM_BC_VERIFY_WL_CAP(clen) * sizeof(uint16_t));
+    if ((has_trap && !tfloor) || !wl) {
+      res = BC_VERIFY_OOM;
+    } else if (!lbm_bc_verify_depths(bc->code, clen, depth, tfloor, wl, max_out)) {
+      res = BC_VERIFY_MALFORMED;
+    }
   }
 
-  if (heap_tfloor) lbm_free(tfloor);
+  if (heap_tfloor && tfloor) lbm_free(tfloor);
   if (heap_buf) {
     lbm_free(depth);
-    lbm_free(wl);
+    if (wl) lbm_free(wl);
   }
-
   /* Reserve room for a quota-yield exit record immediately on frame entry. */
-  if (max_d < (int)EXIT_RECORD_SIZE) max_d = (int)EXIT_RECORD_SIZE;
-  *max_out = max_d;
+  if (res == BC_VERIFY_OK && *max_out < (int)EXIT_RECORD_SIZE) *max_out = (int)EXIT_RECORD_SIZE;
   return res;
 }
 

@@ -116,6 +116,7 @@ typedef enum {
   LBMC_SYNTAX,              /* malformed form                              */
   LBMC_LIMIT,               /* too many locals/constants/args, code size   */
   LBMC_DEPTH,               /* nesting deeper than env->max_depth          */
+  LBMC_UNVERIFIED,          /* output the VM's verifier would refuse       */
   LBMC_NO_MEMORY,
   LBMC_SINK_ERROR           /* the sink reported failure                   */
 } lbmc_reason_t;
