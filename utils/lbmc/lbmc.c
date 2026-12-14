@@ -38,6 +38,7 @@
 
 #include "lbmc_internal.h"
 #include "lbm_bc_format.h"
+#include "lbm_bc_verify.h"
 
 #define MAX_LOCALS        255
 #define MAX_CONSTS        256    /* u8 constant operands in v1 */
@@ -2900,6 +2901,20 @@ static void end_function(comp_t *c, unsigned int np, lbmc_node at) {
   size_t ilen = c->code_len - LBM_BC_HDR_SIZE;
   c->code[LBM_BC_HDR_CODE_LEN]      = (uint8_t)(ilen & 0xFF);
   c->code[LBM_BC_HDR_CODE_LEN + 1]  = (uint8_t)(ilen >> 8);
+
+  /* The VM refuses what its verifier cannot prove, so such a function
+     is left to the interpreter here rather than failing to load. */
+  uint32_t clen = (uint32_t)ilen;
+  const uint8_t *code = c->code + LBM_BC_HDR_SIZE;
+  uint8_t *depth  = (uint8_t*)arena_alloc(c, 2u * clen, true);
+  uint16_t *wl    = (uint16_t*)arena_alloc(c, LBM_BC_VERIFY_WL_CAP(clen) * sizeof(uint16_t), true);
+  bool has_trap;
+  int max_d;
+  if (clen == 0 ||
+      !lbm_bc_verify_instrs(code, clen, c->nlocals, c->nconsts, depth, NULL, NULL, &has_trap) ||
+      !lbm_bc_verify_depths(code, clen, depth, has_trap ? depth + clen : NULL, wl, &max_d)) {
+    fail(c, LBMC_UNVERIFIED, at);
+  }
 }
 
 static void init_comp(comp_t *c, const lbmc_ast_api_t *ast, void *fe, const lbmc_env_t *env,
@@ -3006,6 +3021,7 @@ const char *lbmc_reason_str(lbmc_reason_t r) {
   case LBMC_SYNTAX:           return "syntax error";
   case LBMC_LIMIT:            return "exceeds a size limit";
   case LBMC_DEPTH:            return "nesting too deep";
+  case LBMC_UNVERIFIED:       return "refused by the bytecode verifier";
   case LBMC_NO_MEMORY:        return "out of memory";
   case LBMC_SINK_ERROR:       return "output error";
   }
