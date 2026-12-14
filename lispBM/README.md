@@ -8493,6 +8493,40 @@ Returns a 4k byte array from RTC memory that can be used as a general purpose ar
 
 ---
 
+## Task Watchdog
+
+---
+
+#### task-wdt-enable
+
+| Platforms | Firmware |
+|---|---|
+| Express | 8.00+ |
+
+```clj
+(task-wdt-enable timeout)
+```
+
+Make the task watchdog reset the CPU when the idle task has not run for timeout seconds (minimum 0.1). This recovers the board from hangs, such as an interrupt storm, that would otherwise need a power cycle, which is useful on critical hardware such as a BMS. By default the task watchdog only prints a warning and does not reset.
+
+Note that a busy LispBM thread that never sleeps also keeps the idle task from running, so long computations will reset the CPU while the watchdog is enabled. Use task-wdt-disable around them. The watchdog is also disabled whenever LispBM is stopped or restarted, e.g. on a code upload, so it has to be enabled again by the script.
+
+---
+
+#### task-wdt-disable
+
+| Platforms | Firmware |
+|---|---|
+| Express | 8.00+ |
+
+```clj
+(task-wdt-disable)
+```
+
+Disable resets from the task watchdog again, so that it only prints a warning.
+
+---
+
 ## Connection Checks
 
 ---
