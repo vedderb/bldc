@@ -22,6 +22,9 @@
 #include <lbm_utils.h>
 #include <lbm_version.h>
 #include <env.h>
+#ifdef LBM_USE_BYTECODE
+#include <eval_bc.h>
+#endif
 
 #ifdef LBM_OPT_RUNTIME_EXTENSIONS_SIZE
 #pragma GCC optimize ("-Os")
@@ -177,6 +180,9 @@ lbm_value ext_env_set(lbm_value *args, lbm_uint argn) {
     lbm_uint ix = lbm_dec_as_u32(args[0]) & GLOBAL_ENV_MASK;
     lbm_value *glob_env = lbm_get_global_env();
     glob_env[ix] = args[1];
+#ifdef LBM_USE_BYTECODE
+    lbm_bc_env_changed();
+#endif
     return ENC_SYM_TRUE;
   }
   return ENC_SYM_NIL;

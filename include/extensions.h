@@ -93,26 +93,6 @@ bool lbm_clr_extension(lbm_uint sym_id);
  */
 bool lbm_add_extension(const char *sym_str, extension_fptr ext);
 
-/** Register a pure extension: it never blocks, never changes existing
- *  heap cells or global bindings, and writes array data only through
- *  lbm_dec_array_rw(), which reports the write to the bytecode VM.
- *  The VM then keeps its verified RAM bytecode cached across calls to
- *  the extension. Any other extension is assumed to change anything.
- * \param sym_str String representation of symbol to use as key.
- * \param ext The extension function pointer.
- * \return true on success and false on failure.
- */
-bool lbm_add_pure_extension(const char *sym_str, extension_fptr ext);
-
-#define LBM_EXT_PURE_WORDS 16u
-#define LBM_EXT_PURE_MAX   (LBM_EXT_PURE_WORDS * 32u)
-extern uint32_t lbm_ext_pure_bits[LBM_EXT_PURE_WORDS];
-
-static inline bool lbm_extension_is_pure(lbm_uint ext_ix) {
-  return (ext_ix < LBM_EXT_PURE_MAX) &&
-         ((lbm_ext_pure_bits[ext_ix >> 5] & (1u << (ext_ix & 31u))) != 0u);
-}
-
 /** Check if an lbm_value is a symbol that is bound to an extension.
  * \param exp Key to look up.
  * \return true if the lbm_value respresents an extension otherwise false.

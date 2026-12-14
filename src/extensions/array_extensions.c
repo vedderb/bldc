@@ -75,35 +75,35 @@ void lbm_array_extensions_init(void) {
 
   lbm_add_extension("free", array_extension_unsafe_free_array);
   // The others write arrays through lbm_dec_array_rw only.
-  lbm_add_pure_extension("bufset-i8", array_extension_buffer_append_i8);
-  lbm_add_pure_extension("bufset-i16", array_extension_buffer_append_i16);
-  lbm_add_pure_extension("bufset-i32", array_extension_buffer_append_i32);
-  lbm_add_pure_extension("bufset-u8", array_extension_buffer_append_u8);
-  lbm_add_pure_extension("bufset-u16", array_extension_buffer_append_u16);
-  lbm_add_pure_extension("bufset-u24", array_extension_buffer_append_u24);
-  lbm_add_pure_extension("bufset-u32", array_extension_buffer_append_u32);
-  lbm_add_pure_extension("bufset-f32", array_extension_buffer_append_f32);
+  lbm_add_extension("bufset-i8", array_extension_buffer_append_i8);
+  lbm_add_extension("bufset-i16", array_extension_buffer_append_i16);
+  lbm_add_extension("bufset-i32", array_extension_buffer_append_i32);
+  lbm_add_extension("bufset-u8", array_extension_buffer_append_u8);
+  lbm_add_extension("bufset-u16", array_extension_buffer_append_u16);
+  lbm_add_extension("bufset-u24", array_extension_buffer_append_u24);
+  lbm_add_extension("bufset-u32", array_extension_buffer_append_u32);
+  lbm_add_extension("bufset-f32", array_extension_buffer_append_f32);
 
-  lbm_add_pure_extension("bufget-i8", array_extension_buffer_get_i8);
-  lbm_add_pure_extension("bufget-i16", array_extension_buffer_get_i16);
-  lbm_add_pure_extension("bufget-i32", array_extension_buffer_get_i32);
-  lbm_add_pure_extension("bufget-u8", array_extension_buffer_get_u8);
-  lbm_add_pure_extension("bufget-u16", array_extension_buffer_get_u16);
-  lbm_add_pure_extension("bufget-u24", array_extension_buffer_get_u24);
-  lbm_add_pure_extension("bufget-u32", array_extension_buffer_get_u32);
-  lbm_add_pure_extension("bufget-f32", array_extension_buffer_get_f32);
+  lbm_add_extension("bufget-i8", array_extension_buffer_get_i8);
+  lbm_add_extension("bufget-i16", array_extension_buffer_get_i16);
+  lbm_add_extension("bufget-i32", array_extension_buffer_get_i32);
+  lbm_add_extension("bufget-u8", array_extension_buffer_get_u8);
+  lbm_add_extension("bufget-u16", array_extension_buffer_get_u16);
+  lbm_add_extension("bufget-u24", array_extension_buffer_get_u24);
+  lbm_add_extension("bufget-u32", array_extension_buffer_get_u32);
+  lbm_add_extension("bufget-f32", array_extension_buffer_get_f32);
 
-  lbm_add_pure_extension("buflen",  array_extension_buffer_length);
-  lbm_add_pure_extension("bufclear", array_extensions_bufclear);
-  lbm_add_pure_extension("bufcpy", array_extensions_bufcpy);
-  lbm_add_pure_extension("bufset-bit", array_extensions_bufset_bit);
+  lbm_add_extension("buflen",  array_extension_buffer_length);
+  lbm_add_extension("bufclear", array_extensions_bufclear);
+  lbm_add_extension("bufcpy", array_extensions_bufcpy);
+  lbm_add_extension("bufset-bit", array_extensions_bufset_bit);
 
-  lbm_add_pure_extension("bufset-bits-u", array_extensions_bufset_bits_u);
-  lbm_add_pure_extension("bufset-bits-i", array_extensions_bufset_bits_i);
-  lbm_add_pure_extension("bufget-bits-u", array_extensions_bufget_bits_u);
-  lbm_add_pure_extension("bufget-bits-i", array_extensions_bufget_bits_i);
-  lbm_add_pure_extension("bufset-bits-f32", array_extensions_bufset_bits_f32);
-  lbm_add_pure_extension("bufget-bits-f32", array_extensions_bufget_bits_f32);
+  lbm_add_extension("bufset-bits-u", array_extensions_bufset_bits_u);
+  lbm_add_extension("bufset-bits-i", array_extensions_bufset_bits_i);
+  lbm_add_extension("bufget-bits-u", array_extensions_bufget_bits_u);
+  lbm_add_extension("bufget-bits-i", array_extensions_bufget_bits_i);
+  lbm_add_extension("bufset-bits-f32", array_extensions_bufset_bits_f32);
+  lbm_add_extension("bufget-bits-f32", array_extensions_bufget_bits_f32);
 }
 
 lbm_value array_extension_unsafe_free_array(lbm_value *args, lbm_uint argn) {
