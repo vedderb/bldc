@@ -69,7 +69,7 @@ static lbmc_kind_t h_kind(void *fe, lbmc_node n) {
   (void)fe;
   lbm_value v = node_val(n);
   if (lbm_is_symbol_nil(v) || lbm_is_cons(v)) return LBMC_NODE_LIST;
-  if (lbm_is_symbol(v)) return sym_str(v) ? LBMC_NODE_SYMBOL : LBMC_NODE_OTHER;
+  if (lbm_is_symbol(v)) return LBMC_NODE_SYMBOL;
   if (lbm_is_number(v)) return LBMC_NODE_NUMBER;
   return LBMC_NODE_OTHER;    /* strings, arrays: literal data */
 }
@@ -77,9 +77,15 @@ static lbmc_kind_t h_kind(void *fe, lbmc_node n) {
 static bool h_list_begin(void *fe, lbmc_node n, lbmc_iter_t *it) {
   (void)fe;
   lbm_value v = node_val(n);
-  lbm_value curr = v;
-  while (lbm_is_cons(curr)) curr = lbm_cdr(curr);
-  if (!lbm_is_symbol_nil(curr)) return false;   /* improper list */
+  lbm_value slow = v, fast = v;
+  while (lbm_is_cons(fast)) {
+    fast = lbm_cdr(fast);
+    if (!lbm_is_cons(fast)) break;
+    fast = lbm_cdr(fast);
+    slow = lbm_cdr(slow);
+    if (slow == fast) return false;             /* cyclic list */
+  }
+  if (!lbm_is_symbol_nil(fast)) return false;   /* improper list */
   it->s[0] = (uintptr_t)v;
   return true;
 }
@@ -200,8 +206,12 @@ static bool hs_number(void *o, const lbmc_number_t *n) {
 
 static bool hs_symbol(void *o, const char *name, size_t len) {
   heap_sink_t *s = (heap_sink_t*)o;
+  char buf[257];
+  if (len == 0 || len >= sizeof(buf)) return false;
+  memcpy(buf, name, len);
+  buf[len] = 0;
   lbm_uint id;
-  if (!lookup_symbol(name, len, &id)) return false; /* names come from existing symbols */
+  if (!lbm_add_symbol(buf, &id)) return false;
   return add_const(s, lbm_enc_sym(id));
 }
 

@@ -2197,6 +2197,12 @@ static void eval_cond(eval_context_t *ctx) {
 }
 
 static void eval_app_cont(eval_context_t *ctx) {
+  // Only valid on the DONE that advance_ctx pushes for the form
+  // apply_eval_program appends, which has a continuation below it.
+  if (ctx->K.sp < 2 || ctx->K.data[ctx->K.sp - 1] != DONE) {
+    lbm_set_error_reason(lbm_error_str_not_applicable);
+    ERROR_AT_CTX(ENC_SYM_EERROR, ENC_SYM_APP_CONT);
+  }
   stack_drop(ctx, 1);
   ctx->app_cont = true;
 }
@@ -2985,10 +2991,10 @@ static void apply_spawn_base(lbm_value *args, lbm_uint nargs, eval_context_t *ct
       app = cons_with_gc(q, app, ENC_SYM_NIL);
     }
     app = cons_with_gc(args[closure_pos], app, ENC_SYM_NIL);
-    stack_drop(ctx, (unsigned int)nargs+1);
     lbm_value program = cons_with_gc(app, ENC_SYM_NIL, ENC_SYM_NIL);
     lbm_cid cid = lbm_create_ctx_parent(program, ENC_SYM_NIL, stack_size,
                                         lbm_get_current_cid(), context_flags, name);
+    stack_drop(ctx, (unsigned int)nargs+1);
     ctx->r = lbm_enc_i(cid);
     ctx->app_cont = true;
     if (cid == -1) ERROR_CTX(ENC_SYM_MERROR);
@@ -3011,8 +3017,6 @@ static void apply_spawn_base(lbm_value *args, lbm_uint nargs, eval_context_t *ct
     i ++;
   }
 
-  stack_drop(ctx, (unsigned int)nargs+1);
-
   lbm_value program = cons_with_gc(cl1, ENC_SYM_NIL, clo_env);
 
   lbm_cid cid = lbm_create_ctx_parent(program,
@@ -3021,6 +3025,7 @@ static void apply_spawn_base(lbm_value *args, lbm_uint nargs, eval_context_t *ct
                                       lbm_get_current_cid(),
                                       context_flags,
                                       name);
+  stack_drop(ctx, (unsigned int)nargs+1);
   // setting these values is a good idea
   // even if creating a context failed.
   // The info in r may be useful for user.
@@ -3678,25 +3683,29 @@ static void application(eval_context_t *ctx, lbm_value *fun_args, lbm_uint arg_c
 
   lbm_uint fun_val = lbm_dec_sym(fun);
   lbm_uint fun_kind = SYMBOL_KIND(fun_val);
+  lbm_uint ix = SYMBOL_IX(fun_val);
 
   switch (fun_kind) {
   case SYMBOL_KIND_EXTENSION:
-    call_fptr(extension_table[SYMBOL_IX(fun_val)].fptr, fun_args, arg_count, ctx);
+    if (ix >= lbm_get_max_extensions()) break;
+    call_fptr(extension_table[ix].fptr, fun_args, arg_count, ctx);
     (void)handle_blocking_extension();
-    break;
+    return;
   case SYMBOL_KIND_FUNDAMENTAL:
-    call_fptr(fundamental_table[SYMBOL_IX(fun_val)], fun_args, arg_count, ctx);
-    break;
+    if (ix >= lbm_num_fundamentals) break;
+    call_fptr(fundamental_table[ix], fun_args, arg_count, ctx);
+    return;
   case SYMBOL_KIND_APPFUN:
-    fun_table[SYMBOL_IX(fun_val)](&fun_args[1], arg_count, ctx);
-    break;
+    if (ix >= sizeof(fun_table) / sizeof(fun_table[0])) break;
+    fun_table[ix](&fun_args[1], arg_count, ctx);
+    return;
   default:
-    // Symbols that are "special" but not in the way caught above
-    // ends up here.
-    lbm_set_error_reason("Symbol does not represent a function");
-    ERROR_AT_CTX(ENC_SYM_EERROR,fun_args[0]);
     break;
   }
+  // Symbols that are "special", or past the end of their table,
+  // end up here.
+  lbm_set_error_reason("Symbol does not represent a function");
+  ERROR_AT_CTX(ENC_SYM_EERROR,fun_args[0]);
 }
 
 // cont_cloure_application_args
@@ -3861,7 +3870,7 @@ static void cont_bc_application_args(eval_context_t *ctx) {
     ctx->curr_exp = cell->car;
   } else {
     stack_drop(ctx, 2);
-    lbm_bc_enter(ctx, lbm_dec_u(count));
+    lbm_bc_enter(ctx, lbm_dec_u(count), false);
   }
 }
 #endif
@@ -5941,8 +5950,8 @@ static void evaluation_step(void){
     lbm_value h = cell->car;
     // Shortcut for fundamental (and self-evaluating) operations.
     if (lbm_is_symbol(h) && h < ENC_SYM(RUNTIME_SYMBOLS_START)) {
-      if ((h & ENC_SPECIAL_FORMS_MASK) == ENC_SPECIAL_FORMS_BIT) {
-        lbm_uint eval_index = lbm_dec_sym(h) & SPECIAL_FORMS_INDEX_MASK;
+      lbm_uint eval_index = lbm_dec_sym(h) - SPECIAL_FORMS_START;
+      if (eval_index <= SPECIAL_FORMS_END - SPECIAL_FORMS_START) {
         evaluators[eval_index](ctx);
         return;
       }
@@ -5992,7 +6001,8 @@ static void apply_apply(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
     stack_drop(ctx, (unsigned int)nargs+1);
 
     if (lbm_is_symbol(fun)) {
-      if ((fun & ENC_SPECIAL_FORMS_MASK) == ENC_SPECIAL_FORMS_BIT) {
+      lbm_uint eval_index = lbm_dec_sym(fun) - SPECIAL_FORMS_START;
+      if (eval_index <= SPECIAL_FORMS_END - SPECIAL_FORMS_START) {
         // Since the special form evaluators are responsible for conditionally
         // evaluating their arguments there is no easy way to prevent them
         // evaluating their arguments. Therefore we compromise and allow them to do
@@ -6004,7 +6014,6 @@ static void apply_apply(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
         // form, i.e. including the function symbol.
         lbm_value fun_and_args = cons_with_gc(fun, arg_list, ENC_SYM_NIL);
         ctx->curr_exp = fun_and_args;
-        lbm_uint eval_index = lbm_dec_sym(fun) & SPECIAL_FORMS_INDEX_MASK;
         evaluators[eval_index](ctx);
         return;
       } else { // lbm_is_symbol(fun)
@@ -6090,7 +6099,7 @@ static void apply_apply(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
         arg_count++;
         current = cell->cdr;
       }
-      lbm_bc_enter(ctx, arg_count);
+      lbm_bc_enter(ctx, arg_count, true);
       return;
 #endif
     } else {
@@ -6270,13 +6279,8 @@ bool lbm_eval_init(void) {
 
   return true;
 }
+#endif
 
-#else
-
-/* eval_cps_run can be paused
-   I think it would be better use a mailbox for
-   communication between other threads and the run_eval
-   but for now a set of variables will be used. */
 #ifdef LBM_USE_BYTECODE
 /****************************************************/
 /* Internal interface for the bytecode VM           */
@@ -6289,6 +6293,10 @@ int lbm_eval_gc(void) {
 
 noreturn void lbm_eval_error(lbm_value err_val, lbm_value at) {
   ERROR_AT_CTX(err_val, at);
+}
+
+bool lbm_eval_blocking_pending(void) {
+  return blocking_extension;
 }
 
 bool lbm_eval_handle_blocking_extension(void) {
@@ -6308,9 +6316,9 @@ void lbm_eval_apply_stacked(eval_context_t *ctx, lbm_uint argc) {
   lbm_uint base = ctx->K.sp - argc - 1;
   lbm_value fun = K[base];
 
-  // Built-in function symbols: apply directly from the stack.
-  if (lbm_is_symbol(fun) &&
-      (fun & ENC_SPECIAL_FORMS_MASK) != ENC_SPECIAL_FORMS_BIT) {
+  // Symbol callees go directly through application(), matching
+  // cont_application_start (special-form symbols are rejected there).
+  if (lbm_is_symbol(fun)) {
     application(ctx, &K[base], argc);
     return;
   }
@@ -6329,6 +6337,9 @@ void lbm_eval_apply_stacked(eval_context_t *ctx, lbm_uint argc) {
 }
 
 bool lbm_eval_quota_remaining(void) {
+#ifdef LBM_SINGLE_THREADED
+  return false;
+#else
   if (eval_cps_state_changed) return false;
 #ifdef LBM_USE_TIME_QUOTA
   uint32_t unsigned_difference = lbm_timestamp() - eval_current_quota;
@@ -6338,9 +6349,15 @@ bool lbm_eval_quota_remaining(void) {
   eval_steps_quota--;
   return true;
 #endif
+#endif
 }
 #endif
 
+#ifndef LBM_SINGLE_THREADED
+/* eval_cps_run can be paused
+   I think it would be better use a mailbox for
+   communication between other threads and the run_eval
+   but for now a set of variables will be used. */
 void lbm_run_eval(void){
   setjmp(error_jmp_buf);
 

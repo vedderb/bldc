@@ -231,9 +231,10 @@ typedef bool (*lbm_bc_sym_check_t)(void *arg, unsigned int chk, const uint8_t *i
 static LBM_BC_VERIFY_ATTR bool lbm_bc_verify_instrs(const uint8_t *code, uint32_t clen,
                                                     uint32_t nlocals, uint32_t nconsts,
                                                     uint8_t *depth, lbm_bc_sym_check_t sym_ok,
-                                                    void *arg, bool *has_trap) {
+                                                    void *arg, bool *has_trap, bool *has_atomic) {
   memset(depth, LBM_BC_V_NONE, clen);
   *has_trap = false;
+  *has_atomic = false;
   uint32_t pc = 0;
   while (pc < clen) {
     uint8_t op = code[pc];
@@ -243,7 +244,7 @@ static LBM_BC_VERIFY_ATTR bool lbm_bc_verify_instrs(const uint8_t *code, uint32_
     unsigned int chk = bc_vinfo[op] & 31u;
     bool ok = true;
     if (chk == VCHK_NONE) {
-      /* no operand bounds check */
+      if (op == LBM_BC_ATOMIC_BEGIN || op == LBM_BC_ATOMIC_END) *has_atomic = true;
     } else if (chk == VCHK_CW1) {
       if (bc_rd_u16_at(code + pc + 1) >= nconsts) ok = false;
     } else if (chk <= VCHK_L1_C3) {
@@ -286,25 +287,27 @@ static LBM_BC_VERIFY_ATTR bool lbm_bc_verify_instrs(const uint8_t *code, uint32_
 }
 
 /* Pass 2: operand stack depths along all paths, from the instruction
-   starts of pass 1. tfloor, of clen bytes, is only needed when pass 1
-   found a trap. wl has LBM_BC_VERIFY_WL_CAP(clen) entries. On success,
-   *max_out is the bound on the operand stack, exit records included. */
+   starts of pass 1. tfloor and adepth, each of clen bytes, are only
+   needed when pass 1 found a trap or atomic instruction. wl has
+   LBM_BC_VERIFY_WL_CAP(clen) entries. On success, *max_out is the bound
+   on the operand stack, exit records included. */
 static LBM_BC_VERIFY_ATTR bool lbm_bc_verify_depths(const uint8_t *code, uint32_t clen,
                                                     uint8_t *depth, uint8_t *tfloor,
-                                                    uint16_t *wl, int *max_out) {
+                                                    uint8_t *adepth, uint16_t *wl,
+                                                    int *max_out) {
   uint32_t wl_top = 0;
   int max_d = 0;
+  /* tfloor and adepth are only read where depth is set, so need no init. */
   depth[0] = 0;
-  if (tfloor) {
-    memset(tfloor, LBM_BC_V_NONE, clen);
-    tfloor[0] = 0;
-  }
+  if (tfloor) tfloor[0] = 0;
+  if (adepth) adepth[0] = 0;
   wl[wl_top++] = 0;
 
   while (wl_top > 0) {
     uint32_t pc = wl[--wl_top];
     int d = depth[pc];
     int tf = tfloor ? tfloor[pc] : 0;
+    int a = adepth ? adepth[pc] : 0;
 
     for (;;) {
       uint8_t op = code[pc];
@@ -317,10 +320,21 @@ static LBM_BC_VERIFY_ATTR bool lbm_bc_verify_depths(const uint8_t *code, uint32_
       int transient = (int)((vi >> 10) & 7u);
       int tf_next = tf;
       int tf_jmp = tf;
+      int a_next = a;
       bool term = false;
       bool has_jmp = false;
       int jmp_target = 0;
       int jmp_depth = 0;
+
+      if (adepth) {
+        if (op == LBM_BC_ATOMIC_BEGIN) {
+          if (a + 1 >= (int)LBM_BC_V_UNSEEN) return false;
+          a_next = a + 1;
+        } else if (op == LBM_BC_ATOMIC_END) {
+          if (a == 0) return false;
+          a_next = a - 1;
+        }
+      }
 
       if (pmode <= 3u) {
         pops = (int)pmode;
@@ -347,8 +361,8 @@ static LBM_BC_VERIFY_ATTR bool lbm_bc_verify_depths(const uint8_t *code, uint32_
 
       if (flow != VFLOW_SEQ) {
         if (flow == VFLOW_TERM_NOTRAP) {
-          /* A return or tail call would leave the trap record behind. */
-          if (tf != 0) return false;
+          /* A return or tail call would leave a trap record or atomic state behind. */
+          if (tf != 0 || a != 0) return false;
           term = true;
         } else {
           static const uint8_t joff_tbl[6] = { 1, 2, 3, 4, 1, 1 };
@@ -376,9 +390,11 @@ static LBM_BC_VERIFY_ATTR bool lbm_bc_verify_depths(const uint8_t *code, uint32_
         if (depth[jmp_target] == LBM_BC_V_UNSEEN) {
           depth[jmp_target] = (uint8_t)jmp_depth;
           if (tfloor) tfloor[jmp_target] = (uint8_t)tf_jmp;
+          if (adepth) adepth[jmp_target] = (uint8_t)a;
           wl[wl_top++] = (uint16_t)jmp_target;
         } else if (depth[jmp_target] != jmp_depth ||
-                   (tfloor && tfloor[jmp_target] != tf_jmp)) {
+                   (tfloor && tfloor[jmp_target] != tf_jmp) ||
+                   (adepth && adepth[jmp_target] != a)) {
           return false;
         }
       }
@@ -388,11 +404,14 @@ static LBM_BC_VERIFY_ATTR bool lbm_bc_verify_depths(const uint8_t *code, uint32_
       if (depth[next] == LBM_BC_V_UNSEEN) {
         depth[next] = (uint8_t)d_next;
         if (tfloor) tfloor[next] = (uint8_t)tf_next;
+        if (adepth) adepth[next] = (uint8_t)a_next;
         pc = next;
         d = d_next;
         tf = tf_next;
+        a = a_next;
       } else if (depth[next] != d_next ||
-                 (tfloor && tfloor[next] != tf_next)) {
+                 (tfloor && tfloor[next] != tf_next) ||
+                 (adepth && adepth[next] != a_next)) {
         return false;
       } else {
         break;

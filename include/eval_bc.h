@@ -68,8 +68,10 @@ lbm_value lbm_bc_finalize(lbm_value bc);
 
 /** Enter a bytecode function. The stack holds [fun a1 .. an] on top,
  *  where fun is a bytecode object. On return the result is delivered
- *  to the continuation below fun (ctx->r, app_cont). */
-void lbm_bc_enter(eval_context_t *ctx, lbm_uint argc);
+ *  to the continuation below fun (ctx->r, app_cont). With defer the
+ *  frame is only set up and the evaluator runs it via LBM_BC_CONTINUE,
+ *  so a caller inside the VM (apply) does not nest it on the C stack. */
+void lbm_bc_enter(eval_context_t *ctx, lbm_uint argc, bool defer);
 
 /** Continuation LBM_BC_CONTINUE: resume a suspended VM. */
 void lbm_bc_cont_continue(eval_context_t *ctx);

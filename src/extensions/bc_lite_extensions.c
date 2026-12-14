@@ -371,6 +371,7 @@ static int bind_local(lite_t *c, lbm_value v) {
 /* Expressions                                                        */
 
 static void comp(lite_t *c, lbm_value e, bool tail);
+static bool may_set(lbm_value e, lbm_value s, unsigned depth);
 
 static void finish(lite_t *c, bool tail) {
   if (tail) {
@@ -381,7 +382,17 @@ static void finish(lite_t *c, bool tail) {
 
 static unsigned list_len(lite_t *c, lbm_value l) {
   unsigned n = 0;
-  for (; lbm_is_cons(l); l = lbm_cdr(l)) n ++;
+  lbm_value slow = l;
+  bool step = false;
+  while (lbm_is_cons(l)) {
+    l = lbm_cdr(l);
+    n ++;
+    if (step) {
+      slow = lbm_cdr(slow);
+      if (slow == l && lbm_is_cons(l)) { fail(c, "cyclic list"); return 0; }
+    }
+    step = !step;
+  }
   if (!lbm_is_symbol_nil(l)) fail(c, "improper list");
   return n;
 }
@@ -393,6 +404,11 @@ static lbm_value nth(lbm_value l, unsigned i) {
 
 static void comp_symbol(lite_t *c, lbm_value v) {
   lbm_uint s = lbm_dec_sym(v);
+  if (s == SYM_SETVAR || s == SYM_EVAL || s == SYM_EVAL_PROGRAM ||
+      s == SYM_REST_ARGS || s == SYM_SETQ) {
+    fail(c, "uses the environment");
+    return;
+  }
   if (s < RUNTIME_SYMBOLS_START) { push_value(c, v); return; }
   bind_t *b = lookup(c, s);
   if (b && b->kind == B_LOCAL) { emit1(c, LBM_BC_GET_LOCAL, b->slot); adjust(c, 1); return; }
@@ -431,9 +447,18 @@ static void comp_generic_call(lite_t *c, lbm_value e, bool tail) {
 /* Jumps when the truth of e is val. Tests are compiled to jumps, as lbmc
    does, so and, or and not need no values. */
 static uint16_t jump_if(lite_t *c, lbm_value e, bool val, uint16_t chain) {
-  if (++c->rec > LITE_MAX_DEPTH) fail(c, "nested too deep");
+  if (c->err) return chain;
+  if (++c->rec > LITE_MAX_DEPTH) {
+    fail(c, "nested too deep");
+    c->rec --;
+    return chain;
+  }
   lbm_value h = lbm_is_cons(e) ? lbm_car(e) : ENC_SYM_NIL;
   unsigned k = lbm_is_cons(e) ? list_len(c, e) : 0;
+  if (c->err) {
+    c->rec --;
+    return chain;
+  }
   /* Jumping when (or ...) is true or (and ...) is false: when any part is */
   lbm_value any = val ? ENC_SYM(SYM_OR) : ENC_SYM(SYM_AND);
   lbm_value all = val ? ENC_SYM(SYM_AND) : ENC_SYM(SYM_OR);
@@ -528,6 +553,8 @@ static void comp_body(lite_t *c, lbm_value l, bool tail) {
     bool last = !lbm_is_cons(lbm_cdr(l));
     if (lbm_is_cons(x) && lbm_car(x) == ENC_SYM(SYM_PROGN_VAR)) {
       if (last || list_len(c, x) != 3) { fail(c, "var"); return; }
+      /* The interpreter binds the name before it evaluates the value. */
+      if (may_set(nth(x, 2), nth(x, 1), 0)) { fail(c, "setq of pending binding"); return; }
       comp(c, nth(x, 2), false);
       int slot = bind_local(c, nth(x, 1));
       emit_set_local(c, (unsigned)slot);
@@ -542,9 +569,15 @@ static void comp_body(lite_t *c, lbm_value l, bool tail) {
 
 /* The values see the earlier bindings, as in lbmc. */
 static void bind_let_list(lite_t *c, lbm_value bs) {
+  (void)list_len(c, bs);
+  if (c->err) return;
   for (; lbm_is_cons(bs); bs = lbm_cdr(bs)) {
     lbm_value b = lbm_car(bs);
     if (list_len(c, b) != 2) { fail(c, "let"); return; }
+    /* The interpreter binds all the names before it evaluates the values. */
+    for (lbm_value r = bs; lbm_is_cons(r); r = lbm_cdr(r)) {
+      if (may_set(nth(b, 1), lbm_car(lbm_car(r)), 0)) { fail(c, "setq of pending binding"); return; }
+    }
     comp(c, nth(b, 1), false);
     int slot = bind_local(c, lbm_car(b));
     emit_set_local(c, (unsigned)slot);
@@ -654,10 +687,18 @@ static void comp_loopwhile(lite_t *c, lbm_value e, unsigned k, bool tail) {
    counter of a loop can have it stepped and tested at the bottom. */
 static bool may_set(lbm_value e, lbm_value s, unsigned depth) {
   if (depth > LITE_MAX_DEPTH) return true;
-  for (; lbm_is_cons(e); e = lbm_cdr(e)) {
+  lbm_value slow = e;
+  bool step = false;
+  while (lbm_is_cons(e)) {
     lbm_value x = lbm_car(e);
     if (x == ENC_SYM(SYM_SETQ) && lbm_is_cons(lbm_cdr(e)) && lbm_car(lbm_cdr(e)) == s) return true;
     if (lbm_is_cons(x) && may_set(x, s, depth + 1)) return true;
+    e = lbm_cdr(e);
+    if (step) {
+      slow = lbm_cdr(slow);
+      if (slow == e && lbm_is_cons(e)) return true;
+    }
+    step = !step;
   }
   return false;
 }
@@ -721,10 +762,11 @@ static void comp_loopfor(lite_t *c, lbm_value e, unsigned k, bool tail) {
       !may_set(cond, itv, 0) && !may_set(body, itv, 0)) {
     lbm_value k1 = nth(upd, 1), k2 = nth(upd, 2);
     lbm_value kv = k1 == itv ? k2 : (uh == ENC_SYM(SYM_ADD) && k2 == itv ? k1 : ENC_SYM_NIL);
-    int step = lbm_type_of(kv) == LBM_TYPE_I ? (int)lbm_dec_i(kv) : 1000;
+    /* lbm_dec_i is narrower than lbm_int, so the negation cannot overflow. */
+    lbm_int step = lbm_type_of(kv) == LBM_TYPE_I ? lbm_dec_i(kv) : 1000;
     if (uh == ENC_SYM(SYM_SUB)) step = -step;
     if (step >= -128 && step <= 127 &&
-        counted_loop(c, (unsigned)it, step, nth(cond, 2), ch == ENC_SYM(SYM_LEQ), body, &jf)) {
+        counted_loop(c, (unsigned)it, (int)step, nth(cond, 2), ch == ENC_SYM(SYM_LEQ), body, &jf)) {
       loop_end(c, jf, mark, tail);
       return;
     }

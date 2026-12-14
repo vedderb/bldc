@@ -159,7 +159,6 @@ _Static_assert(LBM_BC_MAX_STACK + FRAME_HDR_SIZE <= 255u, "frame_need is a byte"
 
 static const char *bc_error_str_malformed = "Malformed bytecode.";
 
-extern const lbm_uint lbm_num_fundamentals;      // fundamental.c
 extern const char *lbm_error_str_variable_not_bound;  // eval_cps.c
 extern const char *lbm_error_str_built_in;            // eval_cps.c
 
@@ -610,8 +609,9 @@ static BC_NOINLINE BC_OPT_SIZE bc_verify_t verify_chunk(const lbm_bc_t *bc, int 
   static uint16_t wl_buf[LBM_BC_VERIFY_WL_CAP(BC_VERIFY_STACK_BUF)];
   uint8_t *depth = stack_buf;
   uint8_t *tfloor = NULL;
-  uint16_t *wl = wl_buf;
+  uint8_t *adepth = NULL;
   bool heap_buf = clen > BC_VERIFY_STACK_BUF;
+  uint16_t *wl = heap_buf ? NULL : wl_buf;
   bool heap_tfloor = false;
   if (heap_buf) {
     depth = (uint8_t *)lbm_malloc(clen);
@@ -619,9 +619,9 @@ static BC_NOINLINE BC_OPT_SIZE bc_verify_t verify_chunk(const lbm_bc_t *bc, int 
   }
 
   bc_verify_t res = BC_VERIFY_MALFORMED;
-  bool has_trap;
+  bool has_trap, has_atomic;
   if (lbm_bc_verify_instrs(bc->code, clen, bc->nlocals, (uint32_t)(bc->size / sizeof(lbm_value)),
-                           depth, bc_sym_ok, (void *)bc->consts, &has_trap)) {
+                           depth, bc_sym_ok, (void *)bc->consts, &has_trap, &has_atomic)) {
     res = BC_VERIFY_OK;
     if (has_trap) {
       tfloor = tfloor_buf;
@@ -630,14 +630,16 @@ static BC_NOINLINE BC_OPT_SIZE bc_verify_t verify_chunk(const lbm_bc_t *bc, int 
         heap_tfloor = true;
       }
     }
+    if (has_atomic) adepth = (uint8_t *)lbm_malloc(clen);
     if (heap_buf) wl = (uint16_t *)lbm_malloc(LBM_BC_VERIFY_WL_CAP(clen) * sizeof(uint16_t));
-    if ((has_trap && !tfloor) || !wl) {
+    if ((has_trap && !tfloor) || (has_atomic && !adepth) || !wl) {
       res = BC_VERIFY_OOM;
-    } else if (!lbm_bc_verify_depths(bc->code, clen, depth, tfloor, wl, max_out)) {
+    } else if (!lbm_bc_verify_depths(bc->code, clen, depth, tfloor, adepth, wl, max_out)) {
       res = BC_VERIFY_MALFORMED;
     }
   }
 
+  if (adepth) lbm_free(adepth);
   if (heap_tfloor && tfloor) lbm_free(tfloor);
   if (heap_buf) {
     lbm_free(depth);
@@ -843,6 +845,7 @@ static BC_COLD BC_OPT_SIZE void exit_apply(eval_context_t *ctx, lbm_uint base, l
   if (resume) at = push_exit_record(ctx, base, pc, fp, hdr, LBM_BC_RESUME);
   K[at] = fun;
   ctx->K.sp = at + 1u + argc;
+  ctx->curr_env = ENC_SYM_NIL;
   lbm_eval_apply_stacked(ctx, argc);
 }
 
@@ -1079,11 +1082,14 @@ static BC_NOINLINE BC_OPT_SIZE bool bc_call_ext_op(eval_context_t *ctx, bc_state
   ctx->K.sp = (lbm_uint)(st->sp - ctx->K.data);
   lbm_value res = call_with_gc(fn, args, argc, sym);
   st->sp = args;
-  if (BC_UNLIKELY(lbm_eval_handle_blocking_extension())) {
+  if (BC_UNLIKELY(lbm_eval_blocking_pending())) {
+    /* Push LBM_BC_RESUME while blocking_extension_mutex is still held,
+       before handle_blocking_extension exposes ctx to unblocking threads. */
     lbm_uint fp = (lbm_uint)(st->L - ctx->K.data);
     ctx->K.sp = push_exit_record(ctx, (lbm_uint)(args - ctx->K.data),
                                  (lbm_uint)(st->ip - st->c->code),
                                  fp, fp + st->c->nlocals, LBM_BC_RESUME);
+    (void)lbm_eval_handle_blocking_extension();
     return false;
   }
   *st->sp++ = res;
@@ -2470,6 +2476,7 @@ do_budget_check:
 
 static BC_OPT_SIZE void bc_dispatch_entry(eval_context_t *ctx, lbm_uint fp0, lbm_uint hdr0, lbm_uint pc0) {
   bc_gcache_flush();
+  ctx->curr_env = ENC_SYM_NIL;
   if (BC_UNLIKELY(fp0 > hdr0 || hdr0 > ctx->K.sp ||
                   ctx->K.sp - hdr0 < FRAME_HDR_SIZE)) {
     bc_malformed(ctx, ctx->K.sp, ENC_SYM_NIL);
@@ -2486,8 +2493,9 @@ static BC_OPT_SIZE void bc_dispatch_entry(eval_context_t *ctx, lbm_uint fp0, lbm
   bc_run_fast(ctx, bc, fp0, pc0);
 }
 
-BC_OPT_SIZE void lbm_bc_enter(eval_context_t *ctx, lbm_uint argc) {
+BC_OPT_SIZE void lbm_bc_enter(eval_context_t *ctx, lbm_uint argc, bool defer) {
   bc_gcache_flush();
+  ctx->curr_env = ENC_SYM_NIL;
   lbm_uint *K = ctx->K.data;
   lbm_uint base = ctx->K.sp - argc - 1u;
   lbm_value fun = K[base];
@@ -2499,6 +2507,11 @@ BC_OPT_SIZE void lbm_bc_enter(eval_context_t *ctx, lbm_uint argc) {
   move_down(&K[base], &K[base + 1], argc);
   ctx->K.sp = push_frame(ctx, fun, bc, base, argc,
                          lbm_enc_u(0), lbm_enc_u(0), ENC_SYM_NIL);
+  if (defer) {
+    ctx->K.sp = push_exit_record(ctx, ctx->K.sp, 0, base, base + bc->nlocals, LBM_BC_CONTINUE);
+    ctx->app_cont = true;
+    return;
+  }
   bc_run_fast(ctx, bc, base, 0);
 }
 
