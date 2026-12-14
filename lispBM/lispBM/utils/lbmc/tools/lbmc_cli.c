@@ -82,6 +82,17 @@ typedef struct {
   const struct node_s *quasi; /* first quasiquotation in the form being read */
 } parser_t;
 
+static char *lower_copy(const char *s, size_t len) {
+  char *b = (char*)malloc(len + 1);
+  if (!b) { fprintf(stderr, "out of memory\n"); exit(1); }
+  for (size_t i = 0; i < len; i ++) {
+    char ch = s[i];
+    b[i] = (ch >= 'A' && ch <= 'Z') ? (char)(ch + 32) : ch;
+  }
+  b[len] = 0;
+  return b;
+}
+
 static node_t *new_node(lbmc_kind_t k) {
   node_t *n = (node_t*)calloc(1, sizeof(node_t));
   if (!n) { fprintf(stderr, "out of memory\n"); exit(1); }
@@ -185,9 +196,26 @@ static node_t *parse(parser_t *p) {
     /* byte array or [| lisp array |] literal: kept verbatim */
     int depth = 0;
     do {
-      if (peek(p) == '[') depth ++;
-      if (peek(p) == ']') depth --;
-      adv(p);
+      int c = peek(p);
+      if (c == '"') {
+        adv(p);
+        while (peek(p) != -1 && peek(p) != '"') {
+          if (peek(p) == '\\') adv(p);
+          if (peek(p) != -1) adv(p);
+        }
+        if (peek(p) != '"') { p->err = "unterminated string"; return NULL; }
+        adv(p);
+      } else if (c == ';') {
+        while (peek(p) != -1 && peek(p) != '\n') adv(p);
+      } else if (c == '\\' && p->pos + 2 < p->len && p->text[p->pos + 1] == '#') {
+        adv(p); adv(p);
+        if (peek(p) == '\\' && p->pos + 1 < p->len) adv(p);
+        if (peek(p) != -1) adv(p);
+      } else {
+        if (c == '[') depth ++;
+        if (c == ']') depth --;
+        adv(p);
+      }
     } while (depth > 0 && peek(p) != -1);
     if (depth) { p->err = "unterminated array"; return NULL; }
     n = new_node(LBMC_NODE_OTHER);
@@ -200,12 +228,19 @@ static node_t *parse(parser_t *p) {
       adv(p);
       int e = peek(p);
       switch (e) {
-      case 'n': val = '\n'; break;
-      case 't': val = '\t'; break;
-      case 'r': val = '\r'; break;
-      case '0': val = 0;    break;
+      case '0':  val = 0;    break;
+      case 'a':  val = '\a'; break;
+      case 'b':  val = '\b'; break;
+      case 't':  val = '\t'; break;
+      case 'n':  val = '\n'; break;
+      case 'v':  val = '\v'; break;
+      case 'f':  val = '\f'; break;
+      case 'r':  val = '\r'; break;
+      case 'e':  val = 27;   break;
+      case 's':  val = 32;   break;
+      case '"':  val = '"';  break;
       case '\\': val = '\\'; break;
-      case '"': val = '"';  break;
+      case 'd':  val = 127;  break;
       default: p->err = "unknown character escape"; return NULL;
       }
     } else {
@@ -226,9 +261,17 @@ static node_t *parse(parser_t *p) {
     if (lbmc_parse_number(s, len, &num)) {
       n = new_node(LBMC_NODE_NUMBER);
       n->num = num;
+    } else if ((s[0] >= '0' && s[0] <= '9') ||
+               (s[0] == '-' && len > 1 && ((s[1] >= '0' && s[1] <= '9') || s[1] == '.'))) {
+      p->err = "invalid number literal";
+      return NULL;
     } else {
       n = new_node(LBMC_NODE_SYMBOL);
-      n->name = s;
+      bool has_upper = false;
+      for (size_t i = 0; i < len; i ++) {
+        if (s[i] >= 'A' && s[i] <= 'Z') { has_upper = true; break; }
+      }
+      n->name = has_upper ? lower_copy(s, len) : s;
       n->name_len = len;
     }
   }
@@ -309,7 +352,7 @@ typedef struct {
   const char *code_sym;
   char   *consts;    /* constant text, accumulated */
   size_t  clen, ccap;
-  char    name[256];
+  char    name[257];
   bool    disasm;
   bool    verbose;
 } sink_t;
@@ -337,18 +380,33 @@ static bool sk_begin(void *o, const char *name, size_t len) {
   return true;
 }
 
-/* The LispBM reader has no exponent notation, so floats are written in
-   plain decimal with enough fractional digits for sig significant
-   digits (9 for f32 and 17 for f64 round-trip exactly). */
-static void fmt_real(char *buf, size_t n, double v, int sig, const char *suffix) {
+/* Format a float for the LispBM reader (tok_double accepts plain decimal
+   or e<digits>/e-<digits> without '+' and up to 127 chars). sig significant
+   digits (9 for f32, 17 for f64) round-trip exactly. */
+static bool fmt_real(char *buf, size_t n, double v, int sig, const char *suffix) {
+  if (isnan(v)) return false;
+  if (isinf(v)) {
+    snprintf(buf, n, "%s1.0e%s%s", signbit(v) ? "-" : "",
+             sig <= 9 ? "40" : "400", suffix);
+    return true;
+  }
   if (v == 0.0) {
-    snprintf(buf, n, "0.0%s", suffix);
-    return;
+    snprintf(buf, n, "%s0.0%s", signbit(v) ? "-" : "", suffix);
+    return true;
   }
   int e = (int)floor(log10(fabs(v)));
-  int prec = sig - 1 - e;
-  if (prec < 1) prec = 1;
-  snprintf(buf, n, "%.*f%s", prec, v, suffix);
+  if (e >= -4 && e < 15) {
+    int prec = sig - 1 - e;
+    if (prec < 1) prec = 1;
+    snprintf(buf, n, "%.*f%s", prec, v, suffix);
+    return true;
+  }
+  char tmp[64];
+  snprintf(tmp, sizeof(tmp), "%.*e", sig - 1, v);
+  char *plus = strstr(tmp, "e+");
+  if (plus) memmove(plus + 1, plus + 2, strlen(plus + 2) + 1);
+  snprintf(buf, n, "%s%s", tmp, suffix);
+  return true;
 }
 
 static bool sk_number(void *o, const lbmc_number_t *v) {
@@ -361,8 +419,8 @@ static bool sk_number(void *o, const lbmc_number_t *v) {
   case LBMC_NUM_U32:  snprintf(buf, sizeof(buf), "%lluu32", (unsigned long long)v->v.u); break;
   case LBMC_NUM_I64:  snprintf(buf, sizeof(buf), "%lldi64", (long long)v->v.i); break;
   case LBMC_NUM_U64:  snprintf(buf, sizeof(buf), "%lluu64", (unsigned long long)v->v.u); break;
-  case LBMC_NUM_F32:  fmt_real(buf, sizeof(buf), (double)v->v.f, 9, "f32"); break;
-  case LBMC_NUM_F64:  fmt_real(buf, sizeof(buf), v->v.d, 17, "f64"); break;
+  case LBMC_NUM_F32:  if (!fmt_real(buf, sizeof(buf), (double)v->v.f, 9, "f32")) return false; break;
+  case LBMC_NUM_F64:  if (!fmt_real(buf, sizeof(buf), v->v.d, 17, "f64")) return false; break;
   }
   return cappend((sink_t*)o, buf, strlen(buf));
 }
@@ -442,7 +500,8 @@ static lbmc_reason_t compile_thread(const lbmc_ast_api_t *api, fe_t *fe, const n
       for (size_t i = 0; i < stk->nelems; i ++) {
         fprintf(sink->out, "%.*s ", (int)stk->elems[i]->src_len, stk->elems[i]->src);
       }
-    } else {
+    } else if (!(stk->kind == LBMC_NODE_SYMBOL && stk->name_len == 3 &&
+                 memcmp(stk->name, "nil", 3) == 0)) {
       fprintf(sink->out, "%.*s ", (int)stk->src_len, stk->src);
     }
     fprintf(sink->out, "%s)\n", name);
@@ -456,14 +515,20 @@ static lbmc_reason_t compile_thread(const lbmc_ast_api_t *api, fe_t *fe, const n
 static void *c_alloc(void *ctx, size_t n) { (void)ctx; return malloc(n); }
 static void c_free(void *ctx, void *p) { (void)ctx; free(p); }
 
-/* Record (define x (macro ...)) and (defmacro x ...) as macros. */
+/* Record (define/def x (macro ...)) and (defmacro x ...) as macros. */
 static void note_macros(fe_t *fe, const node_t *f) {
-  if (f->kind != LBMC_NODE_LIST || f->nelems < 3) return;
+  if (f->kind != LBMC_NODE_LIST || f->nelems < 2) return;
   const node_t *h = f->elems[0];
-  if (h->kind != LBMC_NODE_SYMBOL || f->elems[1]->kind != LBMC_NODE_SYMBOL) return;
+  if (h->kind != LBMC_NODE_SYMBOL) return;
+  if (h->name_len == 5 && memcmp(h->name, "progn", 5) == 0) {
+    for (size_t i = 1; i < f->nelems; i ++) note_macros(fe, f->elems[i]);
+    return;
+  }
+  if (f->nelems < 3 || f->elems[1]->kind != LBMC_NODE_SYMBOL) return;
   bool is_macro = false;
   if (h->name_len == 8 && memcmp(h->name, "defmacro", 8) == 0) is_macro = true;
-  if (h->name_len == 6 && memcmp(h->name, "define", 6) == 0 &&
+  if (((h->name_len == 6 && memcmp(h->name, "define", 6) == 0) ||
+       (h->name_len == 3 && memcmp(h->name, "def", 3) == 0)) &&
       f->elems[2]->kind == LBMC_NODE_LIST && f->elems[2]->nelems > 0) {
     const node_t *v = f->elems[2]->elems[0];
     if (v->kind == LBMC_NODE_SYMBOL && v->name_len == 5 && memcmp(v->name, "macro", 5) == 0)
@@ -471,9 +536,11 @@ static void note_macros(fe_t *fe, const node_t *f) {
   }
   if (!is_macro) return;
   char *name = (char*)malloc(f->elems[1]->name_len + 1);
+  if (!name) { fprintf(stderr, "out of memory\n"); exit(1); }
   memcpy(name, f->elems[1]->name, f->elems[1]->name_len);
   name[f->elems[1]->name_len] = 0;
   fe->macros = (const char**)realloc((void*)fe->macros, (fe->nmacros + 1) * sizeof(char*));
+  if (!fe->macros) { fprintf(stderr, "out of memory\n"); exit(1); }
   fe->macros[fe->nmacros++] = name;
 }
 
@@ -495,8 +562,10 @@ int main(int argc, char **argv) {
     else if (strcmp(argv[i], "-t") == 0 && i + 1 < argc) sink.inline_max = (size_t)strtoul(argv[++i], NULL, 10);
     else if (strcmp(argv[i], "-v") == 0) sink.verbose = true;
     else if (strcmp(argv[i], "-e") == 0 && i + 1 < argc) {
+      const char *ext = argv[++i];
       fe.exts = (const char**)realloc((void*)fe.exts, (fe.nexts + 1) * sizeof(char*));
-      fe.exts[fe.nexts++] = argv[++i];
+      if (!fe.exts) { fprintf(stderr, "out of memory\n"); return 1; }
+      fe.exts[fe.nexts++] = lower_copy(ext, strlen(ext));
     } else path = argv[i];
   }
   if (!path) {
@@ -506,16 +575,25 @@ int main(int argc, char **argv) {
 
   FILE *f = fopen(path, "rb");
   if (!f) { perror(path); return 1; }
-  fseek(f, 0, SEEK_END);
-  long sz = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  char *text = (char*)malloc((size_t)sz + 1);
-  if (fread(text, 1, (size_t)sz, f) != (size_t)sz) { perror(path); return 1; }
+  size_t sz = 0, cap = 4096;
+  char *text = (char*)malloc(cap);
+  if (!text) { fprintf(stderr, "out of memory\n"); return 1; }
+  for (;;) {
+    if (sz + 1 >= cap) {
+      cap *= 2;
+      text = (char*)realloc(text, cap);
+      if (!text) { fprintf(stderr, "out of memory\n"); return 1; }
+    }
+    size_t n = fread(text + sz, 1, cap - 1 - sz, f);
+    sz += n;
+    if (n == 0) break;
+  }
+  if (ferror(f)) { perror(path); return 1; }
   text[sz] = 0;
   fclose(f);
 
   /* Parse everything first: on a parse error no output is produced. */
-  parser_t p = { text, (size_t)sz, 0, 1, 1, NULL, 0, 0, NULL };
+  parser_t p = { text, sz, 0, 1, 1, NULL, 0, 0, NULL };
   node_t **forms = NULL;
   const node_t **quasi = NULL;
   size_t nforms = 0;
@@ -573,10 +651,11 @@ int main(int argc, char **argv) {
                      sk_list_begin, sk_list_end };
   lbmc_env_t env = { c_alloc, c_free, NULL, 200 };
 
+  for (size_t fi = 0; fi < nforms; fi ++) note_macros(&fe, forms[fi]);
+
   unsigned int compiled = 0, total = 0;
   for (size_t fi = 0; fi < nforms; fi ++) {
     node_t *form = forms[fi];
-    note_macros(&fe, form);
     if (quasi[fi]) {
       sk_passthrough(&sink, form, LBMC_UNSUPPORTED_FORM, (lbmc_node)quasi[fi]);
       continue;

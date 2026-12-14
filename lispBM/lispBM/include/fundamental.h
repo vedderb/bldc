@@ -29,6 +29,7 @@
 extern "C" {
 #endif
   extern const fundamental_fun fundamental_table[];
+  extern const lbm_uint lbm_num_fundamentals;
   bool struct_eq(lbm_value a, lbm_value b, int rlevel);
 #ifdef __cplusplus
 }

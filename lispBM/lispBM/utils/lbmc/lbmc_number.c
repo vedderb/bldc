@@ -69,7 +69,7 @@ bool lbmc_parse_number(const char *s, size_t len, lbmc_number_t *out) {
     acc = acc * (hex ? 16u : 10u) + digit_val(s[i]);
     i ++;
   }
-  if (i == digits_start) return false;
+  if (i == digits_start && !(!hex && neg && i < len && s[i] == '.')) return false;
   size_t num_end = i;
   if (!hex && i < len && s[i] == '.') {
     is_float = true;
@@ -77,6 +77,13 @@ bool lbmc_parse_number(const char *s, size_t len, lbmc_number_t *out) {
     size_t frac_start = i;
     while (i < len && is_digit(s[i], false)) i ++;
     if (i == frac_start) return false;
+    if (i < len && s[i] == 'e') {
+      i ++;
+      if (i < len && s[i] == '-') i ++;
+      size_t exp_start = i;
+      while (i < len && is_digit(s[i], false)) i ++;
+      if (i == exp_start) return false;
+    }
     num_end = i;
   }
 
@@ -99,7 +106,7 @@ bool lbmc_parse_number(const char *s, size_t len, lbmc_number_t *out) {
 
   out->type = t;
   if (t == LBMC_NUM_F32 || t == LBMC_NUM_F64) {
-    char buf[64];
+    char buf[128];
     size_t n = num_end;
     if (n >= sizeof(buf)) return false;
     memcpy(buf, s, n);

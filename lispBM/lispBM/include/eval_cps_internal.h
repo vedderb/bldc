@@ -73,6 +73,10 @@ int lbm_eval_gc(void);
 /** Raise an error in the running context (does not return). */
 noreturn void lbm_eval_error(lbm_value err_val, lbm_value at);
 
+/** True if the extension that just ran called lbm_block_ctx_from_extension*
+ *  and is still holding blocking_extension_mutex. */
+bool lbm_eval_blocking_pending(void);
+
 /** To be called directly after an extension call. If the extension
  *  requested that the context blocks, the running context is blocked
  *  (as in application() in eval_cps.c) and true is returned. The
