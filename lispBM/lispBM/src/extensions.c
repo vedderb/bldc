@@ -31,14 +31,6 @@ static lbm_uint ext_max    = 0;
 static lbm_uint next_extension_ix = 0;
 
 lbm_extension_t *extension_table = NULL;
-uint32_t lbm_ext_pure_bits[LBM_EXT_PURE_WORDS];
-
-static inline void ext_set_pure_bit(lbm_uint ix, bool pure) {
-  if (ix < LBM_EXT_PURE_MAX) {
-    if (pure) lbm_ext_pure_bits[ix >> 5] |=  (1u << (ix & 31u));
-    else      lbm_ext_pure_bits[ix >> 5] &= ~(1u << (ix & 31u));
-  }
-}
 
 void lbm_extensions_set_next(lbm_uint i) {
   next_extension_ix = i;
@@ -55,7 +47,6 @@ bool lbm_extensions_init(lbm_extension_t *extension_storage, lbm_uint extension_
 
   extension_table = extension_storage;
   memset(extension_table, 0, sizeof(lbm_extension_t) * extension_storage_size);
-  memset(lbm_ext_pure_bits, 0, sizeof(lbm_ext_pure_bits));
 
   for (lbm_uint i = 0; i < extension_storage_size; i ++) {
     extension_storage[i].fptr = lbm_extensions_default;
@@ -91,7 +82,6 @@ bool lbm_clr_extension(lbm_uint sym_id) {
   }
   extension_table[ext_id].name = NULL;
   extension_table[ext_id].fptr = lbm_extensions_default;
-  ext_set_pure_bit(ext_id, false);
   return true;
 }
 
@@ -109,7 +99,7 @@ bool lbm_lookup_extension_id(char *sym_str, lbm_uint *ix) {
 
 // Dynamically loaded (lbm) libraries use position independent code:
 // So a "ext-..." string could end up
-static bool add_extension_impl(const char *sym_str, extension_fptr ext, bool pure) {
+bool lbm_add_extension(const char *sym_str, extension_fptr ext) {
   lbm_value symbol;
 
   // symbol_by_name loops through all symbols. It may be enough
@@ -123,7 +113,6 @@ static bool add_extension_impl(const char *sym_str, extension_fptr ext, bool pur
       // update the extension entry.
       lbm_uint sym_ix = SYMBOL_IX(symbol);
       extension_table[sym_ix].fptr = ext;
-      ext_set_pure_bit(sym_ix, pure);
       return true;
     }
     return false;
@@ -133,18 +122,9 @@ static bool add_extension_impl(const char *sym_str, extension_fptr ext, bool pur
     lbm_uint sym_ix = next_extension_ix ++;
     extension_table[sym_ix].name = sym_str;
     extension_table[sym_ix].fptr = ext;
-    ext_set_pure_bit(sym_ix, pure);
     return true;
   }
   return false;
-}
-
-bool lbm_add_extension(const char *sym_str, extension_fptr ext) {
-  return add_extension_impl(sym_str, ext, false);
-}
-
-bool lbm_add_pure_extension(const char *sym_str, extension_fptr ext) {
-  return add_extension_impl(sym_str, ext, true);
 }
 
 // Helpers for extension developers:

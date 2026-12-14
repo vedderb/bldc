@@ -82,5 +82,9 @@ void lbm_bc_cont_resume(eval_context_t *ctx);
  *  the evaluator. */
 void lbm_bc_gc_done(void);
 
+/** Global binding cells have been removed or replaced: forget the global
+ *  binding cache. Called by the environment functions. */
+void lbm_bc_env_changed(void);
+
 #endif
 #endif

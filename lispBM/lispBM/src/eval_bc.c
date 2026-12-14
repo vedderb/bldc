@@ -122,9 +122,11 @@
 #define BC_VERIFY_MAX_DEPTH 115
 #define BC_VERIFY_WL_CAP    64u
 
-/* Global binding cell cache (16 entries). It is flushed on GC, on VM
-   entry and after any call that may change bindings, cells or arrays,
-   so hot lookups need only a single key compare. */
+/* Global binding cell cache (16 entries). Values are read through the
+   cached (sym . value) cell, so only removing a binding cell makes an
+   entry stale. The cache is flushed on GC, on VM entry, when bindings are
+   removed (lbm_bc_env_changed) and after fundamentals that may change
+   cells, so hot lookups need only a single key compare. */
 #define BC_GCACHE_BITS     4u
 #define BC_GCACHE_SIZE     (1u << BC_GCACHE_BITS)
 #define BC_GCACHE_MASK     (BC_GCACHE_SIZE - 1u)
@@ -218,6 +220,10 @@ static BC_OPT_SIZE bool fundamental_is_pure(lbm_uint ix, lbm_uint argc) {
 /* The sweep may have freed binding cells and bytecode objects in the
    cache, and a new object may be allocated at the same address. */
 BC_OPT_SIZE void lbm_bc_gc_done(void) {
+  bc_gcache_flush();
+}
+
+BC_OPT_SIZE void lbm_bc_env_changed(void) {
   bc_gcache_flush();
 }
 
@@ -1431,10 +1437,6 @@ static BC_NOINLINE BC_OPT_SIZE bool bc_call_ext_op(eval_context_t *ctx, bc_state
   ctx->K.sp = (lbm_uint)(st->sp - ctx->K.data);
   lbm_value res = call_with_gc(fn, args, argc, sym);
   st->sp = args;
-  if (BC_LIKELY(lbm_extension_is_pure(ix))) {
-    *st->sp++ = res;
-    return true;
-  }
   if (BC_UNLIKELY(lbm_eval_handle_blocking_extension())) {
     lbm_uint fp = (lbm_uint)(st->L - ctx->K.data);
     ctx->K.sp = push_exit_record(ctx, (lbm_uint)(args - ctx->K.data),
@@ -1443,7 +1445,6 @@ static BC_NOINLINE BC_OPT_SIZE bool bc_call_ext_op(eval_context_t *ctx, bc_state
     return false;
   }
   *st->sp++ = res;
-  bc_gcache_flush();
   return true;
 }
 
@@ -3008,9 +3009,6 @@ static BC_NOINLINE BC_OPT_SIZE bool chk_call_ext(bc_chk_t *s, extension_fptr fn,
     lbm_uint fp = chk_ix(s, s->L), hdr = chk_ix(s, s->ob) - FRAME_HDR_SIZE;
     ctx->K.sp = push_exit_record(ctx, chk_ix(s, s->sp), chk_pc(s), fp, hdr, LBM_BC_RESUME);
     return false;
-  }
-  if (!lbm_extension_is_pure(SYMBOL_IX(lbm_dec_sym(sym)))) {
-    bc_gcache_flush();
   }
   chk_push(s, res);
   return true;
