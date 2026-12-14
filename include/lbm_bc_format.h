@@ -69,6 +69,11 @@
 #define LBM_BC_HDR_CODE_LEN      6  /* u16 LE, instruction bytes (used with an offset) */
 #define LBM_BC_HDR_SIZE          8
 
+/* The VM refuses chunks whose operand stack can grow beyond this, or
+   with a trap nested in another trap, so compilers leave such functions
+   to the interpreter. */
+#define LBM_BC_MAX_STACK         251
+
 /* The extra arguments of a call, as a list in local nparams */
 #define LBM_BC_FLAG_REST_ARGS    0x01
 

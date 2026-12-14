@@ -127,6 +127,7 @@ typedef struct {
   unsigned int nlocals;
   int          depth;
   int          max_stack;
+  unsigned int ntrap;
   unsigned int rec;
   int          rest_slot;   /* local of the rest-args list, -1 if unused */
   lbmc_node    fun_body;
@@ -2380,6 +2381,8 @@ static void poison_jump_out(comp_t *c, const char *name, size_t len, bind_kind_t
    TRAP_END with (exit-error err). */
 static void comp_trap(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
   if (k != 2) fail(c, LBMC_SYNTAX, e[0]);
+  if (c->ntrap > 0) fail(c, LBMC_UNSUPPORTED_FORM, e[0]);
+  c->ntrap ++;
   size_t after = emit_jump(c, LBM_BC_TRAP_BEGIN);
   adjust(c, TRAP_RECORD);
   unsigned int mark = c->nscope;
@@ -2388,6 +2391,7 @@ static void comp_trap(comp_t *c, lbmc_node *e, unsigned int k, bool tail) {
   comp(c, e[1], false);
   c->nscope = mark;
   emit0(c, LBM_BC_TRAP_END);
+  c->ntrap --;
   adjust(c, -TRAP_RECORD);
   patch_jump(c, after, here(c));
   finish(c, tail);
@@ -2886,7 +2890,7 @@ static void end_function(comp_t *c, unsigned int np, lbmc_node at) {
   opt_jumps(c);
   assemble(c);
 
-  if (c->max_stack > 0xFFFF) fail(c, LBMC_LIMIT, at);
+  if (c->max_stack > LBM_BC_MAX_STACK) fail(c, LBMC_LIMIT, at);
   c->code[LBM_BC_HDR_VERSION]       = LBM_BC_FORMAT_VERSION;
   c->code[LBM_BC_HDR_NPARAMS]       = (uint8_t)np;
   c->code[LBM_BC_HDR_NLOCALS]       = (uint8_t)c->nlocals;
