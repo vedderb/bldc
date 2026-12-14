@@ -1,6 +1,6 @@
 ; bc-compile: trap gives the same results as in the interpreter, for errors
-; in the body, in called functions and in nested traps, in and out of tail
-; position.
+; in the body and in called functions, in and out of tail position. A trap
+; nested in another stays interpreted, as the VM refuses it.
 
 (defun inner (x) (car x))
 (defun safe (x) (trap (+ 1 (inner x))))
@@ -16,7 +16,8 @@
 (define nested (bc-compile nested))
 
 (define compiled
-  (and (eq (type-of safe) 'type-bytecode) (eq (type-of tl) 'type-bytecode) (eq (type-of nested) 'type-bytecode)))
+  (and (eq (type-of safe) 'type-bytecode) (eq (type-of tl) 'type-bytecode) (eq (car nested) 'closure)
+       (eq (bc-compile-reason nested) "unsupported special form")))
 
 (if (and compiled
          (eq interpreted '((exit-ok 2) (exit-error type_error) (exit-ok 5)

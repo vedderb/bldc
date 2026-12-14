@@ -2,8 +2,7 @@
 ; bc-compile: bytecode that runs out of stack stops with out_of_stack, whichever
 ; push reaches the end of the stack. Each function runs in threads with every
 ; stack size in a range, so that the end falls on each push of its recursion.
-; The wide functions push more than the verifier allows (115), so they run in
-; the checked VM.
+; The wide functions push 120 values in one call.
 
 (defun rec (n) (+ 1 (rec (+ n 1))))
 ; Created with eval so that they stay interpreted closures even when this file

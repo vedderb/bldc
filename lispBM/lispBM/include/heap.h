@@ -259,7 +259,7 @@ typedef struct {
 
 /* Flags of a bytecode object, besides LBM_BC_FLAG_REST_ARGS from the
    chunk header. */
-#define LBM_BC_FLAG_VERIFIED   0x02u  // Proven by the verifier, runs in the fast VM
+#define LBM_BC_FLAG_VERIFIED   0x02u  // Proven by the verifier
 #define LBM_BC_FLAG_OWNS_CODE  0x80u  // The code bytes follow the constants in the block
 
 /** A bytecode object (LBM_TYPE_BYTECODE), immutable once created. The
