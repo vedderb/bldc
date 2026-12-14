@@ -926,18 +926,20 @@ static void comp(lite_t *c, lbm_value e, bool tail) {
 #define WHY_CAPTURES_ENV "closure captures local variables"
 #define WHY_NO_MEMORY    "out of memory for the compiler (lbm_memory)"
 
-/* Compiling is an optimization, so running out of memory leaves f as it is,
-   rather than having the evaluator raise an error when GC does not help. */
-static void compile_closure(lbm_value f, lbm_value *res, const char **why) {
+/* Compiling is an optimization, so running out of memory for the
+   compiler leaves f as it is. Returns false when the bytecode object could
+   not be created, so that the evaluator can GC and call again: unreachable
+   objects give their lbm_memory back. */
+static bool compile_closure(lbm_value f, lbm_value *res, const char **why) {
   *res = f;
-  if (!lbm_is_closure(f)) { *why = WHY_NOT_CLOSURE; return; }
+  if (!lbm_is_closure(f)) { *why = WHY_NOT_CLOSURE; return true; }
   lbm_value cl = lbm_cdr(f);
   lbm_value params = lbm_car(cl);
   lbm_value body = lbm_car(lbm_cdr(cl));
-  if (!lbm_is_symbol_nil(lbm_car(lbm_cdr(lbm_cdr(cl))))) { *why = WHY_CAPTURES_ENV; return; }
+  if (!lbm_is_symbol_nil(lbm_car(lbm_cdr(lbm_cdr(cl))))) { *why = WHY_CAPTURES_ENV; return true; }
 
   lite_t *c = (lite_t*)lbm_malloc(sizeof(lite_t));
-  if (!c) { *why = WHY_NO_MEMORY; return; }
+  if (!c) { *why = WHY_NO_MEMORY; return true; }
   memset(c, 0, sizeof(*c));
   const char *n = names;
   for (unsigned i = 0; i < N_NUM; i ++, n += strlen(n) + 1) {
@@ -954,6 +956,7 @@ static void compile_closure(lbm_value f, lbm_value *res, const char **why) {
   comp(c, body, true);
 
   *why = c->err ? c->err : "compiled";
+  bool ok = true;
   if (!c->err) {
     uint8_t *h = c->code;
     h[LBM_BC_HDR_VERSION] = LBM_BC_FORMAT_VERSION;
@@ -966,11 +969,12 @@ static void compile_closure(lbm_value f, lbm_value *res, const char **why) {
     /* No GC can run inside an extension, so the constants are safe until
        they are copied into the object. */
     lbm_value bc = lbm_bc_create(c->code, c->pc, false, false, c->consts, c->nconsts);
-    if (bc == ENC_SYM_MERROR) *why = WHY_NO_MEMORY;
+    if (bc == ENC_SYM_MERROR) ok = false;
     else if (lbm_is_symbol(bc)) *why = "malformed bytecode";
     else *res = bc;
   }
   lbm_free(c);
+  return ok;
 }
 
 /* (bc-lite-compile f) */
@@ -978,7 +982,7 @@ static lbm_value ext_bc_lite_compile(lbm_value *args, lbm_uint argn) {
   if (argn != 1) return ENC_SYM_TERROR;
   lbm_value res;
   const char *why;
-  compile_closure(args[0], &res, &why);
+  if (!compile_closure(args[0], &res, &why)) return ENC_SYM_MERROR;
   return res;
 }
 
@@ -987,7 +991,7 @@ static lbm_value ext_bc_lite_compile_reason(lbm_value *args, lbm_uint argn) {
   if (argn != 1) return ENC_SYM_TERROR;
   lbm_value res, str;
   const char *why;
-  compile_closure(args[0], &res, &why);
+  if (!compile_closure(args[0], &res, &why)) return ENC_SYM_MERROR;
   size_t n = strlen(why);
   if (!lbm_heap_allocate_array(&str, (lbm_uint)(n + 1))) return ENC_SYM_MERROR;
   memcpy(((lbm_array_header_t*)lbm_car(str))->data, why, n + 1);
