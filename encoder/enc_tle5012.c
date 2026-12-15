@@ -254,7 +254,7 @@ tle5012_errortypes enc_tle5012_get_magnet_magnitude(TLE5012_config_t *cfg, uint1
 	uint8_t tle_status_err = enc_tle5012_transfer(cfg, REG_D_MAG, &rawMag, SSC_READ, true);
 
 	// extract 10 mag bits
-	rawMag = (rawMag && (0x03FF)); 
+	rawMag = (rawMag & (0x03FF));
 
 	// MAG = (SQRT(X*X+Y*Y))/64; X,Y = raw gmr adc values
 	*magnitude = (uint16_t) rawMag;
