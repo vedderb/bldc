@@ -806,12 +806,11 @@ void mcpwm_foc_set_pid_speed(float rpm) {
 				motor->m_state != MC_STATE_RUNNING) {
 			motor->m_speed_pid_set_rpm = mcpwm_foc_get_rpm();
 		}
-
-		motor->m_speed_command_rpm = rpm;
 	} else {
 		motor->m_speed_pid_set_rpm = rpm;
 	}
 
+	motor->m_speed_command_rpm = rpm;
 	motor->m_control_mode = CONTROL_MODE_SPEED;
 
 	if (motor->m_state != MC_STATE_RUNNING &&
