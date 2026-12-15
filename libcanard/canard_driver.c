@@ -938,6 +938,8 @@ static void handle_param_getset(CanardInstance* ins, CanardRxTransfer* transfer)
 		return;
 	}
 
+	refresh_parameters();
+
 	uavcan_protocol_param_GetSetResponse pkt;
 
 	memset(&pkt, 0, sizeof(uavcan_protocol_param_GetSetResponse));
