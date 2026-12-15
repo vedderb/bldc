@@ -407,6 +407,11 @@ void encoder_update_config(volatile mc_configuration *conf) {
 		break;
 	}
 
+	case SENSOR_PORT_MODE_BISSC: {
+		encoder_cfg_bissc.enc_res = conf->m_encoder_counts;
+		break;
+	}
+
 	default:
 		break;
 	}
