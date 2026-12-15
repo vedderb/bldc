@@ -787,7 +787,7 @@ void comm_can_conf_foc_erpms(uint8_t controller_id,
 
 int comm_can_detect_all_foc_res(unsigned int index) {
 	if (index < detect_all_foc_res_index) {
-		return detect_all_foc_res[detect_all_foc_res_index];
+		return detect_all_foc_res[index];
 	} else {
 		return -999;
 	}
