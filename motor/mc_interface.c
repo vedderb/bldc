@@ -2626,21 +2626,31 @@ static void run_timer_tasks(volatile motor_if_state_t *motor) {
 	}
 
 	utils_sys_lock_cnt();
+	bool drv_fault = is_motor_1 ? IS_DRV_FAULT() : IS_DRV_FAULT_2();
+#ifdef HW_HAS_DUAL_PARALLEL
+	drv_fault |= IS_DRV_FAULT_2();
+#endif
+
 	// Decrease fault iterations
 	if (motor->m_ignore_iterations > 0) {
 		motor->m_ignore_iterations--;
 	}
 	if (motor->m_ignore_iterations == 0) {
-		if (!(is_motor_1 ? IS_DRV_FAULT() : IS_DRV_FAULT_2())) {
+		if (!drv_fault) {
 			motor->m_fault_now = FAULT_CODE_NONE;
 		}
 	}
 	utils_sys_unlock_cnt();
 
-	if (is_motor_1 ? IS_DRV_FAULT() : IS_DRV_FAULT_2()) {
+	if (drv_fault) {
 		motor->m_drv_fault_iterations++;
 		if (motor->m_drv_fault_iterations >= motor->m_conf.m_fault_stop_time_ms) {
 			HW_RESET_DRV_FAULTS();
+#ifdef HW_HAS_DUAL_PARALLEL
+			mc_interface_select_motor_thread(2);
+			HW_RESET_DRV_FAULTS();
+			mc_interface_select_motor_thread(1);
+#endif
 			motor->m_drv_fault_iterations = 0;
 		}
 	} else {
