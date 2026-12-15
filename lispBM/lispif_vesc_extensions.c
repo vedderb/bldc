@@ -1495,6 +1495,7 @@ static volatile lbm_cid recv_data_cid = -1;
 static lbm_value ext_recv_data(lbm_value *args, lbm_uint argn) {
 	if (argn > 1 || (argn == 1 && !lbm_is_number(args[0]))) {
 		lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
+		return ENC_SYM_TERROR;
 	}
 
 	float timeout = -1.0;
@@ -3015,6 +3016,7 @@ static volatile lbm_cid can_recv_eid_cid = -1;
 static lbm_value ext_can_recv_sid(lbm_value *args, lbm_uint argn) {
 	if (argn > 1 || (argn == 1 && !lbm_is_number(args[0]))) {
 		lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
+		return ENC_SYM_TERROR;
 	}
 
 	float timeout = -1.0;
@@ -3036,6 +3038,7 @@ static lbm_value ext_can_recv_sid(lbm_value *args, lbm_uint argn) {
 static lbm_value ext_can_recv_eid(lbm_value *args, lbm_uint argn) {
 	if (argn > 1 || (argn == 1 && !lbm_is_number(args[0]))) {
 		lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
+		return ENC_SYM_TERROR;
 	}
 
 	float timeout = -1.0;
@@ -5679,6 +5682,11 @@ static lbm_value ext_log_config_field(lbm_value *args, lbm_uint argn) {
 }
 
 static lbm_value log_send_fxx(bool is_64, lbm_value *args, lbm_uint argn) {
+	if (argn < 3) {
+		lbm_set_error_reason((char*)lbm_error_str_num_args);
+		return ENC_SYM_EERROR;
+	}
+
 	unsigned int arg_now = 0;
 
 	int can_id = -1;
@@ -5712,7 +5720,7 @@ static lbm_value log_send_fxx(bool is_64, lbm_value *args, lbm_uint argn) {
 				buffer_append_float32_auto(buffer, lbm_dec_as_float(args[arg_now]), &ind);
 			}
 			append_cnt++;
-			if (append_cnt >= append_max) {
+			if (append_cnt > append_max) {
 				mempools_free_packet_buffer(buffer);
 				return ENC_SYM_EERROR;
 			}
@@ -5727,7 +5735,7 @@ static lbm_value log_send_fxx(bool is_64, lbm_value *args, lbm_uint argn) {
 						buffer_append_float32_auto(buffer, lbm_dec_as_float(val), &ind);
 					}
 					append_cnt++;
-					if (append_cnt >= append_max) {
+					if (append_cnt > append_max) {
 						mempools_free_packet_buffer(buffer);
 						return ENC_SYM_EERROR;
 					}

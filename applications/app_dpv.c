@@ -41,7 +41,7 @@ void app_custom_stop(void)
         stop_now = true;
 
         if (is_running) {
-		chEvtSignalI(dpv_tp, (eventmask_t) 1);
+		chEvtSignal(dpv_tp, (eventmask_t) 1);
 		mc_interface_release_motor();
         }
 

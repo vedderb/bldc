@@ -806,12 +806,11 @@ void mcpwm_foc_set_pid_speed(float rpm) {
 				motor->m_state != MC_STATE_RUNNING) {
 			motor->m_speed_pid_set_rpm = mcpwm_foc_get_rpm();
 		}
-
-		motor->m_speed_command_rpm = rpm;
 	} else {
 		motor->m_speed_pid_set_rpm = rpm;
 	}
 
+	motor->m_speed_command_rpm = rpm;
 	motor->m_control_mode = CONTROL_MODE_SPEED;
 
 	if (motor->m_state != MC_STATE_RUNNING &&
@@ -2119,7 +2118,10 @@ int mcpwm_foc_measure_inductance(float duty, int samples, float *curr, float *ld
 		*ld_lq_diff = (ld_lq_diff_sum / iterations) * 1e6 * ind_scale_factor;
 	}
 
-	*inductance = (l_sum / iterations) * 1e6 * ind_scale_factor;
+	if (inductance) {
+		*inductance = (l_sum / iterations) * 1e6 * ind_scale_factor;
+	}
+
 	return fault;
 }
 
@@ -2951,9 +2953,6 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 #else
 	motor_all_state_t *motor_other = (motor_all_state_t*)&m_motor_1;
 	motor_all_state_t *motor_now = (motor_all_state_t*)&m_motor_1;
-#ifdef HW_HAS_DUAL_PARALLEL
-	m_isr_motor = 1;
-#endif
 
 	// With one motor the interpolated modulation is set in the V7 interrupt, and nothing that it
 	// depends on changes before V0. Without a duty to set for the next half period, V0 has
@@ -2961,6 +2960,9 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	// since the last control loop. If one is lost because the interrupts take longer than
 	// half a PWM period, the modulation is not interpolated in that period.
 	if (UTILS_LIKELY(!is_v7 && !motor_other->m_duty_next_set)) {
+#ifdef HW_HAS_DUAL_PARALLEL
+		m_isr_motor = 1;
+#endif
 		control_loop(motor_now, is_second_motor, is_v7);
 		return;
 	}
@@ -3058,12 +3060,19 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 		}
 #else
 		TIMER_UPDATE_DUTY_M1(duty1, duty2, duty3);
+#ifdef HW_HAS_DUAL_PARALLEL
+		TIMER_UPDATE_DUTY_M2(duty1, duty2, duty3);
+#endif
 #endif
 	}
 
 	if (do_return) {
 		return;
 	}
+
+#ifdef HW_HAS_DUAL_PARALLEL
+	m_isr_motor = 1;
+#endif
 
 	// The control loop is a function of its own, so that the interrupts that return
 	// above do not have to save and restore the registers that it uses.
@@ -3954,8 +3963,10 @@ static THD_FUNCTION(timer_thread, arg) {
 			return;
 		}
 
+		mc_interface_select_motor_thread(1);
 		timer_update((motor_all_state_t*)&m_motor_1, dt);
 #ifdef HW_HAS_DUAL_MOTORS
+		mc_interface_select_motor_thread(2);
 		timer_update((motor_all_state_t*)&m_motor_2, dt);
 #endif
 
@@ -4194,7 +4205,7 @@ static void hfi_update(volatile motor_all_state_t *motor, float dt) {
 
 				if (motor->m_hfi.est_done_cnt >= motor->m_conf->foc_hfi_start_samples) {
 					motor->m_motor_state.id_override_hfi = false;
-					motor->m_hfi.ind = 10;
+					motor->m_hfi.ind = 0;
 
 					motor->m_hfi.buffer[5] = motor->m_hfi.buffer[1] / motor->m_hfi.buffer[2];
 					motor->m_hfi.buffer[6] = motor->m_hfi.buffer[3] / motor->m_hfi.buffer[4];
@@ -5220,7 +5231,7 @@ static void hfi_inject_v1(motor_all_state_t *motor, float hfi_voltage, float hfi
 		}
 
 		int next_ind = hfi->ind + 1;
-		if (next_ind == hfi->samples) {
+		if (next_ind >= hfi->samples) {
 			next_ind = 0;
 			hfi->ready = true;
 		}

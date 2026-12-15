@@ -185,7 +185,7 @@
 
 
 #define IS_DRV_FAULT()				(!palReadPad(GPIOE, 3))
-#define IS_DRV_FAULT2()				(!palReadPad(GPIOD, 3))
+#define IS_DRV_FAULT_2()			(!palReadPad(GPIOD, 3))
 
 #define LED_GREEN_ON()				palSetPad(GPIOC, 9);// palClearPad(SWITCH_LED_2_GPIO, SWITCH_LED_2_PIN);
 #define LED_GREEN_OFF()				palClearPad(GPIOC, 9);// palSetPad(SWITCH_LED_2_GPIO, SWITCH_LED_2_PIN);

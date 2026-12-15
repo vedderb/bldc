@@ -579,8 +579,10 @@ static void sendEscStatusMotor(CanardInstance *ins, uint8_t esc_index) {
 
 	status.error_count = mc_interface_get_fault();
 	status.esc_index = esc_index;
-	status.power_rating_pct = (fabsf(mc_interface_get_tot_current()) /
-			conf->l_current_max * conf->l_current_max_scale) * 100.0;
+	const float current_max = conf->l_current_max * conf->l_current_max_scale;
+	if (current_max > 0.0) {
+		status.power_rating_pct = fminf(fabsf(mc_interface_get_tot_current()) / current_max * 100.0, 127.0);
+	}
 	status.rpm = mc_interface_get_rpm() / ((float)conf->si_motor_poles / 2.0);
 	status.temperature = fmaxf(mc_interface_temp_fet_filtered(), mc_interface_temp_motor_filtered()) + 273.15;
 	status.voltage = mc_interface_get_input_voltage_filtered();
@@ -936,6 +938,8 @@ static void handle_param_getset(CanardInstance* ins, CanardRxTransfer* transfer)
 		return;
 	}
 
+	refresh_parameters();
+
 	uavcan_protocol_param_GetSetResponse pkt;
 
 	memset(&pkt, 0, sizeof(uavcan_protocol_param_GetSetResponse));
@@ -1159,6 +1163,10 @@ static void handle_file_read_response(CanardInstance* ins, CanardRxTransfer* tra
 
 	if ((transfer->transfer_id+1)%256 != fw_update.transfer_id ||
 		transfer->source_node_id != fw_update.node_id) {
+		return;
+	}
+	if (transfer->payload_len < 2 ||
+		transfer->payload_len > UAVCAN_PROTOCOL_FILE_READ_RESPONSE_DATA_MAX_LENGTH + 2) {
 		return;
 	}
 	int16_t error = 0;

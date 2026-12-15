@@ -546,7 +546,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			utils_truncate_number(&mcconf->l_current_max_scale , 0.0, 1.0);
 			utils_truncate_number(&mcconf->l_current_min_scale , 0.0, 1.0);
 
-#if defined(HW_HAS_DUAL_MOTORS) & !defined(HW_SET_SINGLE_MOTOR)
+#if (defined(HW_HAS_DUAL_MOTORS) & !defined(HW_SET_SINGLE_MOTOR)) || defined(HW_HAS_DUAL_PARALLEL)
 			mcconf->motor_type = MOTOR_TYPE_FOC;
 #endif
 
@@ -1503,7 +1503,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 
 		if (adc_5_8) {
 			send_buffer[ind++] = 2;
-			buffer_append_float32_auto(send_buffer, UTILS_AGE_S(adc_1_4->rx_time), &ind);
+			buffer_append_float32_auto(send_buffer, UTILS_AGE_S(adc_5_8->rx_time), &ind);
 			buffer_append_float16(send_buffer, adc_5_8->adc_voltages[0], 1e2, &ind);
 			buffer_append_float16(send_buffer, adc_5_8->adc_voltages[1], 1e2, &ind);
 			buffer_append_float16(send_buffer, adc_5_8->adc_voltages[2], 1e2, &ind);
@@ -1512,7 +1512,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 
 		if (digital_in) {
 			send_buffer[ind++] = 3;
-			buffer_append_float32_auto(send_buffer, UTILS_AGE_S(adc_1_4->rx_time), &ind);
+			buffer_append_float32_auto(send_buffer, UTILS_AGE_S(digital_in->rx_time), &ind);
 			buffer_append_uint32(send_buffer, (digital_in->inputs >> 32) & 0xFFFFFFFF, &ind);
 			buffer_append_uint32(send_buffer, (digital_in->inputs >> 0) & 0xFFFFFFFF, &ind);
 		}
@@ -1647,7 +1647,6 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			size_t str_len = strlen(str);
 			if (str_len > max_len) {
 				str_len = max_len;
-				return;
 			}
 			
 			memcpy(&buffer[*index], str, str_len);
@@ -1754,7 +1753,7 @@ int commands_printf_lisp(const char* format, ...) {
 
 	print_buffer[0] = COMM_LISP_PRINT;
 	int offset = 1;
-	size_t prefix_len = sprintf(print_buffer + offset, lispif_print_prefix(), "%s");
+	size_t prefix_len = sprintf(print_buffer + offset, "%s", lispif_print_prefix());
 	offset += prefix_len;
 
 	len = vsnprintf(
@@ -2305,9 +2304,9 @@ static THD_FUNCTION(blocking_thread, arg) {
 			} else {
 				int32_t ind = 0;
 				send_buffer[ind++] = COMM_DETECT_HALL_FOC;
-				memset(send_buffer, 255, 8);
+				memset(send_buffer + ind, 255, 8);
 				ind += 8;
-				send_buffer[ind++] = 0;
+				send_buffer[ind++] = 1;
 				if (send_func_blocking) {
 					send_func_blocking(send_buffer, ind);
 				}

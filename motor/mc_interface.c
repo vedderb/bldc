@@ -205,6 +205,10 @@ void mc_interface_init(bool reset_conf) {
 	m_motor_2.m_conf.motor_type = MOTOR_TYPE_FOC;
 #endif
 
+#ifdef HW_HAS_DUAL_PARALLEL
+	m_motor_1.m_conf.motor_type = MOTOR_TYPE_FOC;
+#endif
+
 	m_last_adc_duration_sample = 0.0;
 	m_sample_len = 1000;
 	m_sample_int = 1;
@@ -2009,13 +2013,13 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 		motor->m_cycles_running = 0;
 	}
 
-	if (pwn_done_func) {
-		pwn_done_func();
-	}
-
 	motor->m_avg_samples++;
 	motor->m_motor_current_sum += current_filtered;
 	motor->m_input_current_sum += current_in_filtered;
+
+	if (pwn_done_func) {
+		pwn_done_func();
+	}
 
 	// Current fault code
 	const float abs_current_fault = conf_now->l_slow_abs_current ? abs_current_filtered : abs_current;
@@ -2626,21 +2630,31 @@ static void run_timer_tasks(volatile motor_if_state_t *motor) {
 	}
 
 	utils_sys_lock_cnt();
+	bool drv_fault = is_motor_1 ? IS_DRV_FAULT() : IS_DRV_FAULT_2();
+#ifdef HW_HAS_DUAL_PARALLEL
+	drv_fault |= IS_DRV_FAULT_2();
+#endif
+
 	// Decrease fault iterations
 	if (motor->m_ignore_iterations > 0) {
 		motor->m_ignore_iterations--;
 	}
 	if (motor->m_ignore_iterations == 0) {
-		if (!(is_motor_1 ? IS_DRV_FAULT() : IS_DRV_FAULT_2())) {
+		if (!drv_fault) {
 			motor->m_fault_now = FAULT_CODE_NONE;
 		}
 	}
 	utils_sys_unlock_cnt();
 
-	if (is_motor_1 ? IS_DRV_FAULT() : IS_DRV_FAULT_2()) {
+	if (drv_fault) {
 		motor->m_drv_fault_iterations++;
 		if (motor->m_drv_fault_iterations >= motor->m_conf.m_fault_stop_time_ms) {
 			HW_RESET_DRV_FAULTS();
+#ifdef HW_HAS_DUAL_PARALLEL
+			mc_interface_select_motor_thread(2);
+			HW_RESET_DRV_FAULTS();
+			mc_interface_select_motor_thread(1);
+#endif
 			motor->m_drv_fault_iterations = 0;
 		}
 	} else {

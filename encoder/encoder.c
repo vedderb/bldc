@@ -815,25 +815,26 @@ void encoder_check_faults(volatile mc_configuration *m_conf, bool is_second_moto
 			float current_rpm = mc_interface_get_rpm();
 			float ol_erpm = m_conf->foc_openloop_rpm;
 			float stable_observer_threshold = ol_erpm * 1.1f;
-			static systime_t fault_start_time = 0;
+			static systime_t fault_start_times[2] = {0};
+			systime_t *fault_start_time = &fault_start_times[is_second_motor];
 			if (fabsf(current_rpm) > stable_observer_threshold) {
 				float obs = mcpwm_foc_get_phase_observer();
 				float enc = mcpwm_foc_get_phase_encoder();
 				float gap = fabsf(utils_angle_difference(obs, enc));
 				if (gap > 15.0f) {
-					if (fault_start_time == 0){
-						fault_start_time = chVTGetSystemTime();
+					if (*fault_start_time == 0){
+						*fault_start_time = chVTGetSystemTime();
 					}
-					uint32_t elapsed_ms = ST2MS(chVTTimeElapsedSinceX(fault_start_time));
+					uint32_t elapsed_ms = ST2MS(chVTTimeElapsedSinceX(*fault_start_time));
 					if (elapsed_ms > 500) {
-						fault_start_time = 0;
+						*fault_start_time = 0;
 						mc_interface_fault_stop(FAULT_CODE_ENCODER_SLIP, is_second_motor, false);
 					}
 				} else {
-					fault_start_time = 0;
+					*fault_start_time = 0;
 				}
 			} else {
-				fault_start_time = 0;
+				*fault_start_time = 0;
 			}
 		}
 	}
@@ -1012,7 +1013,7 @@ static void terminal_encoder(int argc, const char **argv) {
 
 	case SENSOR_PORT_MODE_CUSTOM_ENCODER:
 		if (m_enc_custom_print_info) {
-			commands_printf("%s", m_enc_custom_print_info);
+			commands_printf("%s", m_enc_custom_print_info());
 		}
 		break;
 

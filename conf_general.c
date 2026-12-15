@@ -311,7 +311,7 @@ __attribute__((section(".text2"))) static bool store_eeprom_var(eeprom_var *v, i
 	mc_interface_release_motor_override_both();
 
 	if (!mc_interface_wait_for_motor_release_both(3.0)) {
-		return 100;
+		return false;
 	}
 
 	utils_sys_lock_cnt();
@@ -367,7 +367,7 @@ __attribute__((section(".text2"))) void conf_general_read_app_configuration(app_
 	if(conf->crc != app_calc_crc(conf)) {
 		is_ok = false;
 //		mc_interface_fault_stop(FAULT_CODE_FLASH_CORRUPTION_APP_CFG, false, false);
-		fault_data f;
+		fault_data f = {0};
 		f.fault = FAULT_CODE_FLASH_CORRUPTION_APP_CFG;
 		terminal_add_fault_data(&f);
 	}
@@ -469,7 +469,7 @@ __attribute__((section(".text2"))) void conf_general_read_mc_configuration(mc_co
 	if(conf->crc != mc_interface_calc_crc(conf, is_motor_2)) {
 		is_ok = false;
 //		mc_interface_fault_stop(FAULT_CODE_FLASH_CORRUPTION_MC_CFG, is_motor_2, false);
-		fault_data f;
+		fault_data f = {0};
 		f.fault = FAULT_CODE_FLASH_CORRUPTION_MC_CFG;
 		terminal_add_fault_data(&f);
 	}
@@ -628,7 +628,8 @@ __attribute__((section(".text2"))) bool conf_general_detect_motor_param(float cu
 	}
 
 	if (!started) {
-		mc_interface_set_current(0.0);
+		mc_interface_release_motor_override();
+		mc_interface_wait_for_motor_release(1.0);
 		timeout_configure(tout, tout_c, tout_ksw);
 		mc_interface_set_configuration(mcconf_old);
 		mc_interface_unlock();
@@ -870,9 +871,10 @@ __attribute__((section(".text2"))) bool conf_general_measure_flux_linkage(float 
 	}
 
 	if (!started) {
-		mc_interface_set_current(0.0);
+		mc_interface_release_motor_override();
+		mc_interface_wait_for_motor_release(1.0);
 		timeout_configure(tout, tout_c, tout_ksw);
-		mc_interface_set_configuration(mcconf);
+		mc_interface_set_configuration(mcconf_old);
 		mc_interface_unlock();
 		mempools_free_mcconf(mcconf);
 		mempools_free_mcconf(mcconf_old);
@@ -894,10 +896,11 @@ __attribute__((section(".text2"))) bool conf_general_measure_flux_linkage(float 
 		chThdSleepMilliseconds(1.0);
 	}
 
+	mc_interface_release_motor_override();
+	mc_interface_wait_for_motor_release(1.0);
 	timeout_configure(tout, tout_c, tout_ksw);
 	mc_interface_set_configuration(mcconf_old);
 	mc_interface_unlock();
-	mc_interface_set_current(0.0);
 
 	avg_voltage /= samples;
 	avg_rpm /= samples;
