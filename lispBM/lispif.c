@@ -69,7 +69,7 @@ static thread_t *eval_tp = 0;
 static THD_FUNCTION(eval_thread, arg);
 __attribute__((section(".ram4"))) static THD_WORKING_AREA(eval_thread_wa, 2560);
 static volatile bool lisp_thd_running = false;
-static mutex_t lbm_mutex;
+static MUTEX_DECL(lbm_mutex);
 
 static lbm_cid repl_cid = -1;
 static lbm_cid main_cid = -1;
@@ -102,8 +102,6 @@ void lispif_init(void) {
 #else
 	lbm_set_eval_step_quota(50);
 #endif
-
-	chMtxObjectInit(&lbm_mutex);
 }
 
 int lispif_get_restart_cnt(void) {
