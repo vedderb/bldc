@@ -192,7 +192,7 @@ uint16_t flash_helper_erase_code(int ind) {
 
 	bool has_data = false;
 	for (int i = 0;i < (1024 * 128); i++) {
-		if (*ptr != 0xFF) {
+		if (ptr[i] != 0xFF) {
 			has_data = true;
 			break;
 		}
