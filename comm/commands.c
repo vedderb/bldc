@@ -2305,9 +2305,9 @@ static THD_FUNCTION(blocking_thread, arg) {
 			} else {
 				int32_t ind = 0;
 				send_buffer[ind++] = COMM_DETECT_HALL_FOC;
-				memset(send_buffer, 255, 8);
+				memset(send_buffer + ind, 255, 8);
 				ind += 8;
-				send_buffer[ind++] = 0;
+				send_buffer[ind++] = 1;
 				if (send_func_blocking) {
 					send_func_blocking(send_buffer, ind);
 				}
