@@ -52,6 +52,7 @@ typedef struct {
 	float mod_d;
 	float mod_q;
 	float mod_q_filter;
+	float mod_d_filter;
 	float id;
 	float iq;
 	float id_filter;

@@ -3555,17 +3555,28 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		}
 
 		// Apply current limits
-		// TODO: Consider D axis current for the input current as well. Currently this is done using
-		// l_in_current_map_start in update_override_limits.
-		// The input current is iq * mod_q. Checking it against the limits before
+		// The input current is iq * mod_q + id * mod_d. Checking it against the limits before
 		// dividing by mod_q means that the division is only done when limiting.
 		if (fabsf(mod_q) > 0.001) {
-			const float i_in = iq_set_tmp * mod_q;
+			// Near the vd limit id no longer follows its target and solving for iq with the D axis
+			// part causes a limit cycle with field weakening, so the D axis part is faded out there.
+			const float mod_d_max = SQRT3_BY_2 * fabsf(state_now->max_duty) *
+					conf_now->foc_overmod_factor * conf_now->foc_mag_vd_max;
+			float d_weight = (mod_d_max - fabsf(state_now->mod_d_filter)) / (0.2 * mod_d_max);
+			utils_truncate_number(&d_weight, 0.0, 1.0);
+
+			const float i_in_d = id_set_tmp * state_now->mod_d_filter * d_weight;
+			const float i_in = iq_set_tmp * mod_q + i_in_d;
+			float iq_lim = iq_set_tmp;
 			if (i_in > conf_now->lo_in_current_max) {
-				iq_set_tmp = conf_now->lo_in_current_max / mod_q;
+				iq_lim = (conf_now->lo_in_current_max - i_in_d) / mod_q;
 			} else if (i_in < conf_now->lo_in_current_min) {
-				iq_set_tmp = conf_now->lo_in_current_min / mod_q;
+				iq_lim = (conf_now->lo_in_current_min - i_in_d) / mod_q;
 			}
+
+			// When the D axis part alone is past the limit, braking must not turn into driving or
+			// the other way around.
+			iq_set_tmp = iq_lim * iq_set_tmp < 0.0 ? 0.0 : iq_lim;
 		}
 
 		if (mod_q > 0.0) {
@@ -4466,6 +4477,8 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	state_m->mod_q = state_m->vq * voltage_normalize;
 	UTILS_NAN_ZERO(state_m->mod_q_filter);
 	state_m->mod_q_filter = ema_next(state_m->mod_q_filter, state_m->mod_q, motor->p_alpha_mod_q);
+	UTILS_NAN_ZERO(state_m->mod_d_filter);
+	state_m->mod_d_filter = ema_next(state_m->mod_d_filter, state_m->mod_d, motor->p_alpha_mod_q);
 
 	// TODO: Have a look at this?
 #ifdef HW_HAS_INPUT_CURRENT_SENSOR
@@ -5137,6 +5150,8 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 	UTILS_NAN_ZERO(state_now->mod_q_filter);
 	ema_step(&state_now->mod_q_filter, state_now->mod_q, motor_now->p_alpha_mod_q);
 	utils_truncate_number_abs((float*)&state_now->mod_q_filter, 1.0);
+	UTILS_NAN_ZERO(state_now->mod_d_filter);
+	ema_step(&state_now->mod_d_filter, state_now->mod_d, motor_now->p_alpha_mod_q);
 }
 
 static void audio_inject(motor_all_state_t *motor, float dt, float voltage_normalize, float s, float c) {
