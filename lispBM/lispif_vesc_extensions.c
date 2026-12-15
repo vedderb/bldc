@@ -5582,7 +5582,7 @@ static lbm_value ext_ioboard_get_digital(lbm_value *args, lbm_uint argn) {
 	io_board_digial_inputs *val = comm_can_get_io_board_digital_in_id(id);
 
 	if (val) {
-		return lbm_enc_i(val->inputs >> (channel - 1));
+		return lbm_enc_i((val->inputs >> (channel - 1)) & 1);
 	} else {
 		return lbm_enc_i(-1);
 	}
