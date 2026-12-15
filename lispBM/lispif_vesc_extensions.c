@@ -5682,6 +5682,11 @@ static lbm_value ext_log_config_field(lbm_value *args, lbm_uint argn) {
 }
 
 static lbm_value log_send_fxx(bool is_64, lbm_value *args, lbm_uint argn) {
+	if (argn < 3) {
+		lbm_set_error_reason((char*)lbm_error_str_num_args);
+		return ENC_SYM_EERROR;
+	}
+
 	unsigned int arg_now = 0;
 
 	int can_id = -1;
