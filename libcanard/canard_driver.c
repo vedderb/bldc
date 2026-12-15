@@ -1161,6 +1161,10 @@ static void handle_file_read_response(CanardInstance* ins, CanardRxTransfer* tra
 		transfer->source_node_id != fw_update.node_id) {
 		return;
 	}
+	if (transfer->payload_len < 2 ||
+		transfer->payload_len > UAVCAN_PROTOCOL_FILE_READ_RESPONSE_DATA_MAX_LENGTH + 2) {
+		return;
+	}
 	int16_t error = 0;
 	canardDecodeScalar(transfer, 0, 16, true, (void*)&error);
 	uint16_t len = transfer->payload_len - 2;
