@@ -302,9 +302,9 @@ void hw_a50s_read_current_sensor_cal() {
 	
 	float cal1_temp = 0.0;
 	txb[0] = EEPROM_ADDR_CURRENT_CAL_1;	
-	i2c_bb_tx_rx(&m_i2c_bb, EEPROM_ADDR, txb, 1, rxb, 4);	
+	bool ok = i2c_bb_tx_rx(&m_i2c_bb, EEPROM_ADDR, txb, 1, rxb, 4);
 	int32_t index = 0;	
-	cal1_temp = buffer_get_float32_auto(rxb, &index);
+	cal1_temp = ok ? buffer_get_float32_auto(rxb, &index) : 0.91f;
 	if( (cal1_temp <= 0.5) || (cal1_temp >= 1.5) ) {
 		cal1_temp = 0.91; 
 		txb[0] = EEPROM_ADDR_CURRENT_CAL_1;	
@@ -317,9 +317,9 @@ void hw_a50s_read_current_sensor_cal() {
 	
 	float cal2_temp = 0.0;
 	txb[0] = EEPROM_ADDR_CURRENT_CAL_2;	
-	i2c_bb_tx_rx(&m_i2c_bb, EEPROM_ADDR, txb, 1, rxb, 4);	
+	ok = i2c_bb_tx_rx(&m_i2c_bb, EEPROM_ADDR, txb, 1, rxb, 4);
 	index = 0;	
-	cal2_temp = buffer_get_float32_auto(rxb, &index);	
+	cal2_temp = ok ? buffer_get_float32_auto(rxb, &index) : 0.9f;
 	if( (cal2_temp <= 0.5) || (cal2_temp >= 1.5) ) {
 		cal2_temp = 0.9; 
 		txb[0] = EEPROM_ADDR_CURRENT_CAL_2;	
