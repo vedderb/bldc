@@ -77,7 +77,7 @@ void app_ppm_stop(void) {
 	stop_now = true;
 
 	if (is_running) {
-		chEvtSignalI(ppm_tp, (eventmask_t) 1);
+		chEvtSignal(ppm_tp, (eventmask_t) 1);
 		servodec_stop();
 	}
 
