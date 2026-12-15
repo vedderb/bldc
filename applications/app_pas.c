@@ -271,6 +271,11 @@ static THD_FUNCTION(pas_thread, arg) {
 					ms_without_cadence = 0.0;
 				}
 			}
+#else
+			// Without a torque sensor this value is the Constant Torque type VESC Tool offers on every board
+			case PAS_CTRL_TYPE_TORQUE:
+				output = pedal_rpm > config.pedal_rpm_start ? config.current_scaling * sub_scaling : 0.0;
+				break;
 #endif
 			default:
 				break;
