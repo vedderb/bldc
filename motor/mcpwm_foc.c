@@ -3960,8 +3960,10 @@ static THD_FUNCTION(timer_thread, arg) {
 			return;
 		}
 
+		mc_interface_select_motor_thread(1);
 		timer_update((motor_all_state_t*)&m_motor_1, dt);
 #ifdef HW_HAS_DUAL_MOTORS
+		mc_interface_select_motor_thread(2);
 		timer_update((motor_all_state_t*)&m_motor_2, dt);
 #endif
 
