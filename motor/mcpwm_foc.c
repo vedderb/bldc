@@ -4199,7 +4199,11 @@ static void hfi_update(volatile motor_all_state_t *motor, float dt) {
 					}
 				}
 
-				if (motor->m_hfi.est_done_cnt < motor->m_conf->foc_hfi_start_samples) {
+				// When the phase sampled into buffer[3] starts in this pass it has no samples yet, so
+				// finishing now would divide by zero and skip the flip check.
+				const bool waiting_for_samples = motor->m_hfi.ind == 3 && motor->m_hfi.buffer[4] < 0.5;
+
+				if (motor->m_hfi.est_done_cnt < motor->m_conf->foc_hfi_start_samples && !waiting_for_samples) {
 					motor->m_hfi.est_done_cnt++;
 				}
 
