@@ -165,8 +165,8 @@ float virtual_motor_get_angle_deg(void){
 /**
  * void connect_virtual_motor( )
  *
- * -disconnects TIM8 trigger to the ADC:
- * 		mcpwm_foc_adc_int_handler() will be called from TIM8 interrupt
+ * -disconnects TIM2 trigger to the ADC:
+ * 		mcpwm_foc_adc_int_handler() will be called from TIM2 interrupt
  * 		while virtual motor is connected
  * -sets virtual motor parameters
  *
@@ -178,7 +178,7 @@ static void connect_virtual_motor(float ml , float J, float Vbus){
 	if(virtual_motor_connected == false){
 		//first we send 0.0 current command to make system stop PWM outputs
 		mcpwm_foc_set_current(0.0);
-		//first we disconnect the ADC triggering from TIM8_CC1
+		//first we disconnect the ADC triggering from TIM2_CC2
 		ADC_InitTypeDef ADC_InitStructure;
 
 		ADC_InitStructure.ADC_Resolution = ADC_Resolution_12b;
@@ -245,7 +245,7 @@ static void connect_virtual_motor(float ml , float J, float Vbus){
  *	if motor is connected:
  *		-stop motor
  *		-disconnect virtual motor
- *		-connects TIM8 back to the trigger of the ADC peripheral
+ *		-connects TIM2 back to the trigger of the ADC peripheral
  */
 static void disconnect_virtual_motor( void ){
 
@@ -259,14 +259,14 @@ static void disconnect_virtual_motor( void ){
 		mcpwm_foc_set_current_offsets(m_curr0_offset_backup, m_curr1_offset_backup,
 															m_curr2_offset_backup);
 
-		//then we reconnect the ADC triggering to TIM8_CC1
+		//then we reconnect the ADC triggering to TIM2_CC2
 		ADC_InitTypeDef ADC_InitStructure;
 
 		ADC_InitStructure.ADC_Resolution = ADC_Resolution_12b;
 		ADC_InitStructure.ADC_ScanConvMode = ENABLE;
 		ADC_InitStructure.ADC_ContinuousConvMode = DISABLE;
 		ADC_InitStructure.ADC_ExternalTrigConvEdge = ADC_ExternalTrigConvEdge_Falling;
-		ADC_InitStructure.ADC_ExternalTrigConv = ADC_ExternalTrigConv_T8_CC1;
+		ADC_InitStructure.ADC_ExternalTrigConv = ADC_ExternalTrigConv_T2_CC2;
 		ADC_InitStructure.ADC_DataAlign = ADC_DataAlign_Right;
 		ADC_InitStructure.ADC_NbrOfConversion = HW_ADC_NBR_CONV;
 
