@@ -1177,7 +1177,7 @@ static void run_pid_control_speed(void) {
 
 	// Filter D
 	static float d_filter = 0.0;
-	ema_step(&d_filter, d_term, conf->p_pid_kd_filter);
+	ema_step(&d_filter, d_term, conf->s_pid_kd_filter);
 	d_term = d_filter;
 
 	// I-term wind-up protection
