@@ -94,6 +94,18 @@ static THD_FUNCTION(lib_thd, arg) {
 	chRegSetThreadName(t->name);
 	t->func(t->arg);
 
+	// The thread_t lives in w_mem, so remove it from the list before freeing it. Otherwise
+	// lispif_stop_lib reads it after it has been reused and may wait for it forever.
+	// The slot is cleared rather than removed so that a running lispif_stop_lib loop does
+	// not skip an entry.
+	chSysLock();
+	for (size_t i = 0;i < lib_running_threads_cnt;i++) {
+		if (lib_running_threads[i] == chThdGetSelfX()) {
+			lib_running_threads[i] = NULL;
+		}
+	}
+	chSysUnlock();
+
 	// TODO: Lock system here?
 	lbm_free(t->w_mem);
 	lbm_free(t);
@@ -1182,8 +1194,9 @@ void lispif_stop_lib(void) {
 	}
 
 	for (size_t i = 0;i < lib_running_threads_cnt;i++) {
-		if (!chThdTerminatedX(lib_running_threads[i])) {
-			lib_request_terminate(lib_running_threads[i]);
+		thread_t *thd = lib_running_threads[i];
+		if (thd != NULL && !chThdTerminatedX(thd)) {
+			lib_request_terminate(thd);
 		}
 	}
 
