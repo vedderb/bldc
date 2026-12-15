@@ -943,10 +943,12 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 			sscanf(argv[1], "%f", &max_power_loss);
 			commands_printf("Running detection...");
 			if (max_power_loss > 0.0) {
+				int motor_thread_old = mc_interface_get_motor_thread();
 
 				int res = conf_general_detect_apply_all_foc_can(true, max_power_loss, 0.0, 0.0, 0.0, 0.0, NULL);
 
 				commands_printf("Res: %d", res);
+				mc_interface_select_motor_thread(1);
 
 				if (res >= 0) {
 					commands_printf("Detection finished and applied. Results:");
@@ -1006,6 +1008,8 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 
 					commands_printf("Detection failed.\n");
 				}
+
+				mc_interface_select_motor_thread(motor_thread_old);
 			} else {
 				commands_printf("Invalid argument. Max power loss must be greater than 0\n");
 			}
