@@ -367,7 +367,7 @@ __attribute__((section(".text2"))) void conf_general_read_app_configuration(app_
 	if(conf->crc != app_calc_crc(conf)) {
 		is_ok = false;
 //		mc_interface_fault_stop(FAULT_CODE_FLASH_CORRUPTION_APP_CFG, false, false);
-		fault_data f;
+		fault_data f = {0};
 		f.fault = FAULT_CODE_FLASH_CORRUPTION_APP_CFG;
 		terminal_add_fault_data(&f);
 	}
@@ -469,7 +469,7 @@ __attribute__((section(".text2"))) void conf_general_read_mc_configuration(mc_co
 	if(conf->crc != mc_interface_calc_crc(conf, is_motor_2)) {
 		is_ok = false;
 //		mc_interface_fault_stop(FAULT_CODE_FLASH_CORRUPTION_MC_CFG, is_motor_2, false);
-		fault_data f;
+		fault_data f = {0};
 		f.fault = FAULT_CODE_FLASH_CORRUPTION_MC_CFG;
 		terminal_add_fault_data(&f);
 	}
