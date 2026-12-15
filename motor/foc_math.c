@@ -223,7 +223,7 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 		}
 	}
 
-	motor->m_iq_set = output * conf_now->lo_current_max * conf_now->l_current_max_scale;
+	motor->m_iq_set = output * conf_now->lo_current_max;
 }
 
 float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall_val) {
