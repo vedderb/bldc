@@ -523,9 +523,6 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 				mc_interface_wait_for_motor_release(1.0);
 				mc_interface_set_configuration(mcconf_old);
 
-				mempools_free_mcconf(mcconf);
-				mempools_free_mcconf(mcconf_old);
-
 				// Enable timeout
 				timeout_configure(tout, tout_c, tout_ksw);
 
@@ -534,6 +531,9 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 				iq_avg /= samples;
 
 				float linkage = (vq_avg - mcconf->foc_motor_r * iq_avg) / RPM2RADPS_f(rpm_avg);
+
+				mempools_free_mcconf(mcconf);
+				mempools_free_mcconf(mcconf_old);
 
 				if (fault == FAULT_CODE_NONE) {
 					commands_printf("Flux linkage: %.7f\n", (double)linkage);
