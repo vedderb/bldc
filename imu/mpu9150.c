@@ -178,7 +178,7 @@ static bool read_sample(imu_device_t *dev, float accel[3], float gyro[3], float 
 		if (++st->mag_cnt >= MAG_DIV) {
 			st->mag_cnt = 0;
 			if (!get_raw_mag(dev, st->mag_raw)) {
-				reset_init_mpu(dev);
+				memset(st->mag_raw, 0, sizeof(st->mag_raw));
 			}
 		}
 	} else {
