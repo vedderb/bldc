@@ -1495,6 +1495,7 @@ static volatile lbm_cid recv_data_cid = -1;
 static lbm_value ext_recv_data(lbm_value *args, lbm_uint argn) {
 	if (argn > 1 || (argn == 1 && !lbm_is_number(args[0]))) {
 		lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
+		return ENC_SYM_TERROR;
 	}
 
 	float timeout = -1.0;
@@ -3015,6 +3016,7 @@ static volatile lbm_cid can_recv_eid_cid = -1;
 static lbm_value ext_can_recv_sid(lbm_value *args, lbm_uint argn) {
 	if (argn > 1 || (argn == 1 && !lbm_is_number(args[0]))) {
 		lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
+		return ENC_SYM_TERROR;
 	}
 
 	float timeout = -1.0;
@@ -3036,6 +3038,7 @@ static lbm_value ext_can_recv_sid(lbm_value *args, lbm_uint argn) {
 static lbm_value ext_can_recv_eid(lbm_value *args, lbm_uint argn) {
 	if (argn > 1 || (argn == 1 && !lbm_is_number(args[0]))) {
 		lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
+		return ENC_SYM_TERROR;
 	}
 
 	float timeout = -1.0;
