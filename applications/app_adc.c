@@ -75,7 +75,8 @@ static volatile float thr_override_dec = -1.0;
 static volatile float brake_override_dec = -1.0;
 
 void app_adc_configure(adc_config *conf) {
-	if (!buttons_detached && (((conf->buttons >> 0) & 1) || CTRL_USES_BUTTON(conf->ctrl_type))) {
+	// This also runs when another app is active, which may use these pins
+	if (!stop_now && !buttons_detached && (((conf->buttons >> 0) & 1) || CTRL_USES_BUTTON(conf->ctrl_type))) {
 		if (use_rx_tx_as_buttons) {
 			palSetPadMode(HW_UART_TX_PORT, HW_UART_TX_PIN, PAL_MODE_INPUT_PULLUP);
 			palSetPadMode(HW_UART_RX_PORT, HW_UART_RX_PIN, PAL_MODE_INPUT_PULLUP);
