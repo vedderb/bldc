@@ -4194,7 +4194,7 @@ static void hfi_update(volatile motor_all_state_t *motor, float dt) {
 
 				if (motor->m_hfi.est_done_cnt >= motor->m_conf->foc_hfi_start_samples) {
 					motor->m_motor_state.id_override_hfi = false;
-					motor->m_hfi.ind = 10;
+					motor->m_hfi.ind = 0;
 
 					motor->m_hfi.buffer[5] = motor->m_hfi.buffer[1] / motor->m_hfi.buffer[2];
 					motor->m_hfi.buffer[6] = motor->m_hfi.buffer[3] / motor->m_hfi.buffer[4];
@@ -5220,7 +5220,7 @@ static void hfi_inject_v1(motor_all_state_t *motor, float hfi_voltage, float hfi
 		}
 
 		int next_ind = hfi->ind + 1;
-		if (next_ind == hfi->samples) {
+		if (next_ind >= hfi->samples) {
 			next_ind = 0;
 			hfi->ready = true;
 		}
