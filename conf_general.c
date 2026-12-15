@@ -628,7 +628,8 @@ __attribute__((section(".text2"))) bool conf_general_detect_motor_param(float cu
 	}
 
 	if (!started) {
-		mc_interface_set_current(0.0);
+		mc_interface_release_motor_override();
+		mc_interface_wait_for_motor_release(1.0);
 		timeout_configure(tout, tout_c, tout_ksw);
 		mc_interface_set_configuration(mcconf_old);
 		mc_interface_unlock();
@@ -870,7 +871,8 @@ __attribute__((section(".text2"))) bool conf_general_measure_flux_linkage(float 
 	}
 
 	if (!started) {
-		mc_interface_set_current(0.0);
+		mc_interface_release_motor_override();
+		mc_interface_wait_for_motor_release(1.0);
 		timeout_configure(tout, tout_c, tout_ksw);
 		mc_interface_set_configuration(mcconf_old);
 		mc_interface_unlock();
@@ -894,10 +896,11 @@ __attribute__((section(".text2"))) bool conf_general_measure_flux_linkage(float 
 		chThdSleepMilliseconds(1.0);
 	}
 
+	mc_interface_release_motor_override();
+	mc_interface_wait_for_motor_release(1.0);
 	timeout_configure(tout, tout_c, tout_ksw);
 	mc_interface_set_configuration(mcconf_old);
 	mc_interface_unlock();
-	mc_interface_set_current(0.0);
 
 	avg_voltage /= samples;
 	avg_rpm /= samples;
