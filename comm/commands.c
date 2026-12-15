@@ -1503,7 +1503,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 
 		if (adc_5_8) {
 			send_buffer[ind++] = 2;
-			buffer_append_float32_auto(send_buffer, UTILS_AGE_S(adc_1_4->rx_time), &ind);
+			buffer_append_float32_auto(send_buffer, UTILS_AGE_S(adc_5_8->rx_time), &ind);
 			buffer_append_float16(send_buffer, adc_5_8->adc_voltages[0], 1e2, &ind);
 			buffer_append_float16(send_buffer, adc_5_8->adc_voltages[1], 1e2, &ind);
 			buffer_append_float16(send_buffer, adc_5_8->adc_voltages[2], 1e2, &ind);
@@ -1512,7 +1512,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 
 		if (digital_in) {
 			send_buffer[ind++] = 3;
-			buffer_append_float32_auto(send_buffer, UTILS_AGE_S(adc_1_4->rx_time), &ind);
+			buffer_append_float32_auto(send_buffer, UTILS_AGE_S(digital_in->rx_time), &ind);
 			buffer_append_uint32(send_buffer, (digital_in->inputs >> 32) & 0xFFFFFFFF, &ind);
 			buffer_append_uint32(send_buffer, (digital_in->inputs >> 0) & 0xFFFFFFFF, &ind);
 		}
