@@ -713,6 +713,9 @@ bool lispif_restart(bool print, bool load_code) {
 
 		lispif_stop();
 
+		// The memory that it is allocated from is cleared in lbm_init
+		repl_buffer = 0;
+
 		int code_chars = 0;
 		if (code_data) {
 			code_chars = strnlen(code_data, code_len);
@@ -808,11 +811,6 @@ bool lispif_restart(bool print, bool load_code) {
 		lbm_continue_eval();
 
 		res = true;
-	}
-
-	if (repl_buffer) {
-		lbm_free(repl_buffer);
-		repl_buffer = 0;
 	}
 
 	return res;
