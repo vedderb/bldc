@@ -242,7 +242,7 @@ static THD_FUNCTION(packet_process_thread, arg) {
 	}
 
 	for(;;) {
-		chEvtWaitAnyTimeout(ALL_EVENTS, ST2MS(10));
+		chEvtWaitAnyTimeout(ALL_EVENTS, MS2ST(10));
 
 		bool rx = true;
 		while (rx) {

@@ -525,7 +525,7 @@ static THD_FUNCTION(display_process_thread, arg) {
 	set_assist_level(pas_level);
 
 	for(;;) {
-		chEvtWaitAnyTimeout(ALL_EVENTS, ST2MS(100));
+		chEvtWaitAnyTimeout(ALL_EVENTS, MS2ST(100));
 		serial_display_check_rx();
 		set_assist_level(pas_level); //assert periodically to make sure changes are commited when a new motor config is written
 	}
