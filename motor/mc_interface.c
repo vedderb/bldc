@@ -205,6 +205,10 @@ void mc_interface_init(bool reset_conf) {
 	m_motor_2.m_conf.motor_type = MOTOR_TYPE_FOC;
 #endif
 
+#ifdef HW_HAS_DUAL_PARALLEL
+	m_motor_1.m_conf.motor_type = MOTOR_TYPE_FOC;
+#endif
+
 	m_last_adc_duration_sample = 0.0;
 	m_sample_len = 1000;
 	m_sample_int = 1;
