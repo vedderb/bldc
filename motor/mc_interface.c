@@ -2009,13 +2009,13 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 		motor->m_cycles_running = 0;
 	}
 
-	if (pwn_done_func) {
-		pwn_done_func();
-	}
-
 	motor->m_avg_samples++;
 	motor->m_motor_current_sum += current_filtered;
 	motor->m_input_current_sum += current_in_filtered;
+
+	if (pwn_done_func) {
+		pwn_done_func();
+	}
 
 	// Current fault code
 	const float abs_current_fault = conf_now->l_slow_abs_current ? abs_current_filtered : abs_current;
