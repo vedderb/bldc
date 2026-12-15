@@ -2953,9 +2953,6 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 #else
 	motor_all_state_t *motor_other = (motor_all_state_t*)&m_motor_1;
 	motor_all_state_t *motor_now = (motor_all_state_t*)&m_motor_1;
-#ifdef HW_HAS_DUAL_PARALLEL
-	m_isr_motor = 1;
-#endif
 
 	// With one motor the interpolated modulation is set in the V7 interrupt, and nothing that it
 	// depends on changes before V0. Without a duty to set for the next half period, V0 has
@@ -2963,6 +2960,9 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	// since the last control loop. If one is lost because the interrupts take longer than
 	// half a PWM period, the modulation is not interpolated in that period.
 	if (UTILS_LIKELY(!is_v7 && !motor_other->m_duty_next_set)) {
+#ifdef HW_HAS_DUAL_PARALLEL
+		m_isr_motor = 1;
+#endif
 		control_loop(motor_now, is_second_motor, is_v7);
 		return;
 	}
@@ -3069,6 +3069,10 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	if (do_return) {
 		return;
 	}
+
+#ifdef HW_HAS_DUAL_PARALLEL
+	m_isr_motor = 1;
+#endif
 
 	// The control loop is a function of its own, so that the interrupts that return
 	// above do not have to save and restore the registers that it uses.
