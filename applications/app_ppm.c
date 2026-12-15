@@ -210,6 +210,8 @@ static THD_FUNCTION(ppm_thread, arg) {
 			const float ramp_step = dt / ramp_time;
 			utils_step_towards(&servo_val_ramp, servo_val, ramp_step);
 			servo_val = servo_val_ramp;
+		} else {
+			servo_val_ramp = servo_val;
 		}
 
 		float current = 0;
