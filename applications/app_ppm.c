@@ -96,6 +96,7 @@ void app_ppm_detach(bool detach) {
 
 void app_ppm_override(float val) {
 	ppm_override = val;
+	timeout_reset();
 }
 
 static void servodec_func(void) {
@@ -125,7 +126,9 @@ static THD_FUNCTION(ppm_thread, arg) {
 
 		if (ppm_rx) {
 			ppm_rx = false;
-			timeout_reset();
+			if (!ppm_detached) {
+				timeout_reset();
+			}
 		}
 
 		const volatile mc_configuration *mcconf = mc_interface_get_configuration();

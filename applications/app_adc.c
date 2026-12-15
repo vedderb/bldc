@@ -172,6 +172,7 @@ void app_adc_override_dec(float thr, float brake) {
 
 	thr_override_dec = thr;
 	brake_override_dec = brake;
+	timeout_reset();
 }
 
 bool app_adc_range_ok(void) {
@@ -375,7 +376,9 @@ static THD_FUNCTION(adc_thread, arg) {
 			continue;
 		}
 
-		if (adc_detached && timeout_has_timeout()) {
+		const bool overridden = adc_detached || thr_override_dec > -0.1 || brake_override_dec > -0.1;
+
+		if (overridden && timeout_has_timeout()) {
 			continue;
 		}
 
@@ -578,7 +581,7 @@ static THD_FUNCTION(adc_thread, arg) {
 		}
 
 		// Reset timeout only when the ADC-app is not detached
-		if (!adc_detached) {
+		if (!overridden) {
 			timeout_reset();
 		}
 
