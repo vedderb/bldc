@@ -94,6 +94,18 @@ static THD_FUNCTION(lib_thd, arg) {
 	chRegSetThreadName(t->name);
 	t->func(t->arg);
 
+	// The thread_t lives in w_mem, so remove it from the list before freeing it. Otherwise
+	// lispif_stop_lib reads it after it has been reused and may wait for it forever.
+	// The slot is cleared rather than removed so that a running lispif_stop_lib loop does
+	// not skip an entry.
+	chSysLock();
+	for (size_t i = 0;i < lib_running_threads_cnt;i++) {
+		if (lib_running_threads[i] == chThdGetSelfX()) {
+			lib_running_threads[i] = NULL;
+		}
+	}
+	chSysUnlock();
+
 	// TODO: Lock system here?
 	lbm_free(t->w_mem);
 	lbm_free(t);
@@ -432,6 +444,11 @@ static void wait_uart_tx_task(void *arg) {
 }
 
 static bool lib_uart_write(const uint8_t *data, uint32_t size) {
+	// sdWrite copies one byte before checking the count, so a zero count wraps around
+	if (size == 0) {
+		return true;
+	}
+
 	if (uart_cfg.cr3 & USART_CR3_HDSEL) {
 		HW_UART_DEV.usart->CR1 &= ~USART_CR1_RE;
 		sdWrite(&HW_UART_DEV, data, size);
@@ -1177,8 +1194,9 @@ void lispif_stop_lib(void) {
 	}
 
 	for (size_t i = 0;i < lib_running_threads_cnt;i++) {
-		if (!chThdTerminatedX(lib_running_threads[i])) {
-			lib_request_terminate(lib_running_threads[i]);
+		thread_t *thd = lib_running_threads[i];
+		if (thd != NULL && !chThdTerminatedX(thd)) {
+			lib_request_terminate(thd);
 		}
 	}
 

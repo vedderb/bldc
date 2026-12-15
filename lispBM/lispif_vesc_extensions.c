@@ -1388,6 +1388,10 @@ static lbm_value ext_get_imu_gyro_derot(lbm_value *args, lbm_uint argn) {
 
 static void send_app_data(unsigned char *data, unsigned int len, int interface, int can_id) {
 	int32_t index = 0;
+	if (len > (PACKET_MAX_PL_LEN - 1)) {
+		len = PACKET_MAX_PL_LEN - 1;
+	}
+
 	uint8_t *send_buffer_global = mempools_get_lbm_packet_buffer();
 	send_buffer_global[index++] = COMM_CUSTOM_APP_DATA;
 	memcpy(send_buffer_global + index, data, len);
@@ -1483,6 +1487,11 @@ static lbm_value ext_send_data(lbm_value *args, lbm_uint argn) {
 
 			curr = lbm_cdr(curr);
 		}
+	}
+
+	// One byte of the packet is used for the command
+	if (ind > (PACKET_MAX_PL_LEN - 1)) {
+		return ENC_SYM_EERROR;
 	}
 
 	send_app_data(to_send_ptr, ind, interface, can_id);
@@ -2265,17 +2274,17 @@ static lbm_value ext_get_rpm(lbm_value *args, lbm_uint argn) {
 
 static lbm_value ext_get_rpm_set(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
-	return lbm_enc_float(mcpwm_foc_get_pid_speed_set());
+	return lbm_enc_float(dir_mult() * mcpwm_foc_get_pid_speed_set());
 }
 
 static lbm_value ext_get_rpm_fast(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
-	return lbm_enc_float(mcpwm_foc_get_rpm_fast());
+	return lbm_enc_float(dir_mult() * mcpwm_foc_get_rpm_fast());
 }
 
 static lbm_value ext_get_rpm_faster(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
-	return lbm_enc_float(mcpwm_foc_get_rpm_faster());
+	return lbm_enc_float(dir_mult() * mcpwm_foc_get_rpm_faster());
 }
 
 static lbm_value ext_get_pos(lbm_value *args, lbm_uint argn) {
@@ -2331,7 +2340,7 @@ static lbm_value ext_get_speed_set(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
 
 	const volatile mc_configuration *conf = mc_interface_get_configuration();
-	const float rpm = mcpwm_foc_get_pid_speed_set() / (conf->si_motor_poles / 2.0);
+	const float rpm = dir_mult() * mcpwm_foc_get_pid_speed_set() / (conf->si_motor_poles / 2.0);
 
 	return lbm_enc_float((rpm / 60.0) * conf->si_wheel_diameter * M_PI / conf->si_gear_ratio);
 }
@@ -3447,6 +3456,11 @@ static lbm_value ext_uart_write(lbm_value *args, lbm_uint argn) {
 		}
 	}
 
+	// sdWrite copies one byte before checking the count, so a zero count wraps around
+	if (ind == 0) {
+		return ENC_SYM_TRUE;
+	}
+
 	if (uart_cfg.cr3 & USART_CR3_HDSEL) {
 		HW_UART_DEV.usart->CR1 &= ~USART_CR1_RE;
 		sdWrite(&HW_UART_DEV, to_send_ptr, ind);
@@ -4021,7 +4035,9 @@ static lbm_value ext_conf_set(lbm_value *args, lbm_uint argn) {
 	}
 
 	// Unsafe changes that require reconfiguration.
+	bool alloced = false;
 	if (changed_mc == 0 && changed_app == 0) {
+		alloced = true;
 		mcconf = mempools_alloc_mcconf();
 		*mcconf = *mc_interface_get_configuration();
 
@@ -4294,6 +4310,7 @@ static lbm_value ext_conf_set(lbm_value *args, lbm_uint argn) {
 
 	if (changed_mc > 0) {
 		commands_apply_mcconf_hw_limits(mcconf);
+		mcpwm_foc_update_duty_norm();
 		if (changed_mc == 2) {
 			mc_interface_set_configuration(mcconf);
 		}
@@ -4306,7 +4323,8 @@ static lbm_value ext_conf_set(lbm_value *args, lbm_uint argn) {
 		res = ENC_SYM_TRUE;
 	}
 
-	if (changed_mc == 2 || changed_app == 2) {
+	// Also when the name matched nothing, so that the pool slots are not leaked
+	if (alloced) {
 		mempools_free_mcconf(mcconf);
 		mempools_free_appconf(appconf);
 	}
@@ -5289,10 +5307,15 @@ static lbm_value ext_conf_detect_hall(lbm_value *args, lbm_uint argn) {
 
 static lbm_value ext_conf_remap_as504x(lbm_value *args, lbm_uint argn) {
 	for (lbm_uint i = 0;i < argn;i++) {
+		// nil is a symbol too and means that the pin is left unchanged
+		if (lbm_is_symbol_nil(args[i])) {
+			continue;
+		}
+
 		if (lbm_is_symbol(args[i])) {
 
 			stm32_gpio_t *port; uint32_t pin;
-			if (lispif_symbol_to_io(lbm_dec_sym(args[0]), &port, &pin)) {
+			if (lispif_symbol_to_io(lbm_dec_sym(args[i]), &port, &pin)) {
 				switch (i) {
 				case 0: {
 					encoder_cfg_as504x.sw_spi.nss_gpio = port;
@@ -5564,7 +5587,7 @@ static lbm_value ext_ioboard_get_digital(lbm_value *args, lbm_uint argn) {
 	io_board_digial_inputs *val = comm_can_get_io_board_digital_in_id(id);
 
 	if (val) {
-		return lbm_enc_i(val->inputs >> (channel - 1));
+		return lbm_enc_i((val->inputs >> (channel - 1)) & 1);
 	} else {
 		return lbm_enc_i(-1);
 	}

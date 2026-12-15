@@ -163,6 +163,18 @@ static void configure_biquads(float rate_hz) {
 	}
 }
 
+static void apply_filter_gains(void) {
+	ahrs_update_all_parameters(
+			&m_att,
+			m_settings.accel_confidence_decay,
+			m_settings.mahony_kp,
+			m_settings.mahony_ki,
+			m_settings.madgwick_beta);
+
+	FusionAhrsSetGain(&m_fusionAhrs, m_settings.madgwick_beta);
+	FusionAhrsSetAccConfDecay(&m_fusionAhrs, m_settings.accel_confidence_decay);
+}
+
 void imu_init(imu_config *set) {
 	bool imu_changed = set->sample_rate_hz != m_settings.sample_rate_hz ||
 		set->type != m_settings.type || set->filter != m_settings.filter ||
@@ -171,8 +183,13 @@ void imu_init(imu_config *set) {
 	m_settings = *set;
 
 	if (!imu_changed) {
-		// The device is unchanged, only the biquad cutoffs may have changed.
+		// The device is unchanged, only the biquad cutoffs and filter gains may have changed.
 		configure_biquads(m_dev.sample_rate_hz);
+
+		// Before imu_ready the start-up gains are in use and the new ones are applied when it ends
+		if (imu_ready) {
+			apply_filter_gains();
+		}
 		return;
 	}
 
@@ -509,16 +526,7 @@ static void imu_read_callback(float *accel, float *gyro, float *mag, float dt) {
 	// and sensor turn-on; 1000 ms is the fallback if no plausible accel arrives.
 	systime_t window_ms = m_att_seeded ? 200 : 1000;
 	if (!imu_ready && ST2MS(chVTGetSystemTimeX() - init_time) > window_ms) {
-		ahrs_update_all_parameters(
-				&m_att,
-				m_settings.accel_confidence_decay,
-				m_settings.mahony_kp,
-				m_settings.mahony_ki,
-				m_settings.madgwick_beta);
-
-		FusionAhrsSetGain(&m_fusionAhrs, m_settings.madgwick_beta);
-		FusionAhrsSetAccConfDecay(&m_fusionAhrs, m_settings.accel_confidence_decay);
-
+		apply_filter_gains();
 		imu_ready = true;
 	}
 

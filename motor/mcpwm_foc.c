@@ -675,6 +675,18 @@ bool mcpwm_foc_init_done(void) {
 	return m_init_done;
 }
 
+// For foc_overmod_factor changes written directly to the active configuration, as foc_precalc_values
+// only runs on a full reconfiguration.
+void mcpwm_foc_update_duty_norm(void) {
+	// m_conf is not set when FOC is not in use
+	if (!m_init_done) {
+		return;
+	}
+
+	volatile motor_all_state_t *motor = get_motor_now();
+	motor->p_duty_norm = TWO_BY_SQRT3 / motor->m_conf->foc_overmod_factor;
+}
+
 void mcpwm_foc_set_configuration(mc_configuration *configuration) {
 	get_motor_now()->m_conf = configuration;
 	foc_precalc_values((motor_all_state_t*)get_motor_now());
@@ -3545,6 +3557,10 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			motor_now->m_i_fw_set = motor_now->m_i_fw_override;
 		} else if (motor_now->p_fw_enabled) {
 			foc_run_fw(motor_now, dt);
+		} else {
+			// FW was disabled while active. Ramp out the last value at a fixed rate as p_fw_ramp_rate is 0
+			// when FW max is 0, and a step at speed would brake the motor.
+			utils_step_towards((float*)&motor_now->m_i_fw_set, 0.0, dt * 20.0);
 		}
 
 		// The currents are only changed when field weakening is active
@@ -4199,7 +4215,11 @@ static void hfi_update(volatile motor_all_state_t *motor, float dt) {
 					}
 				}
 
-				if (motor->m_hfi.est_done_cnt < motor->m_conf->foc_hfi_start_samples) {
+				// When the phase sampled into buffer[3] starts in this pass it has no samples yet, so
+				// finishing now would divide by zero and skip the flip check.
+				const bool waiting_for_samples = motor->m_hfi.ind == 3 && motor->m_hfi.buffer[4] < 0.5;
+
+				if (motor->m_hfi.est_done_cnt < motor->m_conf->foc_hfi_start_samples && !waiting_for_samples) {
 					motor->m_hfi.est_done_cnt++;
 				}
 

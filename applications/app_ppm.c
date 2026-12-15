@@ -96,6 +96,7 @@ void app_ppm_detach(bool detach) {
 
 void app_ppm_override(float val) {
 	ppm_override = val;
+	timeout_reset();
 }
 
 static void servodec_func(void) {
@@ -115,6 +116,9 @@ static THD_FUNCTION(ppm_thread, arg) {
 	servodec_init(servodec_func);
 	is_running = true;
 
+	static systime_t last_time = 0;
+	static float servo_val_ramp = 0.0;
+
 	for(;;) {
 		chEvtWaitAnyTimeout((eventmask_t)1, MS2ST(2));
 
@@ -125,7 +129,9 @@ static THD_FUNCTION(ppm_thread, arg) {
 
 		if (ppm_rx) {
 			ppm_rx = false;
-			timeout_reset();
+			if (!ppm_detached) {
+				timeout_reset();
+			}
 		}
 
 		const volatile mc_configuration *mcconf = mc_interface_get_configuration();
@@ -171,6 +177,8 @@ static THD_FUNCTION(ppm_thread, arg) {
 		if (timeout_has_timeout() || servodec_get_time_since_update() > timeout_get_timeout_msec()) {
 			pulses_without_power = 0;
 			servoError = true;
+			last_time = chVTGetSystemTimeX();
+			servo_val_ramp = 0.0;
 			float timeoutCurrent = timeout_get_brake_current();
 			mc_interface_set_brake_current(timeoutCurrent);
 			if(config.multi_esc){
@@ -194,8 +202,6 @@ static THD_FUNCTION(ppm_thread, arg) {
 		servo_val = utils_throttle_curve(servo_val, config.throttle_exp, config.throttle_exp_brake, config.throttle_exp_mode);
 
 		// Apply ramping
-		static systime_t last_time = 0;
-		static float servo_val_ramp = 0.0;
 		float ramp_time = fabsf(servo_val) > fabsf(servo_val_ramp) ? config.ramp_time_pos : config.ramp_time_neg;
 
 		// TODO: Remember what this was about?
@@ -210,6 +216,8 @@ static THD_FUNCTION(ppm_thread, arg) {
 			const float ramp_step = dt / ramp_time;
 			utils_step_towards(&servo_val_ramp, servo_val, ramp_step);
 			servo_val = servo_val_ramp;
+		} else {
+			servo_val_ramp = servo_val;
 		}
 
 		float current = 0;
@@ -524,6 +532,8 @@ static THD_FUNCTION(ppm_thread, arg) {
 						can_status_msg *msg = comm_can_get_status_msg_index(i);
 
 						if (msg->id >= 0 && UTILS_AGE_S(msg->rx_time) < MAX_CAN_AGE) {
+							float servo_val_out = servo_val;
+
 							//Traction Control - Applied to slaves except if a fault has occured on the local VESC (undriven wheel may generate fake RPM)
 							if (config.tc && config.tc_max_diff > 1.0 && !autoTCdisengaged) {
 								float rpm_tmp = msg->rpm;
@@ -532,19 +542,21 @@ static THD_FUNCTION(ppm_thread, arg) {
 								}
 
 								float diff = rpm_tmp - rpm_lowest;
-								servo_val = utils_map(diff, 0.0, config.tc_max_diff, servo_val, 0.0);
+								utils_truncate_number(&diff, 0.0, config.tc_max_diff);
+								servo_val_out = utils_map(diff, 0.0, config.tc_max_diff, servo_val, 0.0);
 							}
 							//Send motor drive command to slaves
 							if (is_reverse) {
-								comm_can_set_current_rel(msg->id, -servo_val);
+								comm_can_set_current_rel(msg->id, -servo_val_out);
 							} else {
-								comm_can_set_current_rel(msg->id, servo_val);
+								comm_can_set_current_rel(msg->id, servo_val_out);
 							}
 						}
 					}
 					//Traction Control - Applying locally
 					if (config.tc && config.tc_max_diff > 1.0) {
 						float diff = rpm_local - rpm_lowest;
+						utils_truncate_number(&diff, 0.0, config.tc_max_diff);
 						current_out = utils_map(diff, 0.0, config.tc_max_diff, current, 0.0);
 						if (current_out < mcconf->cc_min_current) {
 							current_out = 0.0;

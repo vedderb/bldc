@@ -14,6 +14,7 @@
 * Better UAVCAN support on dual hardware: both motors can be controlled.
 * Removed the built-in Black Magic Probe, which now is the SWD Programmer package. This frees about 30 KB of flash.
 * Native libraries can use the SWD pins of the built-in nRF module as VESC_PIN_NRF_SWDIO and VESC_PIN_NRF_SWCLK.
+* LispBM: get-rpm-fast, get-rpm-faster, get-rpm-set and get-speed-set now follow Invert Motor Direction like get-rpm. This flips their sign on inverted motors.
 
 ### 7.00
 #### 2026-05-15

@@ -121,8 +121,9 @@ static THD_FUNCTION(chuk_thread, arg) {
 	chRegSetThreadName("Nunchuk i2c");
 	is_running = true;
 
-	uint8_t rxbuf[10];
-	uint8_t txbuf[10];
+	// Static as the thread stack is in CCM RAM, which the I2C DMA cannot reach
+	static uint8_t rxbuf[10];
+	static uint8_t txbuf[10];
 	msg_t status = MSG_OK;
 	systime_t tmo = MS2ST(5);
 	i2caddr_t chuck_addr = 0x52;
@@ -495,18 +496,20 @@ static THD_FUNCTION(output_thread, arg) {
 
 					if (msg->id >= 0 && UTILS_AGE_S(msg->rx_time) < MAX_CAN_AGE) {
 						bool is_braking = (current > 0.0 && msg->duty < 0.0) || (current < 0.0 && msg->duty > 0.0);
+						float current_peer = current;
 
 						if (config.tc && config.tc_max_diff > 1.0 && !is_braking) {
 							float rpm_tmp = fabsf(msg->rpm);
 
 							float diff = rpm_tmp - rpm_lowest;
-							current_out = utils_map(diff, 0.0, config.tc_max_diff, current, 0.0);
-							if (fabsf(current_out) < mcconf->cc_min_current) {
-								current_out = 0.0;
+							utils_truncate_number(&diff, 0.0, config.tc_max_diff);
+							current_peer = utils_map(diff, 0.0, config.tc_max_diff, current, 0.0);
+							if (fabsf(current_peer) < mcconf->cc_min_current) {
+								current_peer = 0.0;
 							}
 						}
 
-						comm_can_set_current(msg->id, current_out);
+						comm_can_set_current(msg->id, current_peer);
 					}
 				}
 
@@ -514,6 +517,7 @@ static THD_FUNCTION(output_thread, arg) {
 
 				if (config.tc && config.tc_max_diff > 1.0 && !is_braking) {
 					float diff = rpm_local - rpm_lowest;
+					utils_truncate_number(&diff, 0.0, config.tc_max_diff);
 					current_out = utils_map(diff, 0.0, config.tc_max_diff, current, 0.0);
 					if (fabsf(current_out) < mcconf->cc_min_current) {
 						current_out = 0.0;

@@ -243,11 +243,16 @@ static THD_FUNCTION(shutdown_thread, arg) {
 		}
 
 		// If disabling the gates did not shut the VESC down within
-		// 3 seconds, enable the gates again.
-		if (gates_disabled_here && m_button_pressed) {
+		// 3 seconds, enable the gates again. Boards that sample the button
+		// on the hold pin read it as released after do_shutdown, so also
+		// recover while the motor turns, as that keeps push-to-start boards
+		// powered. Not when stopped, so that a click-off with USB connected
+		// stays off.
+		if (gates_disabled_here) {
 			gate_disable_time += dt;
 
-			if (gate_disable_time > 3.0) {
+			if (gate_disable_time > 3.0 && (m_button_pressed || fabsf(mc_interface_get_rpm()) > 100.0)) {
+				HW_SHUTDOWN_HOLD_ON();
 				ENABLE_GATE();
 				gates_disabled_here = false;
 				gate_disable_time = 0.0;

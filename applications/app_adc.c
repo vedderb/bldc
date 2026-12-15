@@ -75,7 +75,8 @@ static volatile float thr_override_dec = -1.0;
 static volatile float brake_override_dec = -1.0;
 
 void app_adc_configure(adc_config *conf) {
-	if (!buttons_detached && (((conf->buttons >> 0) & 1) || CTRL_USES_BUTTON(conf->ctrl_type))) {
+	// This also runs when another app is active, which may use these pins
+	if (!stop_now && !buttons_detached && (((conf->buttons >> 0) & 1) || CTRL_USES_BUTTON(conf->ctrl_type))) {
 		if (use_rx_tx_as_buttons) {
 			palSetPadMode(HW_UART_TX_PORT, HW_UART_TX_PIN, PAL_MODE_INPUT_PULLUP);
 			palSetPadMode(HW_UART_RX_PORT, HW_UART_RX_PIN, PAL_MODE_INPUT_PULLUP);
@@ -172,6 +173,7 @@ void app_adc_override_dec(float thr, float brake) {
 
 	thr_override_dec = thr;
 	brake_override_dec = brake;
+	timeout_reset();
 }
 
 bool app_adc_range_ok(void) {
@@ -375,7 +377,9 @@ static THD_FUNCTION(adc_thread, arg) {
 			continue;
 		}
 
-		if (adc_detached && timeout_has_timeout()) {
+		const bool overridden = adc_detached || thr_override_dec > -0.1 || brake_override_dec > -0.1;
+
+		if (overridden && timeout_has_timeout()) {
 			continue;
 		}
 
@@ -391,15 +395,12 @@ static THD_FUNCTION(adc_thread, arg) {
 			break;
 
 		case ADC_CTRL_TYPE_CURRENT_NOREV_BRAKE_ADC:
+		case ADC_CTRL_TYPE_CURRENT_REV_BUTTON_BRAKE_ADC:
 			// If configured, braking over 5% will force the throttle to 0
 			if ((config.buttons & (1 << 3)) && brake > 0.05) {
 				pwr = 0.0;
 			}
 
-			pwr -= brake;
-			break;
-
-		case ADC_CTRL_TYPE_CURRENT_REV_BUTTON_BRAKE_ADC:
 			pwr -= brake;
 			break;
 
@@ -433,7 +434,9 @@ static THD_FUNCTION(adc_thread, arg) {
 				config.ctrl_type == ADC_CTRL_TYPE_CURRENT_NOREV_BRAKE_BUTTON ||
 				config.ctrl_type == ADC_CTRL_TYPE_CURRENT_NOREV_BRAKE_ADC ||
 				config.ctrl_type == ADC_CTRL_TYPE_CURRENT_REV_BUTTON_BRAKE_ADC) {
-			if (config.coast_brake_level > 0.005 && fabsf(was_coast_brake ? pwr : pwr_last) < 0.01) {
+			// PAS output is only merged with non-negative pwr, so a coasting brake would replace the assist
+			const bool pas_active = app_pas_is_running() && app_pas_get_current_target_rel() > 0.001;
+			if (config.coast_brake_level > 0.005 && fabsf(was_coast_brake ? pwr : pwr_last) < 0.01 && !pas_active) {
 				pwr = -config.coast_brake_level;
 				coast_brake = true;
 			}
@@ -453,9 +456,11 @@ static THD_FUNCTION(adc_thread, arg) {
 		if (ramp_time > 0.01) {
 			const float ramp_step = (float)ST2MS(chVTTimeElapsedSinceX(last_time)) / (ramp_time * 1000.0);
 			utils_step_towards(&pwr_ramp, pwr, ramp_step);
-			last_time = chVTGetSystemTimeX();
 			pwr = pwr_ramp;
+		} else {
+			pwr_ramp = pwr;
 		}
+		last_time = chVTGetSystemTimeX();
 
 		pwr_last = pwr;
 
@@ -576,7 +581,7 @@ static THD_FUNCTION(adc_thread, arg) {
 		}
 
 		// Reset timeout only when the ADC-app is not detached
-		if (!adc_detached) {
+		if (!overridden) {
 			timeout_reset();
 		}
 
@@ -696,7 +701,7 @@ static THD_FUNCTION(adc_thread, arg) {
 						}
 					}
 
-					if (config.tc) {
+					if (config.tc && config.tc_max_diff > 1.0) {
 						float diff = rpm_local - rpm_lowest;
                         if (diff < TC_DIFF_MAX_PASS) diff = 0;
                         if (diff > config.tc_max_diff) diff = config.tc_max_diff;
