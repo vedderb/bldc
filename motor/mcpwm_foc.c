@@ -2119,7 +2119,10 @@ int mcpwm_foc_measure_inductance(float duty, int samples, float *curr, float *ld
 		*ld_lq_diff = (ld_lq_diff_sum / iterations) * 1e6 * ind_scale_factor;
 	}
 
-	*inductance = (l_sum / iterations) * 1e6 * ind_scale_factor;
+	if (inductance) {
+		*inductance = (l_sum / iterations) * 1e6 * ind_scale_factor;
+	}
+
 	return fault;
 }
 
