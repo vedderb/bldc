@@ -1388,6 +1388,10 @@ static lbm_value ext_get_imu_gyro_derot(lbm_value *args, lbm_uint argn) {
 
 static void send_app_data(unsigned char *data, unsigned int len, int interface, int can_id) {
 	int32_t index = 0;
+	if (len > (PACKET_MAX_PL_LEN - 1)) {
+		len = PACKET_MAX_PL_LEN - 1;
+	}
+
 	uint8_t *send_buffer_global = mempools_get_lbm_packet_buffer();
 	send_buffer_global[index++] = COMM_CUSTOM_APP_DATA;
 	memcpy(send_buffer_global + index, data, len);
@@ -1483,6 +1487,11 @@ static lbm_value ext_send_data(lbm_value *args, lbm_uint argn) {
 
 			curr = lbm_cdr(curr);
 		}
+	}
+
+	// One byte of the packet is used for the command
+	if (ind > (PACKET_MAX_PL_LEN - 1)) {
+		return ENC_SYM_EERROR;
 	}
 
 	send_app_data(to_send_ptr, ind, interface, can_id);
