@@ -432,6 +432,11 @@ static void wait_uart_tx_task(void *arg) {
 }
 
 static bool lib_uart_write(const uint8_t *data, uint32_t size) {
+	// sdWrite copies one byte before checking the count, so a zero count wraps around
+	if (size == 0) {
+		return true;
+	}
+
 	if (uart_cfg.cr3 & USART_CR3_HDSEL) {
 		HW_UART_DEV.usart->CR1 &= ~USART_CR1_RE;
 		sdWrite(&HW_UART_DEV, data, size);
