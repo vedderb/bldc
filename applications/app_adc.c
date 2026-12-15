@@ -436,7 +436,9 @@ static THD_FUNCTION(adc_thread, arg) {
 				config.ctrl_type == ADC_CTRL_TYPE_CURRENT_NOREV_BRAKE_BUTTON ||
 				config.ctrl_type == ADC_CTRL_TYPE_CURRENT_NOREV_BRAKE_ADC ||
 				config.ctrl_type == ADC_CTRL_TYPE_CURRENT_REV_BUTTON_BRAKE_ADC) {
-			if (config.coast_brake_level > 0.005 && fabsf(was_coast_brake ? pwr : pwr_last) < 0.01) {
+			// PAS output is only merged with non-negative pwr, so a coasting brake would replace the assist
+			const bool pas_active = app_pas_is_running() && app_pas_get_current_target_rel() > 0.001;
+			if (config.coast_brake_level > 0.005 && fabsf(was_coast_brake ? pwr : pwr_last) < 0.01 && !pas_active) {
 				pwr = -config.coast_brake_level;
 				coast_brake = true;
 			}
