@@ -600,7 +600,7 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 			if (ch_res == CHANNEL_SUCCESS) {
 				ind++;
 				written++;
-				timeout = 0;
+				timeout = 1500;
 			} else if (ch_res == CHANNEL_READER_CLOSED) {
 				break;
 			} else {
