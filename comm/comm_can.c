@@ -1981,7 +1981,7 @@ static void decode_msg(uint32_t eid, uint8_t *data8, int len, bool is_replaced) 
 		case CAN_PACKET_POLL_TS5700N8501_STATUS: {
 			comm_can_transmit_eid_replace(app_get_configuration()->controller_id |
 					((uint32_t)CAN_PACKET_POLL_TS5700N8501_STATUS << 8),
-					enc_ts5700n8501_get_raw_status(&encoder_cfg_TS5700N8501), 8, true, 0);
+					enc_ts5700n8501_get_raw_status(&encoder_cfg_TS5700N8501), 8, false, 0);
 		} break;
 
 		case CAN_PACKET_CONF_BATTERY_CUT:
@@ -2018,7 +2018,7 @@ static void decode_msg(uint32_t eid, uint8_t *data8, int len, bool is_replaced) 
 			int32_t index = 0;
 			buffer_append_int32(buffer, (int32_t)(encoder_read_deg() * 100000.0), &index);
 			comm_can_transmit_eid_replace(app_get_configuration()->controller_id |
-					((uint32_t)CAN_PACKET_POLL_ROTOR_POS << 8), (uint8_t*)buffer, 4, true, 0);
+					((uint32_t)CAN_PACKET_POLL_ROTOR_POS << 8), (uint8_t*)buffer, 4, false, 0);
 		} break;
 
 		default:
