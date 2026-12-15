@@ -701,7 +701,7 @@ static THD_FUNCTION(adc_thread, arg) {
 						}
 					}
 
-					if (config.tc) {
+					if (config.tc && config.tc_max_diff > 1.0) {
 						float diff = rpm_local - rpm_lowest;
                         if (diff < TC_DIFF_MAX_PASS) diff = 0;
                         if (diff > config.tc_max_diff) diff = config.tc_max_diff;
