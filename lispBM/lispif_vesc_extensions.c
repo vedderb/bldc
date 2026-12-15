@@ -5307,10 +5307,15 @@ static lbm_value ext_conf_detect_hall(lbm_value *args, lbm_uint argn) {
 
 static lbm_value ext_conf_remap_as504x(lbm_value *args, lbm_uint argn) {
 	for (lbm_uint i = 0;i < argn;i++) {
+		// nil is a symbol too and means that the pin is left unchanged
+		if (lbm_is_symbol_nil(args[i])) {
+			continue;
+		}
+
 		if (lbm_is_symbol(args[i])) {
 
 			stm32_gpio_t *port; uint32_t pin;
-			if (lispif_symbol_to_io(lbm_dec_sym(args[0]), &port, &pin)) {
+			if (lispif_symbol_to_io(lbm_dec_sym(args[i]), &port, &pin)) {
 				switch (i) {
 				case 0: {
 					encoder_cfg_as504x.sw_spi.nss_gpio = port;
