@@ -121,8 +121,9 @@ static THD_FUNCTION(chuk_thread, arg) {
 	chRegSetThreadName("Nunchuk i2c");
 	is_running = true;
 
-	uint8_t rxbuf[10];
-	uint8_t txbuf[10];
+	// Static as the thread stack is in CCM RAM, which the I2C DMA cannot reach
+	static uint8_t rxbuf[10];
+	static uint8_t txbuf[10];
 	msg_t status = MSG_OK;
 	systime_t tmo = MS2ST(5);
 	i2caddr_t chuck_addr = 0x52;
