@@ -116,6 +116,9 @@ static THD_FUNCTION(ppm_thread, arg) {
 	servodec_init(servodec_func);
 	is_running = true;
 
+	static systime_t last_time = 0;
+	static float servo_val_ramp = 0.0;
+
 	for(;;) {
 		chEvtWaitAnyTimeout((eventmask_t)1, MS2ST(2));
 
@@ -174,6 +177,8 @@ static THD_FUNCTION(ppm_thread, arg) {
 		if (timeout_has_timeout() || servodec_get_time_since_update() > timeout_get_timeout_msec()) {
 			pulses_without_power = 0;
 			servoError = true;
+			last_time = chVTGetSystemTimeX();
+			servo_val_ramp = 0.0;
 			float timeoutCurrent = timeout_get_brake_current();
 			mc_interface_set_brake_current(timeoutCurrent);
 			if(config.multi_esc){
@@ -197,8 +202,6 @@ static THD_FUNCTION(ppm_thread, arg) {
 		servo_val = utils_throttle_curve(servo_val, config.throttle_exp, config.throttle_exp_brake, config.throttle_exp_mode);
 
 		// Apply ramping
-		static systime_t last_time = 0;
-		static float servo_val_ramp = 0.0;
 		float ramp_time = fabsf(servo_val) > fabsf(servo_val_ramp) ? config.ramp_time_pos : config.ramp_time_neg;
 
 		// TODO: Remember what this was about?

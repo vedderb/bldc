@@ -38,6 +38,7 @@ static volatile float pulse_end = 2.0;
 static volatile float last_len_received[SERVO_NUM];
 static volatile bool use_median_filter = false;
 static volatile bool is_running = false;
+static volatile bool median_seeded = false;
 
 // Function pointers
 static void(*done_func)(void) = 0;
@@ -71,6 +72,14 @@ static void icuwidthcb(ICUDriver *icup) {
 			float c = (len * 2.0 - len_set) / len_set;
 			static float c1 = 0.5;
 			static float c2 = 0.5;
+
+			// The old history is from a previous session or a dummy value, so it would bias the first output
+			if (!median_seeded) {
+				c1 = c;
+				c2 = c;
+				median_seeded = true;
+			}
+
 			float med = utils_middle_of_3(c, c1, c2);
 
 			c2 = c1;
@@ -110,6 +119,7 @@ static ICUConfig icucfg = {
  * decoded. Can be NULL.
  */
 void servodec_init(void (*d_func)(void)) {
+	median_seeded = false;
 	icuStart(&HW_ICU_DEV, &icucfg);
 	palSetPadMode(HW_ICU_GPIO, HW_ICU_PIN, PAL_MODE_ALTERNATE(HW_ICU_GPIO_AF));
 	icuStartCapture(&HW_ICU_DEV);
