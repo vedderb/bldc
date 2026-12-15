@@ -579,8 +579,10 @@ static void sendEscStatusMotor(CanardInstance *ins, uint8_t esc_index) {
 
 	status.error_count = mc_interface_get_fault();
 	status.esc_index = esc_index;
-	status.power_rating_pct = (fabsf(mc_interface_get_tot_current()) /
-			conf->l_current_max * conf->l_current_max_scale) * 100.0;
+	const float current_max = conf->l_current_max * conf->l_current_max_scale;
+	if (current_max > 0.0) {
+		status.power_rating_pct = fminf(fabsf(mc_interface_get_tot_current()) / current_max * 100.0, 127.0);
+	}
 	status.rpm = mc_interface_get_rpm() / ((float)conf->si_motor_poles / 2.0);
 	status.temperature = fmaxf(mc_interface_temp_fet_filtered(), mc_interface_temp_motor_filtered()) + 273.15;
 	status.voltage = mc_interface_get_input_voltage_filtered();
