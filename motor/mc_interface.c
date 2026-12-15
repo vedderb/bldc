@@ -2557,10 +2557,9 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 	conf->lo_in_current_max = utils_min_abs(l_in_current_max_tmp, lo_in_max);
 	conf->lo_in_current_min = utils_min_abs(l_in_current_min_tmp, lo_in_min);
 
-	// Limit iq based on the input current. The input current depends on id and iq combined, but id is determined
-	// from iq based on MTPA and field weakening, which makes it tricky to limit them together in the fast
-	// current loop. For now that is done here. Note that iq is updated recursively depending on the resulting
-	// input current from id and iq.
+	// Limit iq based on the input current. The fast current loop includes id in the input current limit, but
+	// fades that out near the vd limit where id no longer follows its target, so this slower limit is kept for
+	// that case. Note that iq is updated recursively depending on the resulting input current from id and iq.
 
 	float lo_max_i_in = l_current_max_tmp;
 	if (motor->m_i_in_filter > 0.0 && conf->l_in_current_map_start < 0.98) {
