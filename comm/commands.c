@@ -1647,7 +1647,6 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			size_t str_len = strlen(str);
 			if (str_len > max_len) {
 				str_len = max_len;
-				return;
 			}
 			
 			memcpy(&buffer[*index], str, str_len);
