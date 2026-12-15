@@ -678,7 +678,7 @@ static lbm_value array_extensions_bufcpy(lbm_value *args, lbm_uint argn) {
           len = ((uint32_t)array2->size - start2);
         }
 
-        memcpy((char*)array1->data + start1, (char*)array2->data + start2, len);
+        memmove((char*)array1->data + start1, (char*)array2->data + start2, len);
       }
       res = ENC_SYM_TRUE;
     }

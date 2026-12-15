@@ -1115,13 +1115,13 @@ lbm_value lbm_list_append(lbm_value list1, lbm_value list2) {
   if(lbm_is_list_rw(list1) &&
      lbm_is_list(list2)) {
 
+    if (lbm_is_symbol_nil(list1)) return list2;
     lbm_value curr = list1;
     lbm_cons_t *cell = lbm_ref_cell(curr);
     while(lbm_is_cons_rw(cell->cdr)) {
       curr = cell->cdr;
       cell = lbm_ref_cell(cell->cdr);
     }
-    if (lbm_is_symbol_nil(curr)) return list2;
     lbm_set_cdr(curr, list2);
     return list1;
   }

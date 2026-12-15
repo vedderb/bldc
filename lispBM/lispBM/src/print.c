@@ -525,8 +525,9 @@ int lbm_print_value(char *buf, unsigned int len, lbm_value v) {
   lbm_string_channel_state_t st;
   lbm_char_channel_t chan;
 
+  if (len == 0) return 0;
   memset(buf, 0, len);
-  lbm_create_string_char_channel_size(&st, &chan, buf, len);
+  lbm_create_string_char_channel_size(&st, &chan, buf, len - 1);
   if (lbm_print_internal(&chan,v) == EMIT_OK)
     return 1;
   return 0;

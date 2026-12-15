@@ -999,6 +999,7 @@ static int lbm_unflatten_value_nostack(sharing_table *st, lbm_uint *target_map, 
         if (size > 0 && v->buf_pos + (size * 2) > v->buf_size) return UNFLATTEN_MALFORMED;
         lbm_value array;
         lbm_heap_allocate_lisp_array(&array, size);
+        if (lbm_is_symbol_merror(array)) return UNFLATTEN_GC_RETRY;
         lbm_array_header_extended_t *header = (lbm_array_header_extended_t*)lbm_car(array);
         if (size == 0) {
           unflattened = array;
@@ -1006,7 +1007,6 @@ static int lbm_unflatten_value_nostack(sharing_table *st, lbm_uint *target_map, 
         } else {
           is_leaf = false;
           lbm_value *arrdata = (lbm_value*)header->data;
-          if (lbm_is_symbol_merror(array)) return UNFLATTEN_GC_RETRY;
           header->index = 0;
           arrdata[size-1] = curr; // backptr
           curr = array;
