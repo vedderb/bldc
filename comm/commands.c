@@ -1754,7 +1754,7 @@ int commands_printf_lisp(const char* format, ...) {
 
 	print_buffer[0] = COMM_LISP_PRINT;
 	int offset = 1;
-	size_t prefix_len = sprintf(print_buffer + offset, lispif_print_prefix(), "%s");
+	size_t prefix_len = sprintf(print_buffer + offset, "%s", lispif_print_prefix());
 	offset += prefix_len;
 
 	len = vsnprintf(
