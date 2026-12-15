@@ -1195,6 +1195,21 @@ sizeopt static noreturn void error_ctx_base(lbm_value err_val, bool has_at, lbm_
     lbm_printf_callback("eval_cps.c line number: %d\n", line_no);
   }
 #endif
+  if ((ctx_running->flags & EVAL_CPS_CONTEXT_FLAG_TRAP_UNROLL_RETURN) &&
+      (err_val != ENC_SYM_FATAL_ERROR)) {
+    while (ctx_running->K.sp > 0) {
+      lbm_uint v = ctx_running->K.data[--ctx_running->K.sp];
+      if (v == EXCEPTION_HANDLER) { // context continues executing.
+        lbm_value *sptr = get_stack_ptr(ctx_running, 2);
+        lbm_set_car(sptr[0], ENC_SYM_EXIT_ERROR);
+        stack_reserve(ctx_running, 1)[0] = EXCEPTION_HANDLER;
+        ctx_running->app_cont = true;
+        ctx_running->r = err_val;
+        longjmp(error_jmp_buf, 1);
+      }
+    }
+    ctx_running->r = err_val; // the stack is gone, so keep it for gc
+  }
   if (ctx_running->flags & EVAL_CPS_CONTEXT_FLAG_TRAP) {
     if (lbm_heap_num_free() < 3) {
       gc();
@@ -1209,20 +1224,6 @@ sizeopt static noreturn void error_ctx_base(lbm_value err_val, bool has_at, lbm_
       }
     }
     // context dies.
-  } else if ((ctx_running->flags & EVAL_CPS_CONTEXT_FLAG_TRAP_UNROLL_RETURN) &&
-      (err_val != ENC_SYM_FATAL_ERROR)) {
-    while (ctx_running->K.sp > 0) {
-      lbm_uint v = ctx_running->K.data[--ctx_running->K.sp];
-      if (v == EXCEPTION_HANDLER) { // context continues executing.
-        lbm_value *sptr = get_stack_ptr(ctx_running, 2);
-        lbm_set_car(sptr[0], ENC_SYM_EXIT_ERROR);
-        stack_reserve(ctx_running, 1)[0] = EXCEPTION_HANDLER;
-        ctx_running->app_cont = true;
-        ctx_running->r = err_val;
-        longjmp(error_jmp_buf, 1);
-      }
-    }
-    err_val = ENC_SYM_FATAL_ERROR;
   }
   ctx_running->r = err_val;
   finish_ctx();
@@ -1790,6 +1791,7 @@ static int find_match(lbm_value plist, lbm_value *earr, lbm_uint num, lbm_value 
   // A pattern list is a list of pattern, expression lists.
   // ( (p1 e1) (p2 e2) ... (pn en))
   lbm_value curr_p = plist;
+  lbm_value orig_env = *env;
   int n = 0;
   for (int i = 0; i < (int)num; i ++ ) {
     lbm_value curr_e = earr[i];
@@ -1804,6 +1806,7 @@ static int find_match(lbm_value plist, lbm_value *earr, lbm_uint num, lbm_value 
         lbm_set_error_reason("Incorrect pattern format for recv");
         ERROR_AT_CTX(ENC_SYM_EERROR,curr);
       }
+      *env = orig_env;
       if (match(p0, curr_e, env, 0)) {
         *e = p1;
         return n;
@@ -3009,7 +3012,7 @@ static void apply_spawn_base(lbm_value *args, lbm_uint nargs, eval_context_t *ct
   lbm_value curr_param = cl0;
   lbm_value clo_env    = cl2;
   lbm_uint i = closure_pos + 1;
-  while (lbm_is_cons(curr_param) && i <= nargs) {
+  while (lbm_is_cons(curr_param) && i < nargs) {
     lbm_value entry = cons_with_gc(lbm_ref_cell(curr_param)->car, args[i], clo_env);
     lbm_value aug_env = cons_with_gc(entry, clo_env,ENC_SYM_NIL);
     clo_env = aug_env;
@@ -3334,7 +3337,7 @@ static void apply_kill(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
 
     if (ctx->id == cid) {
       ctx->r = args[1];
-      finish_ctx();
+      ok_ctx();
       return;
     }
     lbm_mutex_lock(&qmutex);
@@ -4039,7 +4042,6 @@ static void cont_match(eval_context_t *ctx) {
       if (check_guard) {
         lbm_value *rptr = stack_reserve(ctx,5);
         sptr[0] = lbm_ref_cell(patterns)->cdr;
-        sptr[1] = ctx->curr_env;
         rptr[0] = MATCH;
         rptr[1] = new_env;
         rptr[2] = body;
@@ -5298,7 +5300,7 @@ static void cont_move_val_to_flash_dispatch(eval_context_t *ctx) {
 
   lbm_value val = ctx->r;
 
-  if (lbm_is_cons(val)) { // non-constant cons-cell
+  if (lbm_is_cons_rw(val)) { // non-constant cons-cell
     lbm_value *rptr = stack_reserve(ctx, 5);
     rptr[0] = ENC_SYM_NIL; // fst cell of list
     rptr[1] = ENC_SYM_NIL; // last cell of list
@@ -5478,7 +5480,7 @@ static void cont_move_list_to_flash(eval_context_t *ctx) {
     lst = new_lst;
   }
 
-  if (lbm_is_cons(val)) {
+  if (lbm_is_cons_rw(val)) {
     sptr[0] = fst;
     sptr[1] = lst;//rest_cell;
     sptr[2] = lbm_ref_cell(val)->cdr;

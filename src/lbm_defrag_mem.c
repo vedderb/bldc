@@ -232,7 +232,7 @@ lbm_value lbm_defrag_mem_alloc(lbm_uint *defrag_mem, lbm_uint bytes) {
       DEFRAG_MEM_FLAGS(defrag_mem) = 0;
     }
   }
-  if (!lbm_is_symbol_merror(res)) {
+  if (lbm_is_ptr(res)) {
     DEFRAG_MEM_FLAGS(defrag_mem) = 0;
     res = lbm_set_ptr_type(res, LBM_TYPE_ARRAY);
   }
