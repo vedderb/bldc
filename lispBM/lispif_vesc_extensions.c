@@ -2274,17 +2274,17 @@ static lbm_value ext_get_rpm(lbm_value *args, lbm_uint argn) {
 
 static lbm_value ext_get_rpm_set(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
-	return lbm_enc_float(mcpwm_foc_get_pid_speed_set());
+	return lbm_enc_float(dir_mult() * mcpwm_foc_get_pid_speed_set());
 }
 
 static lbm_value ext_get_rpm_fast(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
-	return lbm_enc_float(mcpwm_foc_get_rpm_fast());
+	return lbm_enc_float(dir_mult() * mcpwm_foc_get_rpm_fast());
 }
 
 static lbm_value ext_get_rpm_faster(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
-	return lbm_enc_float(mcpwm_foc_get_rpm_faster());
+	return lbm_enc_float(dir_mult() * mcpwm_foc_get_rpm_faster());
 }
 
 static lbm_value ext_get_pos(lbm_value *args, lbm_uint argn) {
@@ -2340,7 +2340,7 @@ static lbm_value ext_get_speed_set(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
 
 	const volatile mc_configuration *conf = mc_interface_get_configuration();
-	const float rpm = mcpwm_foc_get_pid_speed_set() / (conf->si_motor_poles / 2.0);
+	const float rpm = dir_mult() * mcpwm_foc_get_pid_speed_set() / (conf->si_motor_poles / 2.0);
 
 	return lbm_enc_float((rpm / 60.0) * conf->si_wheel_diameter * M_PI / conf->si_gear_ratio);
 }
