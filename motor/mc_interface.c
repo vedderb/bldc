@@ -88,6 +88,9 @@ typedef struct {
 	float m_amp_seconds_charged;
 	float m_watt_seconds;
 	float m_watt_seconds_charged;
+	float m_amp_seconds_partial;
+	float m_watt_seconds_partial;
+	float m_partial_time;
 	float m_position_set;
 	float m_temp_fet;
 	float m_temp_motor;
@@ -1121,6 +1124,8 @@ float mc_interface_get_amp_hours(bool reset) {
 
 	if (reset) {
 		motor_now()->m_amp_seconds = 0.0;
+		motor_now()->m_amp_seconds_partial = 0.0;
+		motor_now()->m_watt_seconds_partial = 0.0;
 	}
 
 	return val;
@@ -1140,6 +1145,8 @@ float mc_interface_get_amp_hours_charged(bool reset) {
 
 	if (reset) {
 		motor_now()->m_amp_seconds_charged = 0.0;
+		motor_now()->m_amp_seconds_partial = 0.0;
+		motor_now()->m_watt_seconds_partial = 0.0;
 	}
 
 	return val;
@@ -1159,6 +1166,8 @@ float mc_interface_get_watt_hours(bool reset) {
 
 	if (reset) {
 		motor_now()->m_watt_seconds = 0.0;
+		motor_now()->m_amp_seconds_partial = 0.0;
+		motor_now()->m_watt_seconds_partial = 0.0;
 	}
 
 	return val;
@@ -1178,6 +1187,8 @@ float mc_interface_get_watt_hours_charged(bool reset) {
 
 	if (reset) {
 		motor_now()->m_watt_seconds_charged = 0.0;
+		motor_now()->m_amp_seconds_partial = 0.0;
+		motor_now()->m_watt_seconds_partial = 0.0;
 	}
 
 	return val;
@@ -2065,15 +2076,26 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 	}
 #endif
 
-	// Watt and ah counters
+	// Watt and ah counters. The per-sample step is far below the float resolution of the totals
+	// after a few Ah, so sum it separately and add that to the totals every 10 ms.
 	if (fabsf(current_filtered) > 1.0) {
-		if (current_in_filtered > 0.0) {
-			motor->m_amp_seconds += current_in_filtered * dt;
-			motor->m_watt_seconds += current_in_filtered * dt * input_voltage;
+		motor->m_amp_seconds_partial += current_in_filtered * dt;
+		motor->m_watt_seconds_partial += current_in_filtered * dt * input_voltage;
+	}
+
+	motor->m_partial_time += dt;
+	if (motor->m_partial_time >= 0.01) {
+		if (motor->m_amp_seconds_partial > 0.0) {
+			motor->m_amp_seconds += motor->m_amp_seconds_partial;
+			motor->m_watt_seconds += motor->m_watt_seconds_partial;
 		} else {
-			motor->m_amp_seconds_charged -= current_in_filtered * dt;
-			motor->m_watt_seconds_charged -= current_in_filtered * dt * input_voltage;
+			motor->m_amp_seconds_charged -= motor->m_amp_seconds_partial;
+			motor->m_watt_seconds_charged -= motor->m_watt_seconds_partial;
 		}
+
+		motor->m_amp_seconds_partial = 0.0;
+		motor->m_watt_seconds_partial = 0.0;
+		motor->m_partial_time = 0.0;
 	}
 
 	bool sample = false;
