@@ -519,7 +519,7 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 
 		if (offset_last == offset) {
 			buffer_append_int16(send_buffer, result_last, &send_ind);
-			reply_func(send_buffer, ind);
+			reply_func(send_buffer, send_ind);
 			break;
 		}
 
@@ -529,7 +529,7 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 			result_last = -1;
 			offset_last = -1;
 			buffer_append_int16(send_buffer, result_last, &send_ind);
-			reply_func(send_buffer, ind);
+			reply_func(send_buffer, send_ind);
 			break;
 		}
 
@@ -550,7 +550,7 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 					offset_last = -1;
 					buffer_append_int16(send_buffer, result_last, &send_ind);
 					commands_printf_lisp("Reader not closing");
-					reply_func(send_buffer, ind);
+					reply_func(send_buffer, send_ind);
 					break;
 				}
 			}
@@ -563,7 +563,7 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 				offset_last = -1;
 				buffer_append_int16(send_buffer, result_last, &send_ind);
 				commands_printf_lisp("Could not pause");
-				reply_func(send_buffer, ind);
+				reply_func(send_buffer, send_ind);
 				break;
 			}
 
@@ -576,7 +576,7 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 				offset_last = -1;
 				buffer_append_int16(send_buffer, result_last, &send_ind);
 				commands_printf_lisp("Could not start eval");
-				reply_func(send_buffer, ind);
+				reply_func(send_buffer, send_ind);
 				break;
 			}
 
@@ -588,7 +588,7 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 			result_last = -15;
 			buffer_append_int16(send_buffer, result_last, &send_ind);
 			commands_printf_lisp("Tokenizer Invalid");
-			reply_func(send_buffer, ind);
+			reply_func(send_buffer, send_ind);
 			break;
 		}
 
