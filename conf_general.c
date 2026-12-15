@@ -872,7 +872,7 @@ __attribute__((section(".text2"))) bool conf_general_measure_flux_linkage(float 
 	if (!started) {
 		mc_interface_set_current(0.0);
 		timeout_configure(tout, tout_c, tout_ksw);
-		mc_interface_set_configuration(mcconf);
+		mc_interface_set_configuration(mcconf_old);
 		mc_interface_unlock();
 		mempools_free_mcconf(mcconf);
 		mempools_free_mcconf(mcconf_old);
