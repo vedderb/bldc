@@ -5712,7 +5712,7 @@ static lbm_value log_send_fxx(bool is_64, lbm_value *args, lbm_uint argn) {
 				buffer_append_float32_auto(buffer, lbm_dec_as_float(args[arg_now]), &ind);
 			}
 			append_cnt++;
-			if (append_cnt >= append_max) {
+			if (append_cnt > append_max) {
 				mempools_free_packet_buffer(buffer);
 				return ENC_SYM_EERROR;
 			}
@@ -5727,7 +5727,7 @@ static lbm_value log_send_fxx(bool is_64, lbm_value *args, lbm_uint argn) {
 						buffer_append_float32_auto(buffer, lbm_dec_as_float(val), &ind);
 					}
 					append_cnt++;
-					if (append_cnt >= append_max) {
+					if (append_cnt > append_max) {
 						mempools_free_packet_buffer(buffer);
 						return ENC_SYM_EERROR;
 					}
