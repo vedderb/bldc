@@ -23,6 +23,8 @@
 
 #define ICM20948_I2C_ADDR1	0x68
 
+static bool m_configured;
+
 static bool read_reg(imu_device_t *dev, uint8_t reg, uint8_t *rx, size_t len) {
 	return transport_read_reg(dev->transport, dev->dev_addr, reg, rx, len);
 }
@@ -32,32 +34,29 @@ static bool write_reg(imu_device_t *dev, uint8_t reg, uint8_t value) {
 }
 
 static bool reset_init_icm(imu_device_t *dev) {
+	m_configured = false;
+
 	transport_recover(dev->transport);
 
 	chThdSleep(1);
 
-	// TODO: Check for errors
-
 	// Set clock source to auto
-	write_reg(dev, ICM20948_BANK_SEL, 0 << 4);
-	write_reg(dev, ICM20948_PWR_MGMT_1, 1);
+	bool ok =
+		write_reg(dev, ICM20948_BANK_SEL, 0 << 4) &&
+		write_reg(dev, ICM20948_PWR_MGMT_1, 1) &&
+		// Set accelerometer to +-16 G and disable lp filter
+		write_reg(dev, ICM20948_BANK_SEL, 2 << 4) &&
+		write_reg(dev, ICM20948_ACCEL_CONFIG, 0b00000110) &&
+		// Set gyro to +-2000 dps and disable lp filter
+		write_reg(dev, ICM20948_GYRO_CONFIG_1, 0b00000110);
 
-	// Set accelerometer to +-16 G and disable lp filter
-	write_reg(dev, ICM20948_BANK_SEL, 2 << 4);
-	write_reg(dev, ICM20948_ACCEL_CONFIG, 0b00000110);
+	// Always attempt to restore Bank 0 even if an earlier Bank 2 write failed,
+	// so the sensor is not left on Bank 2.
+	bool bank0_ok = write_reg(dev, ICM20948_BANK_SEL, 0 << 4);
+	ok = ok && bank0_ok;
 
-	// Set gyro to +-2000 dps and disable lp filter
-	write_reg(dev, ICM20948_BANK_SEL, 2 << 4);
-	write_reg(dev, ICM20948_GYRO_CONFIG_1, 0b00000110);
-
-	// I2C bypass to access magnetometer directly
-//	write_reg(dev, ICM20948_BANK_SEL, 0);
-//	write_reg(dev, ICM20948_PIN_CFG, 2);
-
-	// Select bank0 so that data can be polled.
-	write_reg(dev, ICM20948_BANK_SEL, 0 << 4);
-
-	return true;
+	m_configured = ok;
+	return ok;
 }
 
 static bool configure(imu_device_t *dev, IMU_FILTER filter, bool use_mag) {
@@ -69,6 +68,10 @@ static bool configure(imu_device_t *dev, IMU_FILTER filter, bool use_mag) {
 }
 
 static bool read_sample(imu_device_t *dev, float accel[3], float gyro[3], float mag[3]) {
+	if (!m_configured) {
+		return false;
+	}
+
 	uint8_t rxb[12];
 
 	if (!read_reg(dev, ICM20948_ACCEL_XOUT_H, rxb, 12)) {
