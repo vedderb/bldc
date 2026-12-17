@@ -371,9 +371,15 @@ typedef enum {
 
 typedef enum {
 	MTPA_MODE_OFF = 0,
-	MTPA_MODE_IQ_TARGET,
 	MTPA_MODE_IQ_MEASURED
 } MTPA_MODE;
+
+typedef enum {
+	FOC_1DOF_MODE_OFF = 0,
+	FOC_1DOF_MODE_MTPV_MODEL,
+	FOC_1DOF_MODE_MTPV_FLUX,
+	FOC_1DOF_MODE_MTPV_ESC
+} FOC_1DOF_MODE;
 
 typedef enum {
 	FOC_SPEED_SRC_CORRECTED = 0,
@@ -415,6 +421,7 @@ typedef struct {
 	float l_battery_regen_cut_start;
 	float l_battery_regen_cut_end;
 	bool l_slow_abs_current;
+	uint8_t l_additional_faults;
 	float l_temp_fet_start;
 	float l_temp_fet_end;
 	float l_temp_motor_start;
@@ -429,7 +436,6 @@ typedef struct {
 	float l_in_current_max_scale;
 	float l_in_current_min_scale;
 	float l_duty_start;
-	uint8_t l_additional_faults;
 	// Overridden limits (Computed during runtime)
 	float lo_current_max;
 	float lo_current_min;
@@ -460,7 +466,6 @@ typedef struct {
 	float foc_f_zv;
 	float foc_dt_us;
 	float foc_encoder_offset;
-	bool foc_encoder_inverted;
 	float foc_encoder_ratio;
 	float foc_motor_l;
 	float foc_motor_ld_lq_diff;
@@ -485,21 +490,22 @@ typedef struct {
 	float foc_sl_openloop_max_q;
 	mc_foc_sensor_mode foc_sensor_mode;
 	uint8_t foc_hall_table[8];
+	bool foc_encoder_inverted;
 	float foc_hall_interp_erpm;
 	float foc_sl_erpm_start;
 	float foc_sl_erpm;
 	mc_foc_control_sample_mode foc_control_sample_mode;
 	mc_foc_current_sample_mode foc_current_sample_mode;
 	SAT_COMP_MODE foc_sat_comp_mode;
-	float foc_sat_comp;
 	bool foc_temp_comp;
+	float foc_sat_comp;
 	float foc_temp_comp_base_temp;
 	float foc_current_filter_const;
 	mc_foc_cc_decoupling_mode foc_cc_decoupling;
 	mc_foc_observer_type foc_observer_type;
 	mc_foc_hfi_amb_mode foc_hfi_amb_mode;
-	float foc_hfi_amb_current;
 	uint8_t foc_hfi_amb_tres;
+	float foc_hfi_amb_current;
 	float foc_hfi_voltage_start;
 	float foc_hfi_voltage_run;
 	float foc_hfi_voltage_max;
@@ -518,7 +524,6 @@ typedef struct {
 	bool foc_phase_filter_enable;
 	bool foc_phase_filter_disable_fault;
 	float foc_phase_filter_max_erpm;
-	MTPA_MODE foc_mtpa_mode;
 	// Field Weakening
 	float foc_fw_current_max;
 	float foc_fw_duty_start;
@@ -527,10 +532,12 @@ typedef struct {
 	float foc_fw_backoff;
 	FOC_SPEED_SRC foc_speed_soure;
 	bool foc_short_ls_on_zero_duty;
+	MTPA_MODE foc_mtpa_mode;
+	FOC_1DOF_MODE foc_1dof_mode;
 	float foc_overmod_factor;
 	float foc_mag_vd_max;
-
-	PID_RATE sp_pid_loop_rate;
+	float foc_1dof_angle_margin;
+	float foc_1dof_damping;
 
 	// Speed PID
 	float s_pid_kp;
@@ -539,8 +546,9 @@ typedef struct {
 	float s_pid_kd_filter;
 	float s_pid_min_erpm;
 	bool s_pid_allow_braking;
-	float s_pid_ramp_erpms_s;
 	S_PID_SPEED_SRC s_pid_speed_source;
+	PID_RATE sp_pid_loop_rate;
+	float s_pid_ramp_erpms_s;
 
 	// Pos PID
 	float p_pid_kp;
@@ -586,9 +594,9 @@ typedef struct {
 	float m_ntcx_ptcx_res;
 	// Setup info
 	uint8_t si_motor_poles;
+	BATTERY_TYPE si_battery_type;
 	float si_gear_ratio;
 	float si_wheel_diameter;
-	BATTERY_TYPE si_battery_type;
 	int si_battery_cells;
 	float si_battery_ah;
 	float si_motor_nl_current;
@@ -1257,9 +1265,6 @@ typedef struct {
 	float rpm;
 	int tacho;
 	int cycles_running;
-	int tim_val_samp;
-	int tim_current_samp;
-	int tim_top;
 	int comm_step;
 	float temperature;
 	int drv8301_faults;

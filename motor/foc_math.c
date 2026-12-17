@@ -462,6 +462,9 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	motor->m_observer_state.lambda_est = conf_now->foc_motor_flux_linkage;
 	motor->p_overmod_radius = foc_overmod_radius(fminf(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL), conf_now->l_max_duty);
 	motor->p_duty_norm = TWO_BY_SQRT3 / motor->p_overmod_radius;
+	motor->p_1dof_radius = foc_overmod_radius(conf_now->foc_overmod_factor, conf_now->l_max_duty);
+	// Faster torque loops got unstable with the PWM delay in simulations
+	motor->p_1dof_bandwidth = fminf(0.3 * conf_now->foc_current_kp / conf_now->foc_motor_l, 1000.0);
 
 #ifdef HW_HAS_PHASE_SHUNTS
 	if (conf_now->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
@@ -518,7 +521,10 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	motor->p_pid_ang_div_active = conf_now->p_pid_ang_div <= 0.98 || conf_now->p_pid_ang_div >= 1.02;
 	motor->p_pid_ang_div_inv = 1.0 / conf_now->p_pid_ang_div;
 
-	motor->p_fw_enabled = conf_now->foc_fw_current_max >= fmaxf(conf_now->cc_min_current, 0.001);
+	// 1-DOF control replaces field weakening in the modes where it runs, and field weakening would
+	// delay entering 1-DOF by keeping the current controllers away from the voltage limit.
+	motor->p_fw_enabled = conf_now->foc_fw_current_max >= fmaxf(conf_now->cc_min_current, 0.001) &&
+			conf_now->foc_1dof_mode == FOC_1DOF_MODE_OFF;
 	// No division by zero when field weakening is off. The interrupt can see the flag
 	// above updated before this.
 	motor->p_fw_backoff_gain = motor->p_fw_enabled ?

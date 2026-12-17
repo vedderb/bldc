@@ -334,6 +334,21 @@ static inline float utils_fast_atan2(float y, float x) {
 }
 
 /**
+ * Fast acos, with a maximum error of 7e-5 rad. Polynomial from Abramowitz and Stegun 4.4.45.
+ *
+ * @param x
+ * Value in the range -1 to 1.
+ *
+ * @return
+ * The angle in radians, 0 to PI.
+ */
+static inline float utils_fast_acos(float x) {
+	const float a = fabsf(x);
+	const float res = sqrtf(1.0 - a) * (1.5707288 + a * (-0.2121144 + a * (0.0742610 - 0.0187293 * a)));
+	return (x < 0.0) ? M_PI - res : res;
+}
+
+/**
  * Parabolic approximation of sin(angle) for -PI <= angle <= PI:
  *
  *   sin(a) ~= 4/PI * a - 4/PI^2 * a * |a|

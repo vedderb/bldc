@@ -523,6 +523,15 @@
 #ifndef MCCONF_FOC_MAG_VD_MAX
 #define MCCONF_FOC_MAG_VD_MAX 			0.98 // Maximum D axis modulation
 #endif
+#ifndef MCCONF_FOC_1DOF_MODE
+#define MCCONF_FOC_1DOF_MODE			FOC_1DOF_MODE_OFF // Voltage angle control at the voltage limit
+#endif
+#ifndef MCCONF_FOC_1DOF_ANGLE_MARGIN
+#define MCCONF_FOC_1DOF_ANGLE_MARGIN	2.0 // Margin below the model-based MTPV angle in degrees
+#endif
+#ifndef MCCONF_FOC_1DOF_DAMPING
+#define MCCONF_FOC_1DOF_DAMPING			1.5 // Virtual resistance relative to speed * Ld
+#endif
 
 // GPD
 #ifndef MCCONF_GPD_BUFFER_NOTIFY_LEFT

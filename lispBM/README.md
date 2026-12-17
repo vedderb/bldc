@@ -4240,8 +4240,7 @@ The following selection of app and motor parameters can be read and set from Lis
                         ;    6 : FOC_OBSERVER_MXV_LAMBDA_COMP
 'foc-mtpa-mode          ; Maximum Torque per Amp (MTPA) Mode (FW 6.06)
                         ;    0 : MTPA_MODE_OFF
-                        ;    1 : MTPA_MODE_IQ_TARGET
-                        ;    2 : MTPA_MODE_IQ_MEASURED
+                        ;    1 : MTPA_MODE_IQ_MEASURED
 'foc-hfi-amb-mode       ; HFI Ambiguity Resolve Mode (FW 6.06)
                         ;    0 : Six Vector
                         ;    1 : ID Single Pulse
@@ -4283,6 +4282,15 @@ The following selection of app and motor parameters can be read and set from Lis
 'foc-short-ls-on-zero-duty ; Short low-side FETs on 0 duty (Added in FW 6.05)
 'foc-overmod-factor     ; FOC overmodulation factor (Added in FW 6.06)
 'foc-mag-vd-max         ; FOC maximum D axis modulation (Added in FW 7.00)
+'foc-1dof-mode          ; Voltage angle control at the voltage limit (Added in FW 8.00)
+                        ;    0: Disabled
+                        ;    1: MTPV from the motor model
+                        ;    2: MTPV from the measured flux
+                        ;    3: MTPV with extremum seeking
+                        ;    Modes 1-3 replace field weakening and limit their field
+                        ;    weakening current to foc-fw-current-max
+'foc-1dof-angle-margin  ; Margin below the model-based MTPV angle in degrees (Added in FW 8.00)
+'foc-1dof-damping       ; 1-DOF damping, virtual resistance relative to speed * Ld (Added in FW 8.00)
 'min-speed              ; Minimum speed in meters per second (a negative value)
 'max-speed              ; Maximum speed in meters per second
 'app-to-use             ; App to use

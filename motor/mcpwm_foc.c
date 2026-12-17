@@ -686,6 +686,7 @@ void mcpwm_foc_update_duty_norm(void) {
 	volatile motor_all_state_t *motor = get_motor_now();
 	motor->p_overmod_radius = foc_overmod_radius(fminf(motor->m_conf->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL), motor->m_conf->l_max_duty);
 	motor->p_duty_norm = TWO_BY_SQRT3 / motor->p_overmod_radius;
+	motor->p_1dof_radius = foc_overmod_radius(motor->m_conf->foc_overmod_factor, motor->m_conf->l_max_duty);
 }
 
 void mcpwm_foc_set_configuration(mc_configuration *configuration) {
@@ -1245,6 +1246,10 @@ float mcpwm_foc_get_rpm_fast(void) {
  */
 float mcpwm_foc_get_rpm_faster(void) {
 	return RADPS2RPM_f(get_motor_now()->m_speed_est_faster);
+}
+
+bool mcpwm_foc_get_1dof_active(void) {
+	return get_motor_now()->m_1dof.active;
 }
 
 /**
@@ -3545,14 +3550,14 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 				control_mode != CONTROL_MODE_OPENLOOP_PHASE) {
 			const float lambda = conf_now->foc_motor_flux_linkage;
 
-			float iq_ref = iq_set_tmp;
-			if (conf_now->foc_mtpa_mode == MTPA_MODE_IQ_MEASURED) {
-				iq_ref = utils_min_abs(iq_set_tmp, state_now->iq_filter);
-			}
+			const float iq_ref = utils_min_abs(iq_set_tmp, state_now->iq_filter);
 
 			id_set_tmp = (lambda - sqrtf(SQ(lambda) + 8.0 * SQ(ld_lq_diff * iq_ref))) / (4.0 * ld_lq_diff);
 			iq_set_tmp = SIGN(iq_set_tmp) * sqrtf(SQ(iq_set_tmp) - SQ(id_set_tmp));
 		}
+
+		motor_now->m_1dof.id_set = id_set_tmp;
+		motor_now->m_1dof.iq_set = iq_set_tmp;
 
 		const float mod_q = state_now->mod_q_filter;
 
@@ -3561,6 +3566,9 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		// Field Weakening
 		if (motor_now->m_i_fw_override > 0.01) {
 			motor_now->m_i_fw_set = motor_now->m_i_fw_override;
+		} else if (motor_now->m_1dof.active) {
+			// Not used by 1-DOF control. Left over it would hold the currents away from MTPA after leaving 1-DOF.
+			motor_now->m_i_fw_set = 0.0;
 		} else if (motor_now->p_fw_enabled) {
 			foc_run_fw(motor_now, dt);
 		} else {
@@ -3620,10 +3628,15 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		control_loop_off(motor_now, dt, is_second_motor);
 	}
 
-	// Calculate duty cycle
-	state_now->duty_now = SIGN(state_now->vq) *
-			NORM2_f(state_now->mod_d, state_now->mod_q) *
-			motor_now->p_duty_norm; // p_duty_norm = TWO_BY_SQRT3 / p_overmod_radius
+	// Calculate duty cycle. 1-DOF control always applies its maximum, and its request is larger than
+	// that of the current controllers with overmodulation.
+	if (motor_now->m_1dof.active) {
+		state_now->duty_now = SIGN(state_now->vq) * conf_now->l_max_duty;
+	} else {
+		state_now->duty_now = SIGN(state_now->vq) *
+				NORM2_f(state_now->mod_d, state_now->mod_q) *
+				motor_now->p_duty_norm; // p_duty_norm = TWO_BY_SQRT3 / p_overmod_radius
+	}
 
 	float phase_for_speed_est = 0.0;
 	switch (conf_now->foc_speed_soure) {
@@ -3740,7 +3753,7 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 	}
 
 	// Check if it is time to stop the modulation. Notice that modulation is kept on as long as there is
-	// field weakening current.
+	// field weakening current or 1-DOF control, as the body diodes would brake the motor at that speed.
 	utils_sys_lock_cnt();
 	utils_step_towards((float*)&motor->m_current_off_delay, 0.0, dt);
 	if (!motor->m_phase_override && motor->m_state == MC_STATE_RUNNING &&
@@ -3759,6 +3772,7 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 		if (fabsf(motor->m_iq_set) < min_current &&
 				fabsf(motor->m_id_set) < min_current &&
 				motor->m_i_fw_set < min_current &&
+				!motor->m_1dof.active &&
 				motor->m_current_off_delay < dt) {
 			motor->m_control_mode = CONTROL_MODE_NONE;
 			motor->m_state = MC_STATE_OFF;
@@ -4334,6 +4348,74 @@ static THD_FUNCTION(pid_thread, arg) {
 }
 
 /**
+ * The d and q axis current controllers. Not used in 1-DOF mode, see foc_1dof_update.
+ */
+FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float max_v_mag,
+		float Ierr_d, float Ierr_q) {
+	motor_state_t *state_m = &motor->m_motor_state;
+	const mc_configuration *conf_now = motor->m_conf;
+
+	float ki = conf_now->foc_current_ki;
+	if (conf_now->foc_temp_comp) {
+		ki = motor->m_current_ki_temp_comp;
+	}
+
+	state_m->vd_int += Ierr_d * ki * dt;
+	state_m->vq_int += Ierr_q * ki * dt;
+
+	// Feedback (PI controller). No D action needed because the plant is a first order system (tf = 1/(Ls+R))
+	state_m->vd = state_m->vd_int + Ierr_d * conf_now->foc_current_kp;
+	state_m->vq = state_m->vq_int + Ierr_q * conf_now->foc_current_kp;
+
+	// Decoupling. Using feedforward this compensates for the fact that the equations of a PMSM
+	// are not really decoupled (the d axis current has impact on q axis voltage and visa-versa):
+	//      Resistance  Inductance   Cross terms   Back-EMF   (see www.mathworks.com/help/physmod/sps/ref/pmsm.html)
+	// vd = Rs*id   +   Ld*did/dt −  ωe*iq*Lq
+	// vq = Rs*iq   +   Lq*diq/dt +  ωe*id*Ld     + ωe*ψm
+	float dec_vd = 0.0;
+	float dec_vq = 0.0;
+	float dec_bemf = 0.0;
+
+	FOC_PROFILE_LINE_FINE();
+
+	if (motor->m_control_mode < CONTROL_MODE_HANDBRAKE && conf_now->foc_cc_decoupling != FOC_CC_DECOUPLING_DISABLED) {
+		switch (conf_now->foc_cc_decoupling) {
+		case FOC_CC_DECOUPLING_CROSS:
+			dec_vd = state_m->iq * motor->m_speed_est_fast * motor->p_lq; // m_speed_est_fast is ωe in [rad/s]
+			dec_vq = state_m->id * motor->m_speed_est_fast * motor->p_ld;
+			break;
+
+		case FOC_CC_DECOUPLING_BEMF:
+			dec_bemf = motor->m_speed_est_fast * conf_now->foc_motor_flux_linkage;
+			break;
+
+		case FOC_CC_DECOUPLING_CROSS_BEMF:
+			dec_vd = state_m->iq * motor->m_speed_est_fast * motor->p_lq;
+			dec_vq = state_m->id * motor->m_speed_est_fast * motor->p_ld;
+			dec_bemf = motor->m_speed_est_fast * conf_now->foc_motor_flux_linkage;
+			break;
+
+		default:
+			break;
+		}
+	}
+
+	state_m->vd -= dec_vd; //Negative sign as in the PMSM equations
+	state_m->vq += dec_vq + dec_bemf;
+
+	// Saturation and anti-windup. Notice that the d-axis has priority as it controls field
+	// weakening and the efficiency.
+	utils_truncate_number_abs((float*)&state_m->vd, max_v_mag * conf_now->foc_mag_vd_max);
+	utils_truncate_number_abs((float*)&state_m->vd_int, max_v_mag * conf_now->foc_mag_vd_max);
+
+	float max_vq = sqrtf(SQ(max_v_mag) - SQ(state_m->vd));
+	UTILS_NAN_ZERO(max_vq);
+
+	utils_truncate_number_abs((float*)&state_m->vq, max_vq);
+	utils_truncate_number_abs((float*)&state_m->vq_int, max_vq);
+}
+
+/**
  * Run the current control loop.
  *
  * @param state_m
@@ -4418,68 +4500,13 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	float Ierr_d = state_m->id_target - state_m->id;
 	float Ierr_q = state_m->iq_target - state_m->iq;
 
-	float ki = conf_now->foc_current_ki;
-	if (conf_now->foc_temp_comp) {
-		ki = motor->m_current_ki_temp_comp;
-	}
-
-	state_m->vd_int += Ierr_d * ki * dt;
-	state_m->vq_int += Ierr_q * ki * dt;
-
-	// Feedback (PI controller). No D action needed because the plant is a first order system (tf = 1/(Ls+R))
-	state_m->vd = state_m->vd_int + Ierr_d * conf_now->foc_current_kp;
-	state_m->vq = state_m->vq_int + Ierr_q * conf_now->foc_current_kp;
-
-	// Decoupling. Using feedforward this compensates for the fact that the equations of a PMSM
-	// are not really decoupled (the d axis current has impact on q axis voltage and visa-versa):
-	//      Resistance  Inductance   Cross terms   Back-EMF   (see www.mathworks.com/help/physmod/sps/ref/pmsm.html)
-	// vd = Rs*id   +   Ld*did/dt −  ωe*iq*Lq
-	// vq = Rs*iq   +   Lq*diq/dt +  ωe*id*Ld     + ωe*ψm
-	float dec_vd = 0.0;
-	float dec_vq = 0.0;
-	float dec_bemf = 0.0;
-
-	FOC_PROFILE_LINE_FINE();
-
-	if (motor->m_control_mode < CONTROL_MODE_HANDBRAKE && conf_now->foc_cc_decoupling != FOC_CC_DECOUPLING_DISABLED) {
-		switch (conf_now->foc_cc_decoupling) {
-		case FOC_CC_DECOUPLING_CROSS:
-			dec_vd = state_m->iq * motor->m_speed_est_fast * motor->p_lq; // m_speed_est_fast is ωe in [rad/s]
-			dec_vq = state_m->id * motor->m_speed_est_fast * motor->p_ld;
-			break;
-
-		case FOC_CC_DECOUPLING_BEMF:
-			dec_bemf = motor->m_speed_est_fast * conf_now->foc_motor_flux_linkage;
-			break;
-
-		case FOC_CC_DECOUPLING_CROSS_BEMF:
-			dec_vd = state_m->iq * motor->m_speed_est_fast * motor->p_lq;
-			dec_vq = state_m->id * motor->m_speed_est_fast * motor->p_ld;
-			dec_bemf = motor->m_speed_est_fast * conf_now->foc_motor_flux_linkage;
-			break;
-
-		default:
-			break;
-		}
-	}
-
-	state_m->vd -= dec_vd; //Negative sign as in the PMSM equations
-	state_m->vq += dec_vq + dec_bemf;
-
 	// Calculate the max length of the voltage space vector without overmodulation.
 	// Is simply 1/sqrt(3) * v_bus. See https://microchipdeveloper.com/mct5001:start. Adds margin with max_duty.
 	float max_v_mag = ONE_BY_SQRT3 * max_duty * state_m->v_bus * motor->p_overmod_radius;
 
-	// Saturation and anti-windup. Notice that the d-axis has priority as it controls field
-	// weakening and the efficiency.
-	utils_truncate_number_abs((float*)&state_m->vd, max_v_mag * conf_now->foc_mag_vd_max);
-	utils_truncate_number_abs((float*)&state_m->vd_int, max_v_mag * conf_now->foc_mag_vd_max);
-
-	float max_vq = sqrtf(SQ(max_v_mag) - SQ(state_m->vd));
-	UTILS_NAN_ZERO(max_vq);
-
-	utils_truncate_number_abs((float*)&state_m->vq, max_vq);
-	utils_truncate_number_abs((float*)&state_m->vq_int, max_vq);
+	if (!foc_1dof_update(motor, dt, max_v_mag)) {
+		control_2dof(motor, dt, max_v_mag, Ierr_d, Ierr_q);
+	}
 
 	FOC_PROFILE_LINE_FINE();
 
@@ -5061,6 +5088,7 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 	state_now->id_filter = 0.0;
 	state_now->iq_filter = 0.0;
 	motor_now->m_duty_i_term = 0.0;
+	motor_now->m_1dof.active = false;
 #ifdef HW_HAS_INPUT_CURRENT_SENSOR
 	GET_INPUT_CURRENT_OFFSET(); // TODO: should this be done here?
 #endif

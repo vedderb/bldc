@@ -47,7 +47,7 @@
 
 // Settings
 #ifndef FAULT_VEC_LEN
-#define FAULT_VEC_LEN						25
+#define FAULT_VEC_LEN						20
 #endif // FAULT_VEC_LEN
 
 #ifndef CALLBACK_LEN
@@ -215,10 +215,6 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 				commands_printf("RPM              : %.1f", (double)fault_vec[i].rpm);
 				commands_printf("Tacho            : %d", fault_vec[i].tacho);
 				commands_printf("Cycles running   : %d", fault_vec[i].cycles_running);
-				commands_printf("TIM duty         : %d", (int)((float)fault_vec[i].tim_top * fault_vec[i].duty));
-				commands_printf("TIM val samp     : %d", fault_vec[i].tim_val_samp);
-				commands_printf("TIM current samp : %d", fault_vec[i].tim_current_samp);
-				commands_printf("TIM top          : %d", fault_vec[i].tim_top);
 				commands_printf("Comm step        : %d", fault_vec[i].comm_step);
 				commands_printf("Temperature      : %.2f", (double)fault_vec[i].temperature);
 #ifdef HW_HAS_DRV8301
