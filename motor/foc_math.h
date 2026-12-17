@@ -368,6 +368,40 @@ static inline void foc_svm(float alpha, float beta, const motor_all_state_t *mot
 }
 
 /**
+ * Limit the modulation to what foc_svm applies, without the rounding to timer counts.
+ * With overmodulation foc_svm clips it to the hexagon, so the voltage estimates must
+ * use this instead of the requested modulation.
+ *
+ * @param alpha voltage, normalized as for foc_svm
+ * @param beta voltage
+ * @param max_duty l_max_duty, which foc_svm also clips to
+ */
+static inline void foc_svm_limit(float *alpha, float *beta, float max_duty) {
+	if (SQ(*alpha) + SQ(*beta) <= SQ(SQRT3_BY_2 * max_duty)) {
+		return;
+	}
+
+	// The same centring as in foc_svm, with the phases relative to the middle of the period
+	const float va_half_neg = *alpha * (-1.0 / 3.0);
+	const float vbc_diff_half = *beta * ONE_BY_SQRT3;
+	const float va = -2.0 * va_half_neg;
+	const float vbc_span = fabsf(vbc_diff_half);
+	float middle = va;
+	utils_truncate_number(&middle, va_half_neg - vbc_span, va_half_neg + vbc_span);
+	const float offset = 0.5 * middle;
+
+	float ua = va + offset;
+	float ub = va_half_neg + vbc_diff_half + offset;
+	float uc = va_half_neg - vbc_diff_half + offset;
+	utils_truncate_number(&ua, -0.5, 0.5 * max_duty);
+	utils_truncate_number(&ub, -0.5, 0.5 * max_duty);
+	utils_truncate_number(&uc, -0.5, 0.5 * max_duty);
+
+	*alpha = ua - 0.5 * (ub + uc);
+	*beta = SQRT3_BY_2 * (ub - uc);
+}
+
+/**
  * Check if the modulation is zero, which is when both active vectors are on for less than
  * one timer count. foc_svm rounds each phase to a count on its own, so its compare values
  * are almost never all equal and cannot be compared for this.

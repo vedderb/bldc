@@ -4514,7 +4514,10 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 
 	FOC_PROFILE_LINE_FINE();
 
-	update_valpha_vbeta(motor, state_m->mod_alpha_raw, state_m->mod_beta_raw, voltage_normalize, true);
+	float mod_alpha_out = state_m->mod_alpha_raw;
+	float mod_beta_out = state_m->mod_beta_raw;
+	foc_svm_limit(&mod_alpha_out, &mod_beta_out, conf_now->l_max_duty);
+	update_valpha_vbeta(motor, mod_alpha_out, mod_beta_out, voltage_normalize, true);
 
 	FOC_PROFILE_LINE_FINE();
 
