@@ -179,6 +179,7 @@ typedef struct {
 	float m_pos_pid_now;
 	float m_gamma_now;
 	bool m_using_encoder;
+	float m_phase_out_advance; // Added to the phase in the inverse Park transform, see p_out_delay
 	int m_duty1_next, m_duty2_next, m_duty3_next;
 	bool m_duty_next_set;
 	float m_i_alpha_sample_next;
@@ -246,6 +247,7 @@ typedef struct {
 	float p_duty_norm;
 	float p_fs;
 	float p_dt;
+	float p_out_delay; // Time from the current sample to the centre of the voltage computed from it
 	float p_alpha_vdq;
 	float p_alpha_duty;
 	float p_alpha_v_bus;

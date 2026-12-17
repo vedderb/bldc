@@ -3044,7 +3044,8 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	FOC_PROFILE_LINE_FINE();
 
 	if (conf_other->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL && !skip_interpolation) {
-		float interpolated_phase = motor_other->m_motor_state.phase + motor_other->m_speed_est_fast * motor_now->p_dt * 0.5;
+		float interpolated_phase = motor_other->m_motor_state.phase + motor_other->m_speed_est_fast * motor_now->p_dt * 0.5 +
+				motor_other->m_phase_out_advance;
 		utils_norm_angle_rad(&interpolated_phase);
 
 		float s, c;
@@ -3124,6 +3125,14 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 	// Reset the watchdog
 	timeout_feed_WDT(THREAD_MCPWM);
+
+	// Read the encoder first, so that the ABI counter is read as close to the current samples
+	// as possible. SinCos is sampled together with the currents by the ADC.
+	if (virtual_motor_is_connected() || encoder_is_configured()) {
+		read_encoder_phase(motor_now, conf_now);
+	} else {
+		motor_now->m_phase_out_advance = 0.0;
+	}
 
 #ifdef AD2S1205_SAMPLE_GPIO
 	// force a position sample in the AD2S1205 resolver IC (falling edge)
@@ -3359,10 +3368,6 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	float ic = curr2;
 
 	ema_step(&state_now->v_bus, GET_INPUT_VOLTAGE(), motor_now->p_alpha_v_bus);
-
-	if (virtual_motor_is_connected() || encoder_is_configured()) {
-		read_encoder_phase(motor_now, conf_now);
-	}
 
 	FOC_PROFILE_LINE_FINE();
 
@@ -4499,8 +4504,13 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	state_m->i_abs_filter = NORM2_f(state_m->id_filter, state_m->iq_filter);
 
 	// Inverse Park transform: transforms the (normalized) voltages from the rotor reference frame to the stator frame
-	state_m->mod_alpha_raw = c * state_m->mod_d - s * state_m->mod_q;
-	state_m->mod_beta_raw  = c * state_m->mod_q + s * state_m->mod_d;
+	float s_out = s;
+	float c_out = c;
+	if (motor->m_phase_out_advance != 0.0) {
+		utils_fast_sincos_better(state_m->phase + motor->m_phase_out_advance, &s_out, &c_out);
+	}
+	state_m->mod_alpha_raw = c_out * state_m->mod_d - s_out * state_m->mod_q;
+	state_m->mod_beta_raw  = c_out * state_m->mod_q + s_out * state_m->mod_d;
 
 	FOC_PROFILE_LINE_FINE();
 
@@ -4962,6 +4972,7 @@ static inline __attribute__((always_inline)) void update_valpha_vbeta(motor_all_
 static void read_encoder_phase(motor_all_state_t *motor_now, const mc_configuration *conf_now) {
 	float enc_ang = 0;
 	bool encoder_is_being_used = false;
+	motor_now->m_phase_out_advance = 0.0;
 
 	if (virtual_motor_is_connected()) {
 		if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER ||
@@ -4970,9 +4981,18 @@ static void read_encoder_phase(motor_all_state_t *motor_now, const mc_configurat
 			encoder_is_being_used = true;
 		}
 	} else {
-		if (encoder_is_configured()) {
+		encoder_type_t type = encoder_is_configured();
+		if (type) {
 			enc_ang = encoder_read_deg();
 			encoder_is_being_used = true;
+
+			// ABI and SinCos give the angle at the current sample, but the voltage is applied p_out_delay
+			// later. The observer has its own offset and the other encoders are read asynchronously.
+			if ((conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER ||
+					conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER_AB) && motor_now->m_using_encoder &&
+					(type == ENCODER_TYPE_ABI || type == ENCODER_TYPE_PWM_ABI || type == ENCODER_TYPE_SINCOS)) {
+				motor_now->m_phase_out_advance = motor_now->m_speed_est_fast * motor_now->p_out_delay;
+			}
 		}
 	}
 

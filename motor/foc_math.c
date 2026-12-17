@@ -423,6 +423,19 @@ void foc_precalc_values(motor_all_state_t *motor) {
 #endif
 	motor->p_dt = 1.0 / motor->p_fs;
 
+	// The duty cycle is written before the next timer update and held until the update after the
+	// next control loop. With V7 sampling or interpolation the voltage changes every half PWM period.
+	const float t_pwm = 2.0 / conf_now->foc_f_zv;
+	motor->p_out_delay = t_pwm;
+	if (conf_now->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL) {
+		motor->p_out_delay = 0.75 * t_pwm;
+	}
+#ifdef HW_HAS_PHASE_SHUNTS
+	if (conf_now->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
+		motor->p_out_delay = 0.75 * t_pwm;
+	}
+#endif
+
 	motor->p_alpha_vdq = ema_alpha(VDQ_CUTOFF_HZ, motor->p_dt);
 	motor->p_alpha_duty = ema_alpha(DUTY_CUTOFF_HZ, motor->p_dt);
 	motor->p_alpha_v_bus = ema_alpha(V_BUS_CUTOFF_HZ, motor->p_dt);
