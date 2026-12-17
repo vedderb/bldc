@@ -450,6 +450,14 @@
 #ifndef HW_LIM_DUTY_MAX
 #define HW_LIM_DUTY_MAX			0.0, 1.0
 #endif
+#ifndef HW_LIM_FOC_OVERMOD
+#ifdef HW_HAS_PHASE_SHUNTS
+#define HW_LIM_FOC_OVERMOD		1.10
+#else
+// With more overmodulation two phases are on for too long to sample their low-side shunts
+#define HW_LIM_FOC_OVERMOD		1.05
+#endif
+#endif
 
 // ADC Channels
 #ifndef ADC_IND_EXT2

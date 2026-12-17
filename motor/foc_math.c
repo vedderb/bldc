@@ -403,6 +403,56 @@ FOC_ICODERAM void foc_run_fw(motor_all_state_t *motor, float dt) {
 	}
 }
 
+/**
+ * foc_svm clips a modulation request outside the hexagon, which gives a smaller fundamental
+ * voltage than the request. Find the request that gives the fundamental voltage
+ * fund * max_duty * v_bus / sqrt(3).
+ *
+ * @param fund
+ * Fundamental voltage relative to the largest one without overmodulation, up to 1.1027
+ * for six-step.
+ *
+ * @param max_duty
+ * l_max_duty, which foc_svm also clips to.
+ *
+ * @return
+ * The modulation request relative to the largest one without overmodulation.
+ */
+float foc_overmod_radius(float fund, float max_duty) {
+	if (fund <= 1.0) {
+		return 1.0;
+	}
+
+	// The clipping repeats every 120 degrees. It is not symmetric over 60 degrees when
+	// max_duty is below 1, as foc_svm only clips the high side to it.
+	const int points = 16;
+	const float mod_lin = SQRT3_BY_2 * max_duty;
+	float lo = 1.0;
+	float hi = 20.0;
+
+	for (int i = 0;i < 16;i++) {
+		const float radius = 0.5 * (lo + hi);
+		float fund_now = 0.0;
+
+		for (int j = 0;j < points;j++) {
+			float s, c;
+			utils_fast_sincos_better(((float)j + 0.5) * (2.0 * M_PI / 3.0) / (float)points, &s, &c);
+			float alpha = radius * mod_lin * c;
+			float beta = radius * mod_lin * s;
+			foc_svm_limit(&alpha, &beta, max_duty);
+			fund_now += alpha * c + beta * s;
+		}
+
+		if (fund_now < fund * mod_lin * (float)points) {
+			lo = radius;
+		} else {
+			hi = radius;
+		}
+	}
+
+	return 0.5 * (lo + hi);
+}
+
 void foc_precalc_values(motor_all_state_t *motor) {
 	const mc_configuration *conf_now = motor->m_conf;
 	motor->p_lq = conf_now->foc_motor_l + conf_now->foc_motor_ld_lq_diff * 0.5;
@@ -410,7 +460,8 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	motor->p_inv_ld_lq = (1.0 / motor->p_lq - 1.0 / motor->p_ld);
 	motor->p_v2_v3_inv_avg_half = (0.5 / motor->p_lq + 0.5 / motor->p_ld) * 0.9; // With the 0.9 we undo the adjustment from the detection
 	motor->m_observer_state.lambda_est = conf_now->foc_motor_flux_linkage;
-	motor->p_duty_norm = TWO_BY_SQRT3 / conf_now->foc_overmod_factor;
+	motor->p_overmod_radius = foc_overmod_radius(fminf(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL), conf_now->l_max_duty);
+	motor->p_duty_norm = TWO_BY_SQRT3 / motor->p_overmod_radius;
 
 #ifdef HW_HAS_PHASE_SHUNTS
 	if (conf_now->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {

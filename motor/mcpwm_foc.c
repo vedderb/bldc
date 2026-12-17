@@ -684,7 +684,8 @@ void mcpwm_foc_update_duty_norm(void) {
 	}
 
 	volatile motor_all_state_t *motor = get_motor_now();
-	motor->p_duty_norm = TWO_BY_SQRT3 / motor->m_conf->foc_overmod_factor;
+	motor->p_overmod_radius = foc_overmod_radius(fminf(motor->m_conf->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL), motor->m_conf->l_max_duty);
+	motor->p_duty_norm = TWO_BY_SQRT3 / motor->p_overmod_radius;
 }
 
 void mcpwm_foc_set_configuration(mc_configuration *configuration) {
@@ -3622,7 +3623,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	// Calculate duty cycle
 	state_now->duty_now = SIGN(state_now->vq) *
 			NORM2_f(state_now->mod_d, state_now->mod_q) *
-			motor_now->p_duty_norm; // p_duty_norm = TWO_BY_SQRT3 / conf_now->foc_overmod_factor;
+			motor_now->p_duty_norm; // p_duty_norm = TWO_BY_SQRT3 / p_overmod_radius
 
 	float phase_for_speed_est = 0.0;
 	switch (conf_now->foc_speed_soure) {
@@ -4467,7 +4468,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 
 	// Calculate the max length of the voltage space vector without overmodulation.
 	// Is simply 1/sqrt(3) * v_bus. See https://microchipdeveloper.com/mct5001:start. Adds margin with max_duty.
-	float max_v_mag = ONE_BY_SQRT3 * max_duty * state_m->v_bus * conf_now->foc_overmod_factor;
+	float max_v_mag = ONE_BY_SQRT3 * max_duty * state_m->v_bus * motor->p_overmod_radius;
 
 	// Saturation and anti-windup. Notice that the d-axis has priority as it controls field
 	// weakening and the efficiency.

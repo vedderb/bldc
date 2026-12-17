@@ -102,6 +102,10 @@ typedef struct {
 
 #define MC_AUDIO_CHANNELS	4
 
+// Overmodulation limit for the current controllers. Above it most of the request is clipped, so the
+// voltage angle follows vd and vq slowly and the integrators need long to leave saturation.
+#define FOC_OVERMOD_MAX_CURRENT_CTRL	1.08
+
 typedef enum {
 	MC_AUDIO_OFF = 0,
 	MC_AUDIO_TABLE,
@@ -244,6 +248,7 @@ typedef struct {
 	float p_inv_ld_lq; // (1.0/lq - 1.0/ld)
 	float p_inv_ld_lq_inv; // 1.0 / p_inv_ld_lq
 	float p_v2_v3_inv_avg_half; // (0.5/ld + 0.5/lq)
+	float p_overmod_radius; // Modulation request for the fundamental foc_overmod_factor, see foc_overmod_radius
 	float p_duty_norm;
 	float p_fs;
 	float p_dt;
@@ -290,6 +295,7 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall_val);
 void foc_run_fw(motor_all_state_t *motor, float dt);
 void foc_precalc_values(motor_all_state_t *motor);
+float foc_overmod_radius(float fund, float max_duty);
 void foc_precalc_live_values(motor_all_state_t *motor);
 void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
 
