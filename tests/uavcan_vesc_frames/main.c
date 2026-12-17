@@ -40,6 +40,8 @@
 #define TEMP_MOTOR_1(beta)			0.0
 #define TEMP_MOTOR_2(beta)			0.0
 #define UTILS_AGE_S(t)				((float)(chVTGetSystemTimeX() - (t)) / 1000.0f)
+#define FLASH_ERROR_OPERATION		8
+#define FLASH_COMPLETE				9
 
 systime_t test_time_ms = 1000;
 int test_reset_count = 0;
@@ -48,6 +50,8 @@ static uint8_t STM32_UUID_8[12];
 static app_configuration appconf;
 static mc_configuration mcconf;
 static int flash_erase_count = 0;
+static int flash_write_count = 0;
+static int flash_write_fail_on_call = 0;
 static int set_current_rel_count = 0;
 static float set_current_rel_last = 0.0;
 
@@ -94,8 +98,17 @@ void commands_printf(const char* format, ...) { (void)format; }
 void terminal_register_command_callback(const char* command, const char *help, const char *arg_names,
 		void(*cbf)(int argc, const char **argv)) { (void)command; (void)help; (void)arg_names; (void)cbf; }
 void timeout_reset(void) {}
-uint16_t flash_helper_erase_new_app(uint32_t new_app_size) { (void)new_app_size; flash_erase_count++; return 0; }
-uint16_t flash_helper_write_new_app_data(uint32_t offset, uint8_t *data, uint32_t len) { (void)offset; (void)data; (void)len; return 0; }
+uint16_t flash_helper_erase_new_app(uint32_t new_app_size) { (void)new_app_size; flash_erase_count++; return FLASH_COMPLETE; }
+uint16_t flash_helper_write_new_app_data(uint32_t offset, uint8_t *data, uint32_t len) {
+	(void)offset;
+	(void)data;
+	(void)len;
+	flash_write_count++;
+	if (flash_write_fail_on_call > 0 && flash_write_count == flash_write_fail_on_call) {
+		return FLASH_ERROR_OPERATION;
+	}
+	return FLASH_COMPLETE;
+}
 void flash_helper_jump_to_bootloader(void) {}
 unsigned short crc16(unsigned char *buf, unsigned int len) { (void)buf; (void)len; return 0; }
 bool nrf_driver_ext_nrf_running(void) { return false; }
@@ -132,9 +145,12 @@ static void reset_state(void) {
 	canard_ready = true;
 
 	memset(&fw_update, 0, sizeof(fw_update));
+	jump_to_bootloader = false;
 	restart_pending = false;
 	test_reset_count = 0;
 	flash_erase_count = 0;
+	flash_write_count = 0;
+	flash_write_fail_on_call = 0;
 	set_current_rel_count = 0;
 	test_time_ms += 1000;
 }
@@ -269,6 +285,50 @@ static void test_esc_raw_command(void) {
 	CHECK(set_current_rel_last == 0.5f);
 }
 
+static void test_fw_read_abort_on_flash_error(void) {
+	// First chunk flash write error (valid 0xCC header, len >= 6) aborts before advancing offset or scheduling jump
+	reset_state();
+	fw_update.node_id = REMOTE_NODE_ID;
+	fw_update.transfer_id = 1;
+	fw_update.ofs = 0;
+	fw_update.last_ms = test_time_ms;
+	flash_write_fail_on_call = 1;
+
+	CanardRxTransfer transfer;
+	memset(&transfer, 0, sizeof(transfer));
+	uint8_t first_payload[10] = {0, 0, 0xCC, 0x00, 0x00, 0x02, 0x12, 0x34, 0x55, 0xAA};
+	transfer.payload_head = first_payload;
+	transfer.payload_len = sizeof(first_payload);
+	transfer.source_node_id = REMOTE_NODE_ID;
+	transfer.transfer_id = 0;
+
+	handle_file_read_response(&canard_ins, &transfer);
+	CHECK(flash_write_count == 1);
+	CHECK(fw_update.node_id == 0);
+	CHECK(fw_update.last_ms == 0);
+	CHECK(fw_update.ofs == 0);
+	CHECK(!jump_to_bootloader);
+
+	// Subsequent short-chunk flash write error aborts transfer before advancing offset or scheduling jump
+	reset_state();
+	fw_update.node_id = REMOTE_NODE_ID;
+	fw_update.transfer_id = 1;
+	fw_update.ofs = 6;
+	fw_update.last_ms = test_time_ms;
+	flash_write_fail_on_call = 1;
+
+	uint8_t next_payload[6] = {0, 0, 0x11, 0x22, 0x33, 0x44};
+	transfer.payload_head = next_payload;
+	transfer.payload_len = sizeof(next_payload);
+
+	handle_file_read_response(&canard_ins, &transfer);
+	CHECK(flash_write_count == 1);
+	CHECK(fw_update.node_id == 0);
+	CHECK(fw_update.last_ms == 0);
+	CHECK(fw_update.ofs == 6);
+	CHECK(!jump_to_bootloader);
+}
+
 int main(void) {
 	test_not_ready();
 	test_vesc_frames_pass_through();
@@ -276,6 +336,7 @@ int main(void) {
 	test_get_node_info();
 	test_begin_firmware_update();
 	test_esc_raw_command();
+	test_fw_read_abort_on_flash_error();
 
 	CHECK(canard_mtx.locked == 0);
 

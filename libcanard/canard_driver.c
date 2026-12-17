@@ -1201,10 +1201,12 @@ static void handle_file_read_response(CanardInstance* ins, CanardRxTransfer* tra
 	}
 
 	uint16_t flash_res = flash_helper_write_new_app_data(fw_update.ofs, buf, len);
+	if (flash_res != FLASH_COMPLETE) {
+		fw_update.node_id = 0;
+		fw_update.last_ms = 0;
+		return;
+	}
 	fw_update.ofs += len;
-	
-	// TODO: Check result and abort on failure.
-	(void)flash_res;
 
 	// If the packet is incomplete that means that was the last packet (might be an issue if the last packet is exactly full)
 	// however Ardupilot seems to be handling this same way, and no issues have been reported so far.
