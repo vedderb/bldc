@@ -1606,6 +1606,7 @@ static THD_FUNCTION(canard_thread, arg) {
 
 		// delay jump to bootloader after receiving data for 0.5 sec
 		if ((ST2MS(chVTTimeElapsedSinceX(jump_delay_start)) >= 500) && (jump_to_bootloader == true)) {
+			jump_to_bootloader = false;
 			flash_helper_jump_to_bootloader();
 		}
 
