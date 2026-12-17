@@ -22,8 +22,6 @@
 * 1-DOF voltage angle control for operation at the voltage limit (foc_1dof_mode). When the current controllers saturate, one controller sets the angle of the full voltage vector, including overmodulation, to reach the requested torque. Gives considerably more power above base speed. The MTPV limit comes from the motor model, the measured flux or extremum seeking. Respects the motor, field weakening and battery current limits, and replaces field weakening when selected.
 * MTPA: removed the IQ Target mode, IQ Measured is the only one left.
 * The motor current sign in the realtime data comes from the filtered input current. Without load in field weakening it used to flip with the ripple, which made the motor current far too low.
-* Fault log: 20 entries without timer values, to save RAM.
-* Motor configuration struct packed to save RAM. NOTE: stored motor configurations are reset to the defaults.
 
 ### 7.00
 #### 2026-05-15
