@@ -17,6 +17,7 @@
 * LispBM: get-rpm-fast, get-rpm-faster, get-rpm-set and get-speed-set now follow Invert Motor Direction like get-rpm. This flips their sign on inverted motors.
 * ABI and Sin/Cos encoders: compensate the delay between the current sample and the applied voltage, depending on the sample mode. Improves operation at high ERPM compared to the switching frequency, e.g. in field weakening.
 * The encoder is read at the start of the control loop, closer to the current samples.
+* Overmodulation: the observer, vd/vq and the power estimate use the voltage that is applied after clipping to the hexagon, instead of the requested voltage.
 
 ### 7.00
 #### 2026-05-15
