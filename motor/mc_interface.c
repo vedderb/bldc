@@ -2535,9 +2535,11 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 				conf->foc_start_curr_dec * l_current_max_tmp, l_current_max_tmp);
 	}
 
-	// Duty max
+	const bool one_dof_active = conf->motor_type == MOTOR_TYPE_FOC && mcpwm_foc_get_1dof_active();
+
+	// Duty max. 1-DOF control reports the maximum duty cycle all the time.
 	float lo_max_duty = 0.0;
-	if (duty_now_abs < (conf->l_duty_start * conf->l_max_duty) || conf->l_duty_start > 0.99) {
+	if (duty_now_abs < (conf->l_duty_start * conf->l_max_duty) || conf->l_duty_start > 0.99 || one_dof_active) {
 		lo_max_duty = l_current_max_tmp;
 	} else {
 		lo_max_duty = utils_map(duty_now_abs, (conf->l_duty_start * conf->l_max_duty),
@@ -2592,8 +2594,7 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 	// 1-DOF control limits the input current itself, and this would reduce its current limit while
 	// it holds the input current at its limit.
 	float lo_max_i_in = l_current_max_tmp;
-	if (motor->m_i_in_filter > 0.0 && conf->l_in_current_map_start < 0.98 &&
-			!(conf->motor_type == MOTOR_TYPE_FOC && mcpwm_foc_get_1dof_active())) {
+	if (motor->m_i_in_filter > 0.0 && conf->l_in_current_map_start < 0.98 && !one_dof_active) {
 		float frac = motor->m_i_in_filter / conf->lo_in_current_max;
 		if (frac > conf->l_in_current_map_start) {
 			lo_max_i_in = utils_map(frac, conf->l_in_current_map_start,
