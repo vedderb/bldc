@@ -240,6 +240,60 @@ UTILS_COLD bool utils_saturate_vector_2d_call(float *x, float *y, float max) {
 	return utils_saturate_vector_2d(x, y, max);
 }
 
+#if defined(__arm__)
+// Override libm single-precision inverse trig before -lm on ARM firmware builds
+// to avoid POSIX errno wrappers and share one degree-15 odd Remez minimax core.
+UTILS_COLD float atan2f(float y, float x) {
+	if (isnan(x) || isnan(y)) {
+		return x + y;
+	}
+
+	float ax = fabsf(x);
+	float ay = fabsf(y);
+	bool swap = ax < ay;
+	float mn = swap ? ax : ay;
+	float mx = swap ? ay : ax;
+	float a = mn / mx;
+	float r;
+	if (isnan(a)) {
+		// 0/0 or Inf/Inf: only possible when ax == ay == 0 or both Inf
+		r = (mx == 0.0f) ? 0.0f : (float)M_PI_4;
+	} else {
+		float s = a * a;
+		float p = -0.333323916f + s * (0.199742141f + s * (-0.1404132779f
+				+ s * (0.09968473211f + s * (-0.06020313216f + s * (0.02473406503f
+				- 0.004822534797f * s)))));
+		r = a + (a * s) * p;
+	}
+
+	bool xneg = signbit(x);
+	if (swap) {
+		r = xneg ? ((float)M_PI_2 + r) : ((float)M_PI_2 - r);
+	} else if (xneg) {
+		r = (float)M_PI - r;
+	}
+
+	return copysignf(r, y);
+}
+
+UTILS_COLD float atanf(float x) {
+	return atan2f(x, 1.0f);
+}
+
+static float asin_acos_leg(float x) {
+	float ax = fabsf(x);
+	return (ax <= 1.0f) ? sqrtf((1.0f - ax) * (1.0f + ax)) : NAN;
+}
+
+UTILS_COLD float asinf(float x) {
+	return atan2f(x, asin_acos_leg(x));
+}
+
+UTILS_COLD float acosf(float x) {
+	return atan2f(asin_acos_leg(x), x);
+}
+#endif
+
 /**
  * Create string representation of the binary content of a byte
  *
