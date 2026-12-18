@@ -251,12 +251,11 @@ static __attribute__((noinline)) bool update(motor_all_state_t *motor, float dt,
 	float torque_set = torque_mtpa;
 	utils_truncate_number(&torque_set, MIN(torque_a, torque_b), MAX(torque_a, torque_b));
 
-	// Voltage for the MTPA currents of the torque. When the battery current limits motoring, the
+	// Voltage for the MTPA currents of the torque. When the battery current limits the torque, the
 	// currents are scaled down as along the MTPA curve at low current, as the current controllers
-	// then have voltage left. Not when braking, as their limit on iq * mod_q does not hold at the
-	// voltage limit there. Entering and leaving at different values of the voltage avoids switching
+	// then have voltage left. Entering and leaving at different values of the voltage avoids switching
 	// back and forth, as it is still at the limit right after leaving.
-	const float k = (torque_mtpa * speed > 0.0) ? torque_set / torque_mtpa : 1.0;
+	const float k = fabsf(torque_mtpa) > 1e-6 ? torque_set / torque_mtpa : 1.0;
 	const float id_mtpa = st->id_set * SQ(k);
 	const float iq_mtpa = iq_set * k;
 	const float vd_mtpa = conf->foc_motor_r * id_mtpa - speed * motor->p_lq * iq_mtpa;
