@@ -223,7 +223,7 @@ static THD_FUNCTION(thread_func, arg) {
 			continue;
 		}
 
-		// Detect a dead bus by a run of bit-identical samples and calling the
+		// Detect a dead bus by a run of bit-identical samples and stop calling the
 		// callback until it changes again (mag is left out of the comparison).
 		if (memcmp(m_prev_sample, accel, sizeof(accel)) == 0 &&
 				memcmp(m_prev_sample + 3, gyro, sizeof(gyro)) == 0) {
