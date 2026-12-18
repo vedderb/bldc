@@ -20,6 +20,7 @@
 #include "buffer.h"
 #include <math.h>
 #include <stdbool.h>
+#include <string.h>
 
 void buffer_append_int16(uint8_t* buffer, int16_t number, int32_t *index) {
 	buffer[(*index)++] = number >> 8;
@@ -38,11 +39,14 @@ void buffer_append_int32(uint8_t* buffer, int32_t number, int32_t *index) {
 	buffer[(*index)++] = number;
 }
 
+__attribute__((noinline))
 void buffer_append_uint32(uint8_t* buffer, uint32_t number, int32_t *index) {
-	buffer[(*index)++] = number >> 24;
-	buffer[(*index)++] = number >> 16;
-	buffer[(*index)++] = number >> 8;
-	buffer[(*index)++] = number;
+	int32_t i = *index;
+	buffer[i++] = number >> 24;
+	buffer[i++] = number >> 16;
+	buffer[i++] = number >> 8;
+	buffer[i++] = number;
+	*index = i;
 }
 
 void buffer_append_int64(uint8_t* buffer, int64_t number, int32_t *index) {
@@ -82,73 +86,45 @@ void buffer_append_double64(uint8_t* buffer, double number, double scale, int32_
 }
 
 /*
- * See my question:
- * http://stackoverflow.com/questions/40416682/portable-way-to-serialize-float-as-32-bit-integer
- *
- * Regarding the float32_auto functions:
- *
- * Noticed that frexp and ldexp fit the format of the IEEE float representation, so
- * they should be quite fast. They are (more or less) equivalent with the following:
- *
- * float frexp_slow(float f, int *e) {
- *     if (f == 0.0) {
- *         *e = 0;
- *         return 0.0;
- *     }
- *
- *     *e = ceilf(log2f(fabsf(f)));
- *     float res = f / powf(2.0, (float)*e);
- *
- *     if (res >= 1.0) {
- *         res -= 0.5;
- *         *e += 1;
- *     }
- *
- *     if (res <= -1.0) {
- *         res += 0.5;
- *         *e += 1;
- *     }
- *
- *     return res;
- * }
- *
- * float ldexp_slow(float f, int e) {
- *     return f * powf(2.0, (float)e);
- * }
- *
- * 8388608.0 is 2^23, which scales the result to fit within 23 bits if sig_abs < 1.0.
- *
- * This should be a relatively fast and efficient way to serialize
- * floating point numbers in a fully defined manner.
+ * float32_auto wire format: big-endian IEEE-754 binary32 bits.
+ * Subnormals / magnitudes below 1.5e-38f (0x00A355E6U) and NaN are flushed to 0,
+ * and ±Inf is clamped to ±FLT_MAX.
  */
+__attribute__((noinline))
 void buffer_append_float32_auto(uint8_t* buffer, float number, int32_t *index) {
-	// Set subnormal numbers to 0 as they are not handled properly
-	// using this method.
-	if (fabsf(number) < 1.5e-38) {
-		number = 0.0;
-	}
+	uint32_t bits;
+	memcpy(&bits, &number, sizeof(bits));
+	uint32_t mag = bits & 0x7FFFFFFFU;
+	uint32_t res;
 
-	int e = 0;
-	float sig = frexpf(number, &e);
-	float sig_abs = fabsf(sig);
-	uint32_t sig_i = 0;
-
-	if (sig_abs >= 0.5) {
-		sig_i = (uint32_t)((sig_abs - 0.5f) * 2.0f * 8388608.0f);
-		e += 126;
-	}
-
-	uint32_t res = ((e & 0xFF) << 23) | (sig_i & 0x7FFFFF);
-	if (sig < 0) {
-		res |= 1U << 31;
+	if (mag >= 0x7F800000U) {
+		// 0x7F800000U - 1U == 0x7F7FFFFFU; 0xFF800000U - 1U == 0xFF7FFFFFU.
+		res = (mag == 0x7F800000U) ? (bits - 1U) : 0;
+	} else if (mag < 0x00A355E6U) {
+		res = 0;
+	} else {
+		res = bits;
 	}
 
 	buffer_append_uint32(buffer, res, index);
 }
 
 void buffer_append_float64_auto(uint8_t* buffer, double number, int32_t *index) {
-	float n = number;
-	float err = (float)(number - (double)n);
+	uint64_t bits;
+	memcpy(&bits, &number, sizeof(bits));
+	uint64_t mag = bits & 0x7FFFFFFFFFFFFFFFULL;
+	float n = 0.0f;
+	float err = 0.0f;
+
+	if (mag <= 0x47EFFFFFE0000000ULL) {
+		n = (float)number;
+		err = (float)(number - (double)n);
+	} else if (mag <= 0x7FF0000000000000ULL) {
+		// |number| > FLT_MAX or ±Inf: pass ±Inf so float32_auto clamps to ±FLT_MAX.
+		uint32_t inf_bits = ((uint32_t)(bits >> 32) & 0x80000000U) | 0x7F800000U;
+		memcpy(&n, &inf_bits, sizeof(n));
+	}
+
 	buffer_append_float32_auto(buffer, n, index);
 	buffer_append_float32_auto(buffer, err, index);
 }
