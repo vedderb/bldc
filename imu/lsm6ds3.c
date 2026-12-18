@@ -30,7 +30,7 @@
  * This file drives two variants:
  *
  * LSM6DS3TR-C (most controllers)
- *   poll:
+ *   poll, at fs >= 800 Hz (LOW), 474 Hz (MEDIUM) or 346 Hz (HIGH):
  *     ODR: both 6.66 kHz
  *
  *     filter   accel               gyro
@@ -38,13 +38,13 @@
  *     MEDIUM   133 Hz (ODR/50)     237 Hz
  *     HIGH     67 Hz  (ODR/100)    173 Hz
  *
- *   DRDY:
- *     ODR: both fs
+ *   DRDY, and poll at a lower fs:
+ *     ODR: both fs (rounded up to the next ODR)
  *
- *     filter   accel               gyro (scales with ODR)
- *     LOW      fs/2 (<=400 Hz)     245-351 Hz
- *     MEDIUM   fs/4                195-237 Hz
- *     HIGH     fs/9                155-173 Hz
+ *     filter   accel               gyro (AN5130 table 11: ~ODR/3 up to 208 Hz, then)
+ *     LOW      fs/2 (<=400 Hz)     138 Hz at 416 Hz, 245-351 Hz above
+ *     MEDIUM   fs/4                131 Hz at 416 Hz, 195-237 Hz above
+ *     HIGH     fs/9                121 Hz at 416 Hz, 155-173 Hz above
  *
  * LSM6DS3 (legacy, not used on current hardware)
  *   poll:
@@ -95,6 +95,16 @@ static const struct { uint16_t hz; uint8_t code; } odr_ladder[] = {
 };
 #define ODR_LADDER_N (sizeof(odr_ladder) / sizeof(odr_ladder[0]))
 
+// Lowest poll rate at which the TR-C can oversample at 6.66 kHz: twice the higher of the accel
+// and gyro cutoffs there (see the table at the top).
+static uint16_t trc_oversample_min_rate_hz(IMU_FILTER filter) {
+	switch (filter) {
+	case IMU_FILTER_LOW: return 2 * 400;
+	case IMU_FILTER_MEDIUM: return 2 * 237;
+	default: return 2 * 173;
+	}
+}
+
 // Lowest ladder index whose ODR >= rate_hz, capped at max_hz.
 static uint8_t odr_index(uint16_t rate_hz, uint16_t max_hz) {
 	uint16_t target = rate_hz < max_hz ? rate_hz : max_hz;
@@ -136,11 +146,22 @@ static bool configure(imu_device_t *dev, IMU_FILTER filter, bool use_mag) {
 	// at its max ODR so the poll always reads the freshest sample; the TR-C gyro does the same,
 	// while the non-TR-C gyro has no separate filter (its bandwidth follows the ODR) and so
 	// tracks the sample rate instead of oversampling.
+	//
+	// The TR-C only oversamples when the poll rate is at least twice the 6.66 kHz cutoffs, as
+	// the gyro can't be filtered below 173 Hz there. Otherwise vibration above half the poll
+	// rate aliases into the samples, and near multiples of the poll rate into a gyro bias that
+	// makes the attitude drift. Below that rate, both sensors run at the sample rate as in DRDY
+	// mode, where the cutoffs are fractions of the ODR. The poll then occasionally skips or
+	// repeats a sample.
+	bool match_odr = dev->use_drdy ||
+			(is_trc && dev->sample_rate_hz < trc_oversample_min_rate_hz(filter));
 	uint8_t accel_odr, gyro_odr;
-	if (dev->use_drdy) {
+	if (match_odr) {
 		uint8_t idx = odr_index(dev->sample_rate_hz, gyro_max);
 		accel_odr = gyro_odr = odr_ladder[idx].code;
-		dev->sample_rate_hz = odr_ladder[idx].hz; // the quantized ODR is the real output rate
+		if (dev->use_drdy) {
+			dev->sample_rate_hz = odr_ladder[idx].hz; // the quantized ODR is the real output rate
+		}
 	} else {
 		accel_odr = gyro_odr = odr_ladder[ODR_LADDER_N - 1].code;
 		if (!is_trc) {
@@ -157,9 +178,9 @@ static bool configure(imu_device_t *dev, IMU_FILTER filter, bool use_mag) {
 	if (is_trc) {
 		// Always use accelerometer analog low-pass at 400Hz
 		regv |= LSM6DS3TRC_BW0_XL;
-		// In DRDY mode the accel runs at the sample rate, so anti-alias with the digital LPF1:
+		// When the accel runs at the sample rate, anti-alias with the digital LPF1:
 		// ODR/2 (LOW) or ODR/4 (MEDIUM). HIGH switches to LPF2 in CTRL8_XL below.
-		if (dev->use_drdy && filter == IMU_FILTER_MEDIUM) {
+		if (match_odr && filter == IMU_FILTER_MEDIUM) {
 			regv |= LSM6DS3TRC_LPF1_BW_SEL;
 		}
 	} else {
@@ -189,7 +210,7 @@ static bool configure(imu_device_t *dev, IMU_FILTER filter, bool use_mag) {
 		#define LSM6DS3TRC_HPCF_XL_ODR50 0x00
 		#define LSM6DS3TRC_HPCF_XL_ODR100 0x20
 		regv = 0;
-		if (dev->use_drdy) {
+		if (match_odr) {
 			// Accel at the sample rate: LOW/MEDIUM use LPF1 (ODR/2, ODR/4 set above); HIGH
 			// uses LPF2 at ODR/9 for a tighter cutoff.
 			if (filter == IMU_FILTER_HIGH) {
