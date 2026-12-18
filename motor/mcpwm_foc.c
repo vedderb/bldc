@@ -685,8 +685,7 @@ void mcpwm_foc_update_duty_norm(void) {
 
 	volatile motor_all_state_t *motor = get_motor_now();
 	motor->p_overmod_radius = foc_overmod_radius(fminf(motor->m_conf->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL), motor->m_conf->l_max_duty);
-	motor->p_duty_norm = TWO_BY_SQRT3 / motor->p_overmod_radius;
-	motor->p_duty_norm_lin = TWO_BY_SQRT3 / fminf(motor->m_conf->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL);
+	motor->p_duty_norm = TWO_BY_SQRT3 / fminf(motor->m_conf->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL);
 	motor->p_1dof_radius = foc_overmod_radius(motor->m_conf->foc_overmod_factor, motor->m_conf->l_max_duty);
 }
 
@@ -3666,9 +3665,12 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	if (motor_now->m_1dof.active) {
 		state_now->duty_now = SIGN(state_now->vq) * conf_now->l_max_duty;
 	} else {
+		// Scaled as max_duty is applied below l_max_duty, so that duty cycle control continues at the same
+		// voltage when it leaves the ramp-down controller, which runs at l_max_duty. Scaled by the radius
+		// instead, braking from high speed read about 0.65 of the duty cycle and then limited the voltage
+		// far below the back-EMF.
 		state_now->duty_now = SIGN(state_now->vq) *
-				NORM2_f(state_now->mod_d, state_now->mod_q) *
-				(fabsf(state_now->max_duty) < conf_now->l_max_duty ? motor_now->p_duty_norm_lin : motor_now->p_duty_norm);
+				fminf(NORM2_f(state_now->mod_d, state_now->mod_q) * motor_now->p_duty_norm, conf_now->l_max_duty);
 	}
 
 	float phase_for_speed_est = 0.0;

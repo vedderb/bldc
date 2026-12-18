@@ -461,8 +461,7 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	motor->p_v2_v3_inv_avg_half = (0.5 / motor->p_lq + 0.5 / motor->p_ld) * 0.9; // With the 0.9 we undo the adjustment from the detection
 	motor->m_observer_state.lambda_est = conf_now->foc_motor_flux_linkage;
 	motor->p_overmod_radius = foc_overmod_radius(fminf(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL), conf_now->l_max_duty);
-	motor->p_duty_norm = TWO_BY_SQRT3 / motor->p_overmod_radius;
-	motor->p_duty_norm_lin = TWO_BY_SQRT3 / fminf(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL);
+	motor->p_duty_norm = TWO_BY_SQRT3 / fminf(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL);
 	motor->p_1dof_radius = foc_overmod_radius(conf_now->foc_overmod_factor, conf_now->l_max_duty);
 	// Faster torque loops got unstable with the PWM delay in simulations
 	motor->p_1dof_bandwidth = fminf(0.3 * conf_now->foc_current_kp / conf_now->foc_motor_l, 1000.0);
