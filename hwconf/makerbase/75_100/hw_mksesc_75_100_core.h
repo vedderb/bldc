@@ -55,7 +55,6 @@
 #define PHASE_FILTER_PIN		9
 #define PHASE_FILTER_ON()		palSetPad(PHASE_FILTER_GPIO, PHASE_FILTER_PIN)
 #define PHASE_FILTER_OFF()		palClearPad(PHASE_FILTER_GPIO, PHASE_FILTER_PIN)
-#endif
 
 //MKSESC 75100 is also expected to add a current filter, 
 //but since it is low-test sampling, we set this configuration to off by default, 
@@ -63,7 +62,7 @@
 #define CURRENT_FILTER_GPIO		GPIOD
 //#define CURRENT_FILTER_ON()		palSetPad(CURRENT_FILTER_GPIO, 2)
 #define CURRENT_FILTER_OFF()    palClearPad(CURRENT_FILTER_GPIO, 2)
-
+#endif
 /*
  * ADC Vector
  *
@@ -207,7 +206,9 @@
 #define HW_ENC_TIM_CLK_EN()		RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM3, ENABLE)
 #define HW_ENC_EXTI_PORTSRC		EXTI_PortSourceGPIOC
 #define HW_ENC_EXTI_PINSRC		EXTI_PinSource8
+#define HW_ENC_EXTI_CH			EXTI9_5_IRQn
 #define HW_ENC_EXTI_LINE		EXTI_Line8
+#define HW_ENC_EXTI_ISR_VEC		EXTI9_5_IRQHandler
 #define HW_ENC_TIM_ISR_CH		TIM3_IRQn
 #define HW_ENC_TIM_ISR_VEC		TIM3_IRQHandler
 
@@ -243,7 +244,7 @@
 #define MCCONF_L_MIN_VOLTAGE			12.0	// Minimum input voltage
 #endif
 #ifndef MCCONF_L_MAX_VOLTAGE
-#define MCCONF_L_MAX_VOLTAGE			90.0	// Maximum input voltage
+#define MCCONF_L_MAX_VOLTAGE			72.0	// Maximum input voltage
 #endif
 #ifndef MCCONF_DEFAULT_MOTOR_TYPE
 #define MCCONF_DEFAULT_MOTOR_TYPE		MOTOR_TYPE_FOC
@@ -258,17 +259,17 @@
 #define MCCONF_FOC_SAMPLE_V0_V7			false	// Run control loop in both v0 and v7 (requires phase shunts)
 #endif
 #ifndef MCCONF_L_IN_CURRENT_MAX
-#define MCCONF_L_IN_CURRENT_MAX			100.0	// Input current limit in Amperes (Upper)
+#define MCCONF_L_IN_CURRENT_MAX			60.0	// Input current limit in Amperes (Upper)
 #endif
 #ifndef MCCONF_L_IN_CURRENT_MIN
-#define MCCONF_L_IN_CURRENT_MIN			-20.0	// Input current limit in Amperes (Lower)
+#define MCCONF_L_IN_CURRENT_MIN			-60.0	// Input current limit in Amperes (Lower)
 #endif
 
 // Setting limits
 #define HW_LIM_CURRENT			-120.0, 120.0 
 #define HW_LIM_CURRENT_IN		-120.0, 120.0 
-#define HW_LIM_CURRENT_ABS		0.0, 200 
-#define HW_LIM_VIN				6.0, 120.0 
+#define HW_LIM_CURRENT_ABS		0.0, 250 
+#define HW_LIM_VIN				11.0, 86.0 
 #define HW_LIM_ERPM				-200e3, 200e3 
 #define HW_LIM_DUTY_MIN			0.0, 0.1
 #define HW_LIM_DUTY_MAX			0.0, 0.99
