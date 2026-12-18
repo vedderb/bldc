@@ -1,0 +1,8 @@
+Compiled image tests, inline bytecode
+Expected fail: image_tests/test_fail.lisp
+Compiled functions: 113
+Tests passed: 80
+Expected failures: 1
+Unexpected failures: 0
+Tests with no compiled functions (not run): 1
+Tests lbmc could not parse (not run): 0
