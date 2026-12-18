@@ -169,6 +169,8 @@ typedef struct {
 	float m_iq_set;
 	float m_i_fw_set;
 	float m_i_fw_override;
+	float m_i_in_trim_max;
+	float m_i_in_trim_min;
 	float m_current_off_delay;
 	float m_openloop_speed;
 	float m_openloop_phase;

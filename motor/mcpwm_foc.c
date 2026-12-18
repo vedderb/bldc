@@ -3585,18 +3585,50 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		}
 
 		// Apply current limits
-		// TODO: Consider D axis current for the input current as well. Currently this is done using
-		// l_in_current_map_start in update_override_limits.
-		// The input current is iq * mod_q. Checking it against the limits before
-		// dividing by mod_q means that the division is only done when limiting.
-		if (fabsf(mod_q) > 0.001) {
-			const float i_in = iq_set_tmp * mod_q;
-			if (i_in > conf_now->lo_in_current_max) {
-				iq_set_tmp = conf_now->lo_in_current_max / mod_q;
-			} else if (i_in < conf_now->lo_in_current_min) {
-				iq_set_tmp = conf_now->lo_in_current_min / mod_q;
+
+		// Input current from the power balance of the targets:
+		// v_bus * i_in = 1.5 * (r * (id^2 + iq^2) + speed * iq * (lambda + (ld - lq) * id))
+		// Unlike iq * mod_q it includes the d axis, which is large with MTPA and field weakening. Using
+		// id * mod_d instead would close a loop through the modulation that oscillates when braking near
+		// the voltage limit. The trims correct the motor parameters from the measured input current.
+		const float r = conf_now->foc_motor_r;
+		const float p_d = r * SQ(id_set_tmp);
+		const float p_a = r * SQ(iq_set_tmp);
+		const float p_b = motor_now->m_speed_est_fast * iq_set_tmp *
+				(conf_now->foc_motor_flux_linkage + (motor_now->p_ld - motor_now->p_lq) * id_set_tmp);
+		const float p_in = p_d + p_a + p_b;
+		const float in_to_p = state_now->v_bus * (1.0 / 1.5);
+		const float p_max = (conf_now->lo_in_current_max + motor_now->m_i_in_trim_max) * in_to_p;
+		const float p_min = (conf_now->lo_in_current_min + motor_now->m_i_in_trim_min) * in_to_p;
+		const float trim_rate = 2.0 * M_PI * 2.0 * dt;
+
+		if (p_in > p_max || p_in < p_min) {
+			// iq is scaled by the smallest positive root of p_a * k^2 + p_b * k + c = 0, written so that it
+			// does not divide by p_a. Over the upper limit c < 0 and that is the only positive root, also
+			// when braking at low speed (p_b < 0), unless the d axis alone exceeds the limit. Over the lower
+			// limit p_b < 0 < c and both roots are positive.
+			const bool over_max = p_in > p_max;
+			const float c = p_d - (over_max ? p_max : p_min);
+			const float disc = SQ(p_b) - 4.0 * p_a * c;
+			float k = 0.0;
+			if (disc > 0.0 && !(over_max && c >= 0.0)) {
+				k = 2.0 * fabsf(c) / (sqrtf(disc) + (over_max ? p_b : -p_b));
+			}
+			utils_truncate_number(&k, 0.0, 1.0);
+			iq_set_tmp *= k;
+
+			// Not in 1-DOF, as the current controllers do not set the currents then
+			if (!motor_now->m_1dof.active) {
+				if (over_max) {
+					motor_now->m_i_in_trim_max += (conf_now->lo_in_current_max - state_now->i_bus) * trim_rate;
+				} else {
+					motor_now->m_i_in_trim_min += (conf_now->lo_in_current_min - state_now->i_bus) * trim_rate;
+				}
 			}
 		}
+
+		utils_truncate_number_abs(&motor_now->m_i_in_trim_max, 0.25 * fabsf(conf_now->lo_in_current_max));
+		utils_truncate_number_abs(&motor_now->m_i_in_trim_min, 0.25 * fabsf(conf_now->lo_in_current_min));
 
 		if (mod_q > 0.0) {
 			utils_truncate_number(&iq_set_tmp, conf_now->lo_current_min, conf_now->lo_current_max);
