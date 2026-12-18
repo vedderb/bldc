@@ -257,6 +257,7 @@ typedef struct {
 	float p_1dof_radius; // Same without the limit for the current controllers
 	float p_1dof_bandwidth;
 	float p_duty_norm;
+	float p_duty_norm_lin; // p_duty_norm below l_max_duty, see control_current
 	float p_fs;
 	float p_dt;
 	float p_out_delay; // Time from the current sample to the centre of the voltage computed from it

@@ -686,6 +686,7 @@ void mcpwm_foc_update_duty_norm(void) {
 	volatile motor_all_state_t *motor = get_motor_now();
 	motor->p_overmod_radius = foc_overmod_radius(fminf(motor->m_conf->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL), motor->m_conf->l_max_duty);
 	motor->p_duty_norm = TWO_BY_SQRT3 / motor->p_overmod_radius;
+	motor->p_duty_norm_lin = TWO_BY_SQRT3 / fminf(motor->m_conf->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL);
 	motor->p_1dof_radius = foc_overmod_radius(motor->m_conf->foc_overmod_factor, motor->m_conf->l_max_duty);
 }
 
@@ -3667,7 +3668,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	} else {
 		state_now->duty_now = SIGN(state_now->vq) *
 				NORM2_f(state_now->mod_d, state_now->mod_q) *
-				motor_now->p_duty_norm; // p_duty_norm = TWO_BY_SQRT3 / p_overmod_radius
+				(fabsf(state_now->max_duty) < conf_now->l_max_duty ? motor_now->p_duty_norm_lin : motor_now->p_duty_norm);
 	}
 
 	float phase_for_speed_est = 0.0;
@@ -4537,7 +4538,9 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	// Calculate the max length of the voltage space vector without overmodulation.
 	// Is simply 1/sqrt(3) * v_bus. See https://microchipdeveloper.com/mct5001:start. Adds margin with max_duty.
 	const float v_lin = ONE_BY_SQRT3 * max_duty * state_m->v_bus;
-	float max_v_mag = v_lin * motor->p_overmod_radius;
+	// The radius is for the hexagon at l_max_duty. Below that nothing is clipped, so the factor itself is the radius.
+	float max_v_mag = v_lin * (max_duty < conf_now->l_max_duty ?
+			fminf(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL) : motor->p_overmod_radius);
 
 	if (!foc_1dof_update(motor, dt, v_lin)) {
 		control_2dof(motor, dt, max_v_mag, Ierr_d, Ierr_q);
