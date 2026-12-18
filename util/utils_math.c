@@ -330,64 +330,35 @@ uint32_t utils_crc32c(uint8_t *data, uint32_t len) {
 }
 
 // HFI uses the DC term and the first two harmonics of 8, 16 or 32 samples.
-static __attribute__((noinline)) void fft_dc(const float *input, float *real, float *imag, int n) {
-	float sum = 0.0f;
-	for (int i = 0;i < n;i++) {
-		sum += input[i];
-	}
-	*real = sum / (float)n;
-	*imag = 0.0f;
-}
-
-// The second harmonic takes twice the stride through the same table.
-static void fft_bin(const float *input, float *real, float *imag, int n, unsigned int stride) {
+UTILS_COLD float utils_fft_bin(const volatile float *input, unsigned int n, unsigned int stride, float *imag) {
 	float re = 0.0f;
 	float im = 0.0f;
-	for (int i = 0;i < n;i++) {
-		unsigned int k = (i * stride) & 31;
-		re += input[i] * utils_tab_cos_32_1[k];
-		im -= input[i] * utils_tab_sin_32_1[k];
+	unsigned int k = 0;
+	for (unsigned int i = 0; i < n; i++) {
+		float x = input[i];
+		re += x * utils_tab_cos_32_1[k];
+		im -= x * utils_tab_sin_32_1[k];
+		k = (k + stride) & 31u;
 	}
-	float scale = 1.0f / (float)n;
-	*real = re * scale;
-	*imag = im * scale;
+	if (n) {
+		re /= (float)n;
+		im /= (float)n;
+	}
+	if (imag) {
+		*imag = im;
+	}
+	return re;
 }
 
-void utils_fft32_bin0(float *real_in, float *real, float *imag) {
-	fft_dc(real_in, real, imag, 32);
-}
-
-void utils_fft32_bin1(float *real_in, float *real, float *imag) {
-	fft_bin(real_in, real, imag, 32, 1);
-}
-
-void utils_fft32_bin2(float *real_in, float *real, float *imag) {
-	fft_bin(real_in, real, imag, 32, 2);
-}
-
-void utils_fft16_bin0(float *real_in, float *real, float *imag) {
-	fft_dc(real_in, real, imag, 16);
-}
-
-void utils_fft16_bin1(float *real_in, float *real, float *imag) {
-	fft_bin(real_in, real, imag, 16, 2);
-}
-
-void utils_fft16_bin2(float *real_in, float *real, float *imag) {
-	fft_bin(real_in, real, imag, 16, 4);
-}
-
-void utils_fft8_bin0(float *real_in, float *real, float *imag) {
-	fft_dc(real_in, real, imag, 8);
-}
-
-void utils_fft8_bin1(float *real_in, float *real, float *imag) {
-	fft_bin(real_in, real, imag, 8, 4);
-}
-
-void utils_fft8_bin2(float *real_in, float *real, float *imag) {
-	fft_bin(real_in, real, imag, 8, 8);
-}
+void utils_fft32_bin0(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 32, 0, imag); }
+void utils_fft32_bin1(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 32, 1, imag); }
+void utils_fft32_bin2(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 32, 2, imag); }
+void utils_fft16_bin0(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 16, 0, imag); }
+void utils_fft16_bin1(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 16, 2, imag); }
+void utils_fft16_bin2(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 16, 4, imag); }
+void utils_fft8_bin0(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 8, 0, imag); }
+void utils_fft8_bin1(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 8, 4, imag); }
+void utils_fft8_bin2(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 8, 8, imag); }
 
 // A mapping of a samsung 30q cell for % remaining capacity vs. voltage from
 // 4.2 to 3.2, note that the you lose 15% of the 3Ah rated capacity in this range
@@ -419,26 +390,11 @@ uint16_t utils_median_filter_uint16_run(uint16_t *buffer,
 	return buffer_sorted[filter_len / 2];
 }
 
-const float utils_tab_sin_32_1[] = {
+// Quarter-wave-extended 32-point sine table so utils_tab_cos_32_1
+// (utils_tab_sin_32_1 + 8) indexes 0..31 without wrapping.
+const float utils_tab_sin_32_1[40] = {
 	0.000000, 0.195090, 0.382683, 0.555570, 0.707107, 0.831470, 0.923880, 0.980785,
 	1.000000, 0.980785, 0.923880, 0.831470, 0.707107, 0.555570, 0.382683, 0.195090,
 	0.000000, -0.195090, -0.382683, -0.555570, -0.707107, -0.831470, -0.923880, -0.980785,
-	-1.000000, -0.980785, -0.923880, -0.831470, -0.707107, -0.555570, -0.382683, -0.195090};
-
-const float utils_tab_sin_32_2[] = {
-	0.000000, 0.382683, 0.707107, 0.923880, 1.000000, 0.923880, 0.707107, 0.382683,
-	0.000000, -0.382683, -0.707107, -0.923880, -1.000000, -0.923880, -0.707107, -0.382683,
-	-0.000000, 0.382683, 0.707107, 0.923880, 1.000000, 0.923880, 0.707107, 0.382683,
-	0.000000, -0.382683, -0.707107, -0.923880, -1.000000, -0.923880, -0.707107, -0.382683};
-
-const float utils_tab_cos_32_1[] = {
-	1.000000, 0.980785, 0.923880, 0.831470, 0.707107, 0.555570, 0.382683, 0.195090,
-	0.000000, -0.195090, -0.382683, -0.555570, -0.707107, -0.831470, -0.923880, -0.980785,
 	-1.000000, -0.980785, -0.923880, -0.831470, -0.707107, -0.555570, -0.382683, -0.195090,
-	-0.000000, 0.195090, 0.382683, 0.555570, 0.707107, 0.831470, 0.923880, 0.980785};
-
-const float utils_tab_cos_32_2[] = {
-	1.000000, 0.923880, 0.707107, 0.382683, 0.000000, -0.382683, -0.707107, -0.923880,
-	-1.000000, -0.923880, -0.707107, -0.382683, -0.000000, 0.382683, 0.707107, 0.923880,
-	1.000000, 0.923880, 0.707107, 0.382683, 0.000000, -0.382683, -0.707107, -0.923880,
-	-1.000000, -0.923880, -0.707107, -0.382683, -0.000000, 0.382683, 0.707107, 0.923880};
+	0.000000, 0.195090, 0.382683, 0.555570, 0.707107, 0.831470, 0.923880, 0.980785};

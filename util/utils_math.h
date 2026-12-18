@@ -40,6 +40,7 @@ bool utils_saturate_vector_2d_call(float *x, float *y, float max);
 void utils_byte_to_binary(int x, char *b);
 float utils_throttle_curve(float val, float curve_acc, float curve_brake, int mode);
 uint32_t utils_crc32c(uint8_t *data, uint32_t len);
+float utils_fft_bin(const volatile float *input, unsigned int n, unsigned int stride, float *imag);
 void utils_fft32_bin0(float *real_in, float *real, float *imag);
 void utils_fft32_bin1(float *real_in, float *real, float *imag);
 void utils_fft32_bin2(float *real_in, float *real, float *imag);
@@ -99,10 +100,8 @@ uint16_t utils_median_filter_uint16_run(uint16_t *buffer,
 #define ONE_BY_SQRT2			(0.7071067811865475)
 
 // Tables
-extern const float utils_tab_sin_32_1[];
-extern const float utils_tab_sin_32_2[];
-extern const float utils_tab_cos_32_1[];
-extern const float utils_tab_cos_32_2[];
+extern const float utils_tab_sin_32_1[40];
+#define utils_tab_cos_32_1 (utils_tab_sin_32_1 + 8)
 
 // Inline functions
 static inline void utils_step_towards(float *value, float goal, float step) {
