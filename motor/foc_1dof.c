@@ -48,6 +48,7 @@ static void start(foc_1dof_state *st, float vd, float vq, float id, float iq, fl
 	st->i_trim = 0.0;
 	st->i_abs_filter = sqrtf(SQ(id) + SQ(iq));
 	st->i_hp = 0.0;
+	st->i_damp = 0.0;
 	float s, c;
 	utils_fast_sincos_better(st->delta, &s, &c);
 	const float v = sqrtf(SQ(vd) + SQ(vq));
@@ -184,7 +185,11 @@ static void run(motor_all_state_t *motor, float dt, float torque_set, float v_fu
 	const float w_hp = MAX(0.35 * fabsf(speed), r / ld);
 	st->i_hp = (st->i_hp + i_proj - st->i_proj_last) / (1.0 + w_hp * dt);
 	st->i_proj_last = i_proj;
-	float damp = s_w * conf->foc_1dof_damping * ld * inv_psi_eff * st->i_hp;
+	// Low-passed, as with overmodulation the current has a harmonic at six times the electrical frequency,
+	// which comes back delayed through the damping. That gives a mean torque that can hold the speed above
+	// the field weakening limit.
+	st->i_damp += MIN(1.0, 3.0 * fabsf(speed) * dt) * (st->i_hp - st->i_damp);
+	float damp = s_w * conf->foc_1dof_damping * ld * inv_psi_eff * st->i_damp;
 	utils_truncate_number_abs(&damp, 0.2);
 	st->delta_out = st->delta + damp;
 

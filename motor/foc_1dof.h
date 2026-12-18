@@ -37,6 +37,7 @@ typedef struct {
 	float i_trim; // Reduction of the limit from the current limit
 	float i_abs_filter;
 	float i_hp; // High-passed current in the direction the voltage moves with delta
+	float i_damp; // i_hp low-passed
 	float i_proj_last;
 	float torque_est; // Normalized, torque / (1.5 * pole pairs)
 	float vd_last; // Fundamental voltage of the last output, which is the one applied now
