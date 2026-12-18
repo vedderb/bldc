@@ -1,0 +1,7 @@
+Compiled tests, split output (.lisp + .lbc)
+Compiled functions: 452
+Tests passed: 127
+Expected failures: 0
+Unexpected failures: 0
+Tests with no compiled functions (not run): 122
+Tests lbmc could not parse (not run): 0

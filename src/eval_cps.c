@@ -1922,10 +1922,17 @@ static void eval_symbol(eval_context_t *ctx) {
     if (!dynamic_load_callback(sym_str, &code_str)) {
       ERROR_AT_CTX(ENC_SYM_NOT_FOUND, ctx->curr_exp);
     }
-    lbm_value *sptr = stack_reserve(ctx, 3);
+    // The loaded code is read by a reader of its own, which resets the
+    // reader flags and the reader stream. Restore them before resuming,
+    // so that the enclosing reader's flags (such as CONST in a
+    // @const-start block) still apply to the rest of the expression.
+    lbm_value *sptr = stack_reserve(ctx, 6);
     sptr[0] = ctx->curr_exp;
     sptr[1] = ctx->curr_env;
     sptr[2] = RESUME;
+    sptr[3] = ctx->reader_stream;
+    sptr[4] = lbm_enc_u(ctx->flags);
+    sptr[5] = POP_READER_FLAGS;
 
     lbm_value chan = ENC_SYM_NIL;
 #ifdef LBM_ALWAYS_GC
