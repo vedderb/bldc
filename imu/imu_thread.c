@@ -217,6 +217,9 @@ static THD_FUNCTION(thread_func, arg) {
 			}
 			// Always yield at least a tick so a lightweight on_read_fail can't busy-spin.
 			chThdSleep(1);
+			if (!m_drdy_active) {
+				deadline = chVTGetSystemTimeX();
+			}
 			continue;
 		}
 
