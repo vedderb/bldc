@@ -97,8 +97,8 @@ typedef struct {
 	float x1;
 	float x2;
 	float lambda_est;
-	float i_alpha_last;
-	float i_beta_last;
+	float l_ia_last; // L * i_alpha of the last update, as L changes with saliency and saturation
+	float l_ib_last;
 } observer_state;
 
 #define MC_AUDIO_CHANNELS	4
@@ -543,8 +543,11 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 		// rearrangements in place of the original names I have chosen, and credit
 		// to David Molony as the original author must be noted.
 
-		x1 += (v_alpha - R_ia) * dt - L * (i_alpha - state->i_alpha_last);
-		x2 += (v_beta - R_ib) * dt - L * (i_beta - state->i_beta_last);
+		// The change of L * i, so that x stays the flux minus L * i when L changes. With
+		// L * (i - i_last) the changes of L are summed up, which near six-step, where the
+		// current angle that sets L swings with the harmonics, gives a large angle error.
+		x1 += (v_alpha - R_ia) * dt - (L_ia - state->l_ia_last);
+		x2 += (v_beta - R_ib) * dt - (L_ib - state->l_ib_last);
 
 		if (conf_now->foc_observer_type == FOC_OBSERVER_MXLEMMING_LAMBDA_COMP) {
 			float err = SQ(state->lambda_est) - (SQ(x1) + SQ(x2));
@@ -617,8 +620,8 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 		break;
 	}
 
-	state->i_alpha_last = i_alpha;
-	state->i_beta_last = i_beta;
+	state->l_ia_last = L * i_alpha;
+	state->l_ib_last = L * i_beta;
 
 	UTILS_NAN_ZERO(x1);
 	UTILS_NAN_ZERO(x2);
