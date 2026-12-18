@@ -4842,22 +4842,23 @@ static THD_FUNCTION(timer_thread, arg) {
 
 static void hfi_update(volatile motor_all_state_t *motor, float dt) {
 	(void)dt;
+	const mc_configuration *conf_now = motor->m_conf;
 	float rpm_abs = fabsf(RADPS2RPM_f(motor->m_speed_est_fast));
 
-	if (rpm_abs > motor->m_conf->foc_sl_erpm_hfi) {
+	if (rpm_abs > conf_now->foc_sl_erpm_hfi) {
 		motor->m_hfi.angle = motor->m_phase_now_observer;
 		motor->m_hfi.double_integrator = -motor->m_speed_est_fast;
 	}
 
 	if (motor->m_hfi.ready) {
-		bool est_done = motor->m_hfi.est_done_cnt >= motor->m_conf->foc_hfi_start_samples;
+		bool est_done = motor->m_hfi.est_done_cnt >= conf_now->foc_hfi_start_samples;
 
-		if ((motor->m_conf->foc_sensor_mode == FOC_SENSOR_MODE_HFI_V4 ||
-				motor->m_conf->foc_sensor_mode == FOC_SENSOR_MODE_HFI_V5) &&
+		if ((conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_V4 ||
+				conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_V5) &&
 				est_done) {
 			// Nothing done here, the update is done in the interrupt.
-		} else if ((motor->m_conf->foc_sensor_mode == FOC_SENSOR_MODE_HFI_V2 ||
-				motor->m_conf->foc_sensor_mode == FOC_SENSOR_MODE_HFI_V3) &&
+		} else if ((conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_V2 ||
+				conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_V3) &&
 				est_done) {
 			// Nothing done here, the update is done in the interrupt.
 
@@ -4880,56 +4881,68 @@ static void hfi_update(volatile motor_all_state_t *motor, float dt) {
 			motor->m_hfi_plot_sample++;
 #endif
 		} else {
-			if (motor->m_conf->foc_hfi_amb_mode == FOC_AMB_MODE_SIX_VECTOR || est_done) {
-				float real_bin1, imag_bin1, real_bin2, imag_bin2;
+			if (conf_now->foc_hfi_amb_mode == FOC_AMB_MODE_SIX_VECTOR || est_done) {
+				float real_bin0, imag_bin0, real_bin1, imag_bin1, real_bin2, imag_bin2;
+				motor->m_hfi.fft_bin0_func((float*)motor->m_hfi.buffer, &real_bin0, &imag_bin0);
 				motor->m_hfi.fft_bin1_func((float*)motor->m_hfi.buffer, &real_bin1, &imag_bin1);
 				motor->m_hfi.fft_bin2_func((float*)motor->m_hfi.buffer, &real_bin2, &imag_bin2);
 
+				float mag_eps = fabsf(real_bin0) * 1e-5f + 1e-12f;
 				float mag_bin_1 = NORM2_f(imag_bin1, real_bin1);
-				float angle_bin_1 = -utils_fast_atan2(imag_bin1, real_bin1);
-
-				//float mag_bin_2 = NORM2_f(imag_bin2, real_bin2);
-				float angle_bin_2 = -utils_fast_atan2(imag_bin2, real_bin2) / 2.0;
-
-				// Assuming this thread is much faster than it takes to fill the HFI buffer completely,
-				// we should lag 1/2 HFI buffer behind in phase. Compensate for that here.
-				float dt_sw;
-				if (motor->m_conf->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
-					dt_sw = 1.0 / motor->m_conf->foc_f_zv;
-				} else {
-					dt_sw = 1.0 / (motor->m_conf->foc_f_zv / 2.0);
-				}
-				angle_bin_2 += motor->m_pll_speed * ((float)motor->m_hfi.samples / 2.0) * dt_sw;
-
-				if (fabsf(utils_angle_difference_rad(angle_bin_2 + M_PI, motor->m_hfi.angle)) <
-						fabsf(utils_angle_difference_rad(angle_bin_2, motor->m_hfi.angle))) {
-					angle_bin_2 += M_PI;
+				bool bin1_ok = mag_bin_1 > mag_eps;
+				float angle_bin_1 = 0.0f;
+				if (bin1_ok) {
+					angle_bin_1 = -utils_fast_atan2(imag_bin1, real_bin1);
 				}
 
-				if (motor->m_hfi.est_done_cnt < motor->m_conf->foc_hfi_start_samples) {
-					motor->m_hfi.est_done_cnt++;
+				float mag_bin_2 = NORM2_f(imag_bin2, real_bin2);
+				if (mag_bin_2 > mag_eps) {
+					float angle_bin_2 = -utils_fast_atan2(imag_bin2, real_bin2) / 2.0f;
 
-					if (fabsf(utils_angle_difference_rad(angle_bin_2, angle_bin_1)) > (M_PI / 2.0)) {
-						motor->m_hfi.flip_cnt++;
+					// Assuming this thread is much faster than it takes to fill the HFI buffer completely,
+					// we should lag 1/2 HFI buffer behind in phase. Compensate for that here.
+					float dt_sw;
+					if (conf_now->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
+						dt_sw = 1.0f / conf_now->foc_f_zv;
+					} else {
+						dt_sw = 1.0f / (conf_now->foc_f_zv / 2.0f);
 					}
-				}
+					angle_bin_2 += motor->m_pll_speed * ((float)motor->m_hfi.samples / 2.0f) * dt_sw;
 
-				if (motor->m_hfi.est_done_cnt >= motor->m_conf->foc_hfi_start_samples) {
-					if (motor->m_hfi.flip_cnt >= (motor->m_conf->foc_hfi_start_samples / 2)) {
+					if (fabsf(utils_angle_difference_rad(angle_bin_2 + M_PI, motor->m_hfi.angle)) <
+							fabsf(utils_angle_difference_rad(angle_bin_2, motor->m_hfi.angle))) {
 						angle_bin_2 += M_PI;
 					}
-					motor->m_hfi.flip_cnt = 0;
 
-					if (motor->m_conf->foc_sensor_mode == FOC_SENSOR_MODE_HFI_START) {
-						float s, c;
-						utils_fast_sincos_better(angle_bin_2, &s, &c);
-						motor->m_observer_state.x1 = c * motor->m_conf->foc_motor_flux_linkage;
-						motor->m_observer_state.x2 = s * motor->m_conf->foc_motor_flux_linkage;
+					if (motor->m_hfi.est_done_cnt < conf_now->foc_hfi_start_samples) {
+						motor->m_hfi.est_done_cnt++;
+
+						if (bin1_ok) {
+							if (fabsf(utils_angle_difference_rad(angle_bin_2, angle_bin_1)) > (M_PI / 2.0f)) {
+								motor->m_hfi.flip_cnt++;
+							} else {
+								motor->m_hfi.flip_cnt--;
+							}
+						}
 					}
-				}
 
-				motor->m_hfi.angle = angle_bin_2;
-				utils_norm_angle_rad((float*)&motor->m_hfi.angle);
+					if (motor->m_hfi.est_done_cnt >= conf_now->foc_hfi_start_samples) {
+						if (motor->m_hfi.flip_cnt > 0) {
+							angle_bin_2 += M_PI;
+						}
+						motor->m_hfi.flip_cnt = 0;
+
+						if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_START) {
+							float s, c;
+							utils_fast_sincos_better(angle_bin_2, &s, &c);
+							motor->m_observer_state.x1 = c * conf_now->foc_motor_flux_linkage;
+							motor->m_observer_state.x2 = s * conf_now->foc_motor_flux_linkage;
+						}
+					}
+
+					motor->m_hfi.angle = angle_bin_2;
+					utils_norm_angle_rad((float*)&motor->m_hfi.angle);
+				}
 
 				// As angle_bin_1 is based on saturation, it is only accurate when the motor current is low. It
 				// might be possible to compensate for that, which would allow HFI on non-salient motors.
@@ -4942,8 +4955,6 @@ static void hfi_update(volatile motor_all_state_t *motor, float dt) {
 					if (hfi_plot_div >= 8) {
 						hfi_plot_div = 0;
 
-						float real_bin0, imag_bin0;
-						motor->m_hfi.fft_bin0_func((float*)motor->m_hfi.buffer, &real_bin0, &imag_bin0);
 						float offset = real_bin0;
 						float amplitude = NORM2_f(real_bin2, imag_bin2) * 2.0;
 						float Ld_est = 1.0 / (offset + amplitude);
@@ -6554,7 +6565,7 @@ static void hfi_inject_v1(motor_all_state_t *motor, float hfi_voltage, float hfi
 
 		hfi->buffer_current[hfi->ind] = di;
 
-		if (di > 0.01) {
+		if (di > 0.01f && hfi_voltage > 0.0f) {
 			// Inverse of the inductance. This is what is needed for the FFT, not the inductance itself:
 			// the measurement has a dc offset, which leaks into other bins when the inverse is taken first.
 			hfi->buffer[hfi->ind] = (conf_now->foc_f_zv * di) / hfi_voltage;
