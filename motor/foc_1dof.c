@@ -155,9 +155,12 @@ static void run(motor_all_state_t *motor, float dt, float torque_set, float v_fu
 	const float i_max = fabsf(utils_max_abs(conf->lo_current_max, conf->lo_current_min));
 	st->i_abs_filter += MIN(1.0, bw * dt) * (state_m->i_abs - st->i_abs_filter);
 	// The field weakening current beyond MTPA is limited as with the current controllers, as
-	// otherwise the speed would rise until the current limit without load.
-	const float id_min = st->id_set - conf->foc_fw_current_max;
-	const float i_err = MAX(st->i_abs_filter - i_max, id_min - state_m->id_filter);
+	// otherwise the speed would rise until the current limit without load. Only when motoring, as
+	// any torque at the voltage limit needs more negative id, so braking would be blocked otherwise.
+	float i_err = st->i_abs_filter - i_max;
+	if (torque_set * speed > 0.0) {
+		i_err = MAX(i_err, st->id_set - conf->foc_fw_current_max - state_m->id_filter);
+	}
 	st->i_trim += k_current * i_err * dt;
 	// Keep the limit just above delta, as otherwise the trim has to wind through the gap from the MTPV angle
 	// before limiting anything. That gap is large on motors that reach the current limit far below MTPV.
