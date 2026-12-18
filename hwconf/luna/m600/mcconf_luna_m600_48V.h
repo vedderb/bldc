@@ -27,12 +27,6 @@
 // Battery Current Max Regen
 #define MCCONF_L_IN_CURRENT_MIN -20
 
-// Input Current Limit Map Start
-#define MCCONF_L_IN_CURRENT_MAP_START 1
-
-// Input Current Map Filter
-#define MCCONF_L_IN_CURRENT_MAP_FILTER 0.005
-
 // Absolute Maximum Current
 #define MCCONF_L_MAX_ABS_CURRENT 200
 

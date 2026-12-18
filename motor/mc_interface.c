@@ -100,7 +100,6 @@ typedef struct {
 	float m_input_voltage_filtered;
 	float m_input_voltage_filtered_slower;
 	float m_temp_override;
-	float m_i_in_filter;
 	float m_i_in_sign_filter;
 
 	// Backup data counters
@@ -2020,9 +2019,6 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 
 	FOC_PROFILE_LINE_FINE()
 
-	// Additional input current filter for the mapped current limit
-	ema_step(&motor->m_i_in_filter, current_in_filtered, motor->m_conf.l_in_current_map_filter);
-
 	if (state == MC_STATE_RUNNING) {
 		motor->m_cycles_running++;
 	} else {
@@ -2586,25 +2582,6 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 	conf->lo_in_current_max = utils_min_abs(l_in_current_max_tmp, lo_in_max);
 	conf->lo_in_current_min = utils_min_abs(l_in_current_min_tmp, lo_in_min);
 
-	// Limit iq based on the measured input current, as a backup for the limit in the fast current loop that
-	// depends on the motor parameters. Note that iq is updated recursively depending on the resulting input
-	// current from id and iq.
-
-	// 1-DOF control limits the input current itself, and this would reduce its current limit while
-	// it holds the input current at its limit.
-	float lo_max_i_in = l_current_max_tmp;
-	if (motor->m_i_in_filter > 0.0 && conf->l_in_current_map_start < 0.98 && !one_dof_active) {
-		float frac = motor->m_i_in_filter / conf->lo_in_current_max;
-		if (frac > conf->l_in_current_map_start) {
-			lo_max_i_in = utils_map(frac, conf->l_in_current_map_start,
-					1.0, l_current_max_tmp, 0.0);
-		}
-
-		if (lo_max_i_in < 0.0) {
-			lo_max_i_in = 0.0;
-		}
-	}
-
 	float lo_max = utils_min_abs(lo_max_mos, lo_max_mot);
 	float lo_min = utils_min_abs(lo_min_mos, lo_min_mot);
 
@@ -2614,7 +2591,6 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 	lo_max = utils_min_abs(lo_max, lo_fet_temp_accel);
 	lo_max = utils_min_abs(lo_max, lo_motor_temp_accel);
 	lo_max = utils_min_abs(lo_max, lo_max_duty);
-	lo_max = utils_min_abs(lo_max, lo_max_i_in);
 
 	if (lo_max < conf->cc_min_current) {
 		lo_max = conf->cc_min_current;

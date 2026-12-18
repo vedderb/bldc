@@ -292,13 +292,6 @@
 #ifndef MCCONF_L_IN_CURRENT_MIN
 #define MCCONF_L_IN_CURRENT_MIN			-20.0	
 #endif
-// Battery current soft rolloff - prevents hard cutoff when hitting limit
-#ifndef MCCONF_L_IN_CURRENT_MAP_START
-#define MCCONF_L_IN_CURRENT_MAP_START	0.90	// Start limiting at 90% of battery limit
-#endif
-#ifndef MCCONF_L_IN_CURRENT_MAP_FILTER
-#define MCCONF_L_IN_CURRENT_MAP_FILTER	0.003	// Moderate filtering
-#endif
 #ifndef MCCONF_L_LIM_TEMP_FET_START
 #define MCCONF_L_LIM_TEMP_FET_START		80.0
 #endif
