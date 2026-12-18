@@ -226,10 +226,11 @@ static __attribute__((noinline)) bool update(motor_all_state_t *motor, float dt,
 	const float v_fund_cc = v_lin * MIN(overmod, FOC_OVERMOD_MAX_CURRENT_CTRL);
 
 	// The flux estimate divides by the speed, and at low back-EMF there is voltage left anyway.
-	// The duty cycle modes set the voltage directly.
+	// The duty cycle modes set the voltage directly. Braking and speed control below their minimum
+	// speed set the voltage to 0, where the model would divide by it.
 	const mc_control_mode mode = motor->m_control_mode;
 	const bool allowed = conf->foc_1dof_mode != FOC_1DOF_MODE_OFF && !motor->m_cc_was_hfi &&
-			!motor->m_phase_override && fabsf(speed) * conf->foc_motor_flux_linkage > 0.5 * v_lin &&
+			!motor->m_phase_override && v_lin > 0.0 && fabsf(speed) * conf->foc_motor_flux_linkage > 0.5 * v_lin &&
 			(mode == CONTROL_MODE_CURRENT || mode == CONTROL_MODE_CURRENT_BRAKE ||
 					mode == CONTROL_MODE_SPEED || mode == CONTROL_MODE_POS);
 
@@ -272,7 +273,7 @@ static __attribute__((noinline)) bool update(motor_all_state_t *motor, float dt,
 
 	if (st->active) {
 		st->cnt = (!allowed || v_mtpa_sq < SQ(0.95 * v_fund_cc)) ? st->cnt + 1 : 0;
-		if (st->cnt >= 8) {
+		if (st->cnt >= 8 || v_lin <= 0.0) {
 			// The current controllers continue from the last voltage angle
 			float s, c;
 			utils_fast_sincos_better(st->delta_out + out_lag(motor), &s, &c);
