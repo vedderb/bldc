@@ -239,7 +239,7 @@ static THD_FUNCTION(thread_func, arg) {
 
 		// An edge stamp can be older than the previous iteration's timeout-fallback stamp
 		// (edge fired right after the timeout expired), keep dt from wrapping to negative.
-		if ((int32_t)(ts - last_ts) <= 0) {
+		if (!first_sample && (int32_t)(ts - last_ts) <= 0) {
 			ts = timer_time_now();
 		}
 
