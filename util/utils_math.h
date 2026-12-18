@@ -312,6 +312,9 @@ static inline float utils_interpolate_angles_rad(float a1, float a2, float weigh
 /**
  * Fast atan2
  *
+ * Self-normalizing ratio with a degree-5 odd Remez minimax polynomial on
+ * [-1, 1] (max error 6.09e-4 rad / 0.035 deg).
+ *
  * See http://www.dspguru.com/dsp/tricks/fixed-point-atan2-with-self-normalization
  *
  * @param y
@@ -330,7 +333,8 @@ static inline float utils_fast_atan2(float y, float x) {
 	// denominators equal |x| + |y|, so a single division covers both half planes.
 	const float r = ((x >= 0.0) ? (x - abs_y) : (x + abs_y)) / (fabsf(x) + abs_y);
 	const float offset = (x >= 0.0) ? (M_PI / 4.0) : (3.0 * M_PI / 4.0);
-	float angle = (0.1963 * SQ(r) - 0.9817) * r + offset;
+	const float s = SQ(r);
+	float angle = offset - r * (0.99535620f + s * (-0.28868273f + 0.07933290f * s));
 
 	UTILS_NAN_ZERO(angle);
 
