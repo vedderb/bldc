@@ -301,7 +301,7 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 void foc_run_fw(motor_all_state_t *motor, float dt);
 void foc_precalc_values(motor_all_state_t *motor);
 float foc_overmod_radius(float fund, float max_duty);
-bool foc_1dof_update(motor_all_state_t *motor, float dt, float max_v_mag);
+bool foc_1dof_update(motor_all_state_t *motor, float dt, float v_lin);
 void foc_precalc_live_values(motor_all_state_t *motor);
 void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
 

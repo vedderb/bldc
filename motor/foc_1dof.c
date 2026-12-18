@@ -65,7 +65,7 @@ static void start(foc_1dof_state *st, float vd, float vq, float id, float iq, fl
  * One step of the 1-DOF controller. torque_set is the torque divided by 1.5 * pole pairs, v_fund
  * the fundamental voltage that is applied and v_out the request, which is larger with overmodulation.
  */
-static void run(motor_all_state_t *motor, float dt, float torque_set, float v_fund, float v_out) {
+static void run(motor_all_state_t *motor, float dt, float torque_set, float v_fund, float v_out, float inv_speed) {
 	foc_1dof_state *st = &motor->m_1dof;
 	motor_state_t *state_m = &motor->m_motor_state;
 	const mc_configuration *conf = motor->m_conf;
@@ -77,7 +77,6 @@ static void run(motor_all_state_t *motor, float dt, float torque_set, float v_fu
 	const float iq = state_m->iq;
 	const float speed = motor->m_speed_est_fast;
 	const float s_w = SIGN(speed);
-	const float inv_speed = 1.0 / speed;
 	const float psi_eff = v_fund * fabsf(inv_speed);
 	const float inv_psi_eff = 1.0 / psi_eff;
 
@@ -94,7 +93,7 @@ static void run(motor_all_state_t *motor, float dt, float torque_set, float v_fu
 	// Gains from the slope of the torque and the current over delta near delta = 0. The
 	// bandwidth must stay well below the stator resonance at the electrical frequency.
 	const float bw = MIN(motor->p_1dof_bandwidth, 0.2 * fabsf(speed));
-	const float k_slope = lq * inv_psi_eff / lambda;
+	const float k_slope = lq * inv_psi_eff * motor->p_flux_linkage_inv;
 	const float k_torque = bw * k_slope;
 	// Half the bandwidth, as saturation lowers lq at the current limit and raises the gain of this loop.
 	const float k_current = 0.5 * bw * lq * inv_psi_eff;
@@ -113,7 +112,7 @@ static void run(motor_all_state_t *motor, float dt, float torque_set, float v_fu
 	case FOC_1DOF_MODE_MTPV_FLUX:
 		// Slope of the torque over the flux angle, which is delta. Zero at MTPV.
 		if (st->at_limit) {
-			const float slope = SQ(psi_d) / lq + SQ(psi_q) / ld - (psi_d * id + psi_q * iq);
+			const float slope = (SQ(psi_d) * ld + SQ(psi_q) * lq) / (ld * lq) - (psi_d * id + psi_q * iq);
 			st->lim_trim += 0.2 * k_torque * slope * dt;
 		}
 		break;
@@ -154,7 +153,7 @@ static void run(motor_all_state_t *motor, float dt, float torque_set, float v_fu
 	// Measured current, so that the limit does not depend on the angle estimate or saturation.
 	// Filtered, as reacting to the oscillation of the current at the electrical frequency excites it.
 	const float i_max = fabsf(utils_max_abs(conf->lo_current_max, conf->lo_current_min));
-	st->i_abs_filter += MIN(1.0, bw * dt) * (sqrtf(SQ(id) + SQ(iq)) - st->i_abs_filter);
+	st->i_abs_filter += MIN(1.0, bw * dt) * (state_m->i_abs - st->i_abs_filter);
 	// The field weakening current beyond MTPA is limited as with the current controllers, as
 	// otherwise the speed would rise until the current limit without load.
 	const float id_min = st->id_set - conf->foc_fw_current_max;
@@ -165,7 +164,7 @@ static void run(motor_all_state_t *motor, float dt, float torque_set, float v_fu
 	utils_truncate_number(&st->i_trim, MAX(0.0, lim - fabsf(st->delta) - 0.05), lim);
 	// Proportional part, as without load the limit acts through the speed of the motor, which makes the
 	// integral alone oscillate. Limited, as large steps at the late exit with saturation give current peaks.
-	float i_prop = k_current * i_err / bw;
+	float i_prop = 0.5 * lq * inv_psi_eff * i_err;
 	utils_truncate_number(&i_prop, 0.0, 0.05);
 	lim -= st->i_trim + i_prop;
 
@@ -186,9 +185,14 @@ static void run(motor_all_state_t *motor, float dt, float torque_set, float v_fu
 	utils_truncate_number_abs(&damp, 0.2);
 	st->delta_out = st->delta + damp;
 
-	utils_fast_sincos_better(st->delta_out, &s, &c);
-	st->vd_last = -s_w * v_fund * s;
-	st->vq_last = s_w * v_fund * c;
+	// Rotated by damp with a series instead of another sincos, which is accurate to 1e-4 up to the clamp
+	const float damp_sq = SQ(damp);
+	const float c_damp = 1.0 - 0.5 * damp_sq;
+	const float s_damp = damp * (1.0 - damp_sq * (1.0 / 6.0));
+	const float s_out = s * c_damp + c * s_damp;
+	const float c_out = c * c_damp - s * s_damp;
+	st->vd_last = -s_w * v_fund * s_out;
+	st->vq_last = s_w * v_fund * c_out;
 
 	// Rotated by the lag with a series instead of another sincos. The error is below 0.1 % up to
 	// 0.7 rad, which is 100k ERPM at 15 kHz.
@@ -196,21 +200,21 @@ static void run(motor_all_state_t *motor, float dt, float torque_set, float v_fu
 	const float lag_sq = SQ(lag);
 	const float c_lag = 1.0 - 0.5 * lag_sq * (1.0 - lag_sq * (1.0 / 12.0));
 	const float s_lag = lag * (1.0 - lag_sq * (1.0 / 6.0));
-	state_m->vd = -s_w * v_out * (s * c_lag + c * s_lag);
-	state_m->vq = s_w * v_out * (c * c_lag - s * s_lag);
+	state_m->vd = -s_w * v_out * (s_out * c_lag + c_out * s_lag);
+	state_m->vq = s_w * v_out * (c_out * c_lag - s_out * s_lag);
 }
 
 // In flash, as the code is too large for the RAM that is left. It only runs with a 1-DOF mode
 // selected, so the control loop is slower only then.
-static __attribute__((noinline)) bool update(motor_all_state_t *motor, float dt, float max_v_mag) {
+static __attribute__((noinline)) bool update(motor_all_state_t *motor, float dt, float v_lin) {
 	foc_1dof_state *st = &motor->m_1dof;
 	motor_state_t *state_m = &motor->m_motor_state;
 	const mc_configuration *conf = motor->m_conf;
 
 	const float speed = motor->m_speed_est_fast;
 	const float overmod = MAX(conf->foc_overmod_factor, 1.0);
-	const float v_lin = max_v_mag / motor->p_overmod_radius;
-	// max_v_mag is the request of the current controllers, which is clipped with overmodulation
+	// max_v_mag is the limit of the current controllers. Their request is clipped with overmodulation.
+	const float max_v_mag = v_lin * motor->p_overmod_radius;
 	const float v_fund_cc = v_lin * MIN(overmod, FOC_OVERMOD_MAX_CURRENT_CTRL);
 
 	// The flux estimate divides by the speed, and at low back-EMF there is voltage left anyway.
@@ -242,8 +246,8 @@ static __attribute__((noinline)) bool update(motor_all_state_t *motor, float dt,
 	// current controllers on iq * mod_q leaves out the d axis current, which is large here.
 	const float p_loss = conf->foc_motor_r * SQ(state_m->i_abs_filter);
 	const float inv_speed = 1.0 / speed;
-	const float torque_a = (conf->lo_in_current_max * state_m->v_bus / 1.5 - p_loss) * inv_speed;
-	const float torque_b = (conf->lo_in_current_min * state_m->v_bus / 1.5 - p_loss) * inv_speed;
+	const float torque_a = (conf->lo_in_current_max * state_m->v_bus * (1.0 / 1.5) - p_loss) * inv_speed;
+	const float torque_b = (conf->lo_in_current_min * state_m->v_bus * (1.0 / 1.5) - p_loss) * inv_speed;
 	float torque_set = torque_mtpa;
 	utils_truncate_number(&torque_set, MIN(torque_a, torque_b), MAX(torque_a, torque_b));
 
@@ -285,7 +289,7 @@ static __attribute__((noinline)) bool update(motor_all_state_t *motor, float dt,
 		st->cnt = 0;
 	}
 
-	run(motor, dt, torque_set, v_lin * overmod, v_lin * motor->p_1dof_radius);
+	run(motor, dt, torque_set, v_lin * overmod, v_lin * motor->p_1dof_radius, inv_speed);
 	return true;
 }
 
@@ -293,16 +297,16 @@ static __attribute__((noinline)) bool update(motor_all_state_t *motor, float dt,
  * Run 1-DOF control instead of the current controllers when they have saturated at the
  * voltage limit. Call it before the current controllers.
  *
- * @param max_v_mag
- * Voltage limit of the current controllers, see control_current.
+ * @param v_lin
+ * Voltage limit without overmodulation, see control_current.
  *
  * @return
  * True if 1-DOF control has set vd and vq, false if the current controllers should run.
  */
-FOC_ICODERAM bool foc_1dof_update(motor_all_state_t *motor, float dt, float max_v_mag) {
+FOC_ICODERAM bool foc_1dof_update(motor_all_state_t *motor, float dt, float v_lin) {
 	if (motor->m_conf->foc_1dof_mode == FOC_1DOF_MODE_OFF && !motor->m_1dof.active) {
 		return false;
 	}
 
-	return update(motor, dt, max_v_mag);
+	return update(motor, dt, v_lin);
 }

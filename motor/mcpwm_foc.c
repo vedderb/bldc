@@ -4496,15 +4496,18 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	// Low passed currents are used for less time critical parts, not for the feedback
 	state_m->id_filter = ema_next(state_m->id_filter, state_m->id, conf_now->foc_current_filter_const);
 	state_m->iq_filter = ema_next(state_m->iq_filter, state_m->iq, conf_now->foc_current_filter_const);
+	state_m->i_abs = NORM2_f(state_m->id, state_m->iq);
+	state_m->i_abs_filter = NORM2_f(state_m->id_filter, state_m->iq_filter);
 
 	float Ierr_d = state_m->id_target - state_m->id;
 	float Ierr_q = state_m->iq_target - state_m->iq;
 
 	// Calculate the max length of the voltage space vector without overmodulation.
 	// Is simply 1/sqrt(3) * v_bus. See https://microchipdeveloper.com/mct5001:start. Adds margin with max_duty.
-	float max_v_mag = ONE_BY_SQRT3 * max_duty * state_m->v_bus * motor->p_overmod_radius;
+	const float v_lin = ONE_BY_SQRT3 * max_duty * state_m->v_bus;
+	float max_v_mag = v_lin * motor->p_overmod_radius;
 
-	if (!foc_1dof_update(motor, dt, max_v_mag)) {
+	if (!foc_1dof_update(motor, dt, v_lin)) {
 		control_2dof(motor, dt, max_v_mag, Ierr_d, Ierr_q);
 	}
 
@@ -4528,8 +4531,6 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	// TODO: Also calculate motor power based on v_alpha, v_beta, i_alpha and i_beta. This is much more accurate
 	// with phase filters than using the modulation and bus current.
 #endif
-	state_m->i_abs = NORM2_f(state_m->id, state_m->iq);
-	state_m->i_abs_filter = NORM2_f(state_m->id_filter, state_m->iq_filter);
 
 	// Inverse Park transform: transforms the (normalized) voltages from the rotor reference frame to the stator frame
 	float s_out = s;
