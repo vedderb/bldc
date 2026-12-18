@@ -97,7 +97,7 @@ typedef struct {
 } _code_checks;
 
 static _code_checks code_checks[3] = {0};
-static int code_sectors[3] = {QMLUI_BASE, LISP_BASE, LISP_CONST_BASE};
+static const uint8_t code_sectors[3] = {QMLUI_BASE, LISP_BASE, LISP_CONST_BASE};
 
 // Private constants
 static const uint32_t flash_addr[FLASH_SECTORS] = {
@@ -182,29 +182,27 @@ uint16_t flash_helper_write_new_app_data(uint32_t offset, uint8_t *data, uint32_
 }
 
 uint16_t flash_helper_erase_code(int ind) {
+	if ((unsigned int)ind >= 3U) {
+		return FLASH_ERROR_OPERATION;
+	}
 #ifdef USE_LISPBM
-	if (ind == CODE_IND_LISP || ind == CODE_IND_LISP_CONST) {
+	if (ind != CODE_IND_QML) {
 		lispif_stop();
 	}
 #endif
 
-	uint8_t *ptr = flash_helper_code_data_raw(ind);
+	const uint32_t *ptr = (const uint32_t *)flash_helper_code_data_raw(ind);
+	const uint32_t *end = ptr + (1024 * 128 / 4);
 
-	bool has_data = false;
-	for (int i = 0;i < (1024 * 128); i++) {
-		if (*ptr != 0xFF) {
-			has_data = true;
-			break;
+	do {
+		if (*ptr++ != 0xFFFFFFFFU) {
+			code_checks[ind].check_done = false;
+			code_checks[ind].ok = false;
+			return erase_sector(flash_sector[code_sectors[ind]]);
 		}
-	}
+	} while (ptr != end);
 
-	if (!has_data) {
-		return FLASH_COMPLETE;
-	}
-
-	code_checks[ind].check_done = false;
-	code_checks[ind].ok = false;
-	return erase_sector(flash_sector[code_sectors[ind]]);
+	return FLASH_COMPLETE;
 }
 
 uint16_t flash_helper_write_code(int ind, uint32_t offset, uint8_t *data, uint32_t len) {
