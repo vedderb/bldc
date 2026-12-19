@@ -86,9 +86,10 @@ bool i2c_bb_tx_rx(i2c_bb_state *s, uint16_t addr, uint8_t *txbuf, size_t txbytes
 	chMtxLock(&s->mutex);
 
 	s->has_error = false;
+	bool nack = false;
 
 	if (txbytes > 0 && txbuf) {
-		i2c_bb_write_byte(s, true, false, addr << 1);
+		nack |= i2c_bb_write_byte(s, true, false, addr << 1);
 
 		if (s->has_error) {
 			chMtxUnlock(&s->mutex);
@@ -96,7 +97,7 @@ bool i2c_bb_tx_rx(i2c_bb_state *s, uint16_t addr, uint8_t *txbuf, size_t txbytes
 		}
 
 		for (unsigned int i = 0;i < txbytes;i++) {
-			i2c_bb_write_byte(s, false, false, txbuf[i]);
+			nack |= i2c_bb_write_byte(s, false, false, txbuf[i]);
 
 			if (s->has_error) {
 				chMtxUnlock(&s->mutex);
@@ -106,7 +107,7 @@ bool i2c_bb_tx_rx(i2c_bb_state *s, uint16_t addr, uint8_t *txbuf, size_t txbytes
 	}
 
 	if (rxbytes > 0) {
-		i2c_bb_write_byte(s, true, false, addr << 1 | 1);
+		nack |= i2c_bb_write_byte(s, true, false, addr << 1 | 1);
 
 		if (s->has_error) {
 			chMtxUnlock(&s->mutex);
@@ -124,7 +125,7 @@ bool i2c_bb_tx_rx(i2c_bb_state *s, uint16_t addr, uint8_t *txbuf, size_t txbytes
 
 	i2c_stop_cond(s);
 
-	bool ok = !s->has_error;
+	bool ok = !s->has_error && !nack;
 
 	chMtxUnlock(&s->mutex);
 
