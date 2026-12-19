@@ -3572,9 +3572,18 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		} else if (motor_now->p_fw_enabled) {
 			foc_run_fw(motor_now, dt);
 		} else {
-			// FW was disabled while active. Ramp out the last value at a fixed rate as p_fw_ramp_rate is 0
-			// when FW max is 0, and a step at speed would brake the motor.
-			utils_step_towards((float*)&motor_now->m_i_fw_set, 0.0, dt * 20.0);
+			// The d axis current the back-EMF above the voltage limit needs, so that the current controllers
+			// keep zero torque when coasting after 1-DOF. At a fixed rate, as p_fw_ramp_rate is 0 when FW max
+			// is 0, and a step at speed would brake the motor. Without overmodulation, for margin.
+			const float speed_abs = fabsf(motor_now->m_speed_est_fast);
+			const float bemf = conf_now->foc_motor_flux_linkage * speed_abs;
+			const float v_max = ONE_BY_SQRT3 * conf_now->l_max_duty * state_now->v_bus;
+			const float i_fw_need = bemf > v_max ? (bemf - v_max) / (motor_now->p_ld * speed_abs) : 0.0;
+			const float i_fw_target = fminf(i_fw_need, conf_now->foc_fw_current_max);
+			utils_step_towards((float*)&motor_now->m_i_fw_set, i_fw_target, dt * 20.0);
+			// Down with the speed at once, as after leaving 1-DOF the ramp held the d axis current from six-step
+			// until long after the motor stopped.
+			motor_now->m_i_fw_set = fminf(motor_now->m_i_fw_set, i_fw_need);
 		}
 
 		// The currents are only changed when field weakening is active
