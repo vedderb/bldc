@@ -34,19 +34,13 @@ GLIB_LIBS   := $(shell pkg-config --libs glib-2.0)
 
 # Board variants:
 #   pronto    -> Single motor, 3 phase shunts, phase filters (VESC Pronto)
-#   60_mk3    -> Single motor, 3 phase shunts, no phase filters (VESC 6 MK3)
 #   duet_xs60 -> Dual motor, 3 low-side shunts, phase filters (VESC Duet XS60)
 BOARD ?= pronto
-LDS   ?= bench.ld
 
 ifeq ($(BOARD),pronto)
   HW_HEADER := $(ROOT_DIR)/hwconf/vesc/pronto/hw_pronto.h
   HW_SOURCE := $(ROOT_DIR)/hwconf/vesc/pronto/hw_pronto_core.c
   HW_INC    := $(ROOT_DIR)/hwconf/vesc/pronto
-else ifeq ($(BOARD),60_mk3)
-  HW_HEADER := $(ROOT_DIR)/hwconf/trampa/vesc6/hw_60_mk3.h
-  HW_SOURCE := $(ROOT_DIR)/hwconf/trampa/vesc6/hw_60_core.c
-  HW_INC    := $(ROOT_DIR)/hwconf/trampa/vesc6
 else ifeq ($(BOARD),duet_xs60)
   HW_HEADER := $(ROOT_DIR)/hwconf/vesc/duet_xs/hw_duet_xs60.h
   HW_SOURCE := $(ROOT_DIR)/hwconf/vesc/duet_xs/hw_duet_xs_core.c
@@ -100,7 +94,7 @@ INCS += -I$(ROOT_DIR)/ChibiOS_3.0.5/os/hal/lib/streams
 INCS += -I$(ROOT_DIR)/ChibiOS_3.0.5/ext/stdperiph_stm32f4/inc
 
 LDFLAGS := -mcpu=cortex-m4 -mthumb -mno-thumb-interwork -mfloat-abi=hard -mfpu=fpv4-sp-d16
-LDFLAGS += -nostartfiles -Wl,--gc-sections -T$(CURDIR)/$(LDS)
+LDFLAGS += -nostartfiles -Wl,--gc-sections -T$(CURDIR)/bench.ld
 LDFLAGS += -specs=nosys.specs --specs=nano.specs -u _printf_float -lm
 
 SRCS := \
@@ -145,12 +139,11 @@ $(PLUGIN): prof_plugin.c | $(OUT_DIR)
 
 # The same files and option as in make/fw.mk
 $(BOARD_OUT)/obj/mcpwm_foc.o $(BOARD_OUT)/obj/foc_math.o $(BOARD_OUT)/obj/mc_interface.o: CFLAGS += -ffp-contract=off
-$(BOARD_OUT)/obj/foc_1dof.o: CFLAGS += -ffp-contract=off -freorder-blocks-algorithm=stc
 
 $(BOARD_OUT)/obj/%.o: %.c | $(BOARD_OUT)/obj
 	@$(CC) -c $(CFLAGS) $(INCS) $< -o $@
 
-$(ELF): $(OBJS) $(LDS)
+$(ELF): $(OBJS) bench.ld
 	@$(CC) $(OBJS) $(LDFLAGS) -o $@
 	@$(SIZE) $@
 

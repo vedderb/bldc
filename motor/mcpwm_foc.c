@@ -3579,11 +3579,11 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			const float bemf = conf_now->foc_motor_flux_linkage * speed_abs;
 			const float v_max = ONE_BY_SQRT3 * conf_now->l_max_duty * state_now->v_bus;
 			const float i_fw_need = bemf > v_max ? (bemf - v_max) / (motor_now->p_ld * speed_abs) : 0.0;
-			const float i_fw_target = fminf(i_fw_need, conf_now->foc_fw_current_max);
+			const float i_fw_target = MIN(i_fw_need, conf_now->foc_fw_current_max);
 			utils_step_towards((float*)&motor_now->m_i_fw_set, i_fw_target, dt * 20.0);
 			// Down with the speed at once, as after leaving 1-DOF the ramp held the d axis current from six-step
 			// until long after the motor stopped.
-			motor_now->m_i_fw_set = fminf(motor_now->m_i_fw_set, i_fw_need);
+			motor_now->m_i_fw_set = MIN(motor_now->m_i_fw_set, i_fw_need);
 		}
 
 		// The currents are only changed when field weakening is active
@@ -3678,8 +3678,8 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		// voltage when it leaves the ramp-down controller, which runs at l_max_duty. Scaled by the radius
 		// instead, braking from high speed read about 0.65 of the duty cycle and then limited the voltage
 		// far below the back-EMF.
-		state_now->duty_now = SIGN(state_now->vq) *
-				fminf(NORM2_f(state_now->mod_d, state_now->mod_q) * motor_now->p_duty_norm, conf_now->l_max_duty);
+		const float duty_abs = NORM2_f(state_now->mod_d, state_now->mod_q) * motor_now->p_duty_norm;
+		state_now->duty_now = SIGN(state_now->vq) * MIN(duty_abs, conf_now->l_max_duty);
 	}
 
 	float phase_for_speed_est = 0.0;
@@ -4551,7 +4551,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	const float v_lin = ONE_BY_SQRT3 * max_duty * state_m->v_bus;
 	// The radius is for the hexagon at l_max_duty. Below that nothing is clipped, so the factor itself is the radius.
 	float max_v_mag = v_lin * (max_duty < conf_now->l_max_duty ?
-			fminf(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL) : motor->p_overmod_radius);
+			MIN(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL) : motor->p_overmod_radius);
 
 	if (!foc_1dof_update(motor, dt, v_lin)) {
 		control_2dof(motor, dt, max_v_mag, Ierr_d, Ierr_q);
