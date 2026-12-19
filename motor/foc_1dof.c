@@ -33,6 +33,7 @@
 #define ESC_AMPLITUDE		0.015
 #define TORQUE_FILTER_FREQ	500.0
 #define ESC_TRIM_RATE		(0.05 * 2.0 * M_PI * ESC_FREQ) // Well below the dither to average the gradient
+#define MTPV_FIT_T			0.305 // See mtpv_fit
 
 // The voltage is applied p_out_delay after the currents are sampled, so it lags the current frame by
 // this angle unless the output phase is advanced, which is only done with some encoders. Delta is the
@@ -51,6 +52,17 @@ static inline bool mode_allowed(mc_control_mode mode) {
 static inline float sin_fast(float angle) {
 	const float s = angle * (1.27323954 - 0.405284735 * fabsf(angle));
 	return s * (0.775 + 0.225 * fabsf(s));
+}
+
+/*
+ * How far the MTPV angle of the model without resistance is from pi / 2. The angle is
+ * acos((a - sqrt(a^2 + 8 * x^2)) / (4 * x)) with a = lambda * lq and x = (lq - ld) * psi. With
+ * t = |x| / a that is pi / 2 + asin(2 * t / (1 + sqrt(1 + 8 * t^2))) for x > 0 and pi / 2 minus the
+ * asin for x < 0. This is a fit of the asin in w = t / (MTPV_FIT_T + t), which goes from 0 to 1
+ * for all t. The error is below 5e-5 rad, which is less than that of utils_fast_acos.
+ */
+static inline float mtpv_fit(float w) {
+	return w * (0.30179659 + w * (0.37565446 + w * (-0.25345924 + w * (1.72651589 + w * (-2.15580869 + w * 0.79074371)))));
 }
 
 /*
@@ -223,7 +235,23 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 	const float bus_speed = v_bus * speed;
 	const float bus_speed_fund = bus_speed * v_fund;
 	const float all = bus_speed_fund * hp_div;
-	const float inv = 1.0 / all;
+	float inv; // 1.0 / all
+
+	// MTPV angle of the model without resistance, see mtpv_fit
+	float lim = M_PI / 2.0;
+	const float mtpv_k = motor->p_1dof_mtpv_k;
+	if (mtpv_k != 0.0) {
+		// t of the fit times speed_abs, as the flux is v_fund / speed_abs. The divisor of w is
+		// one more of the reciprocals.
+		const float t_speed = fabsf(mtpv_k) * v_fund;
+		const float w_div = MTPV_FIT_T * speed_abs + t_speed;
+		const float inv_all = 1.0 / (all * w_div);
+		inv = inv_all * w_div;
+		const float lim_diff = mtpv_fit(t_speed * (inv_all * all));
+		lim += mtpv_k > 0.0 ? lim_diff : -lim_diff;
+	} else {
+		inv = 1.0 / all;
+	}
 	const float inv_hp_div = inv * bus_speed_fund;
 	const float inv_bus_speed_fund = inv * hp_div;
 	const float inv_v_fund = inv_bus_speed_fund * bus_speed;
@@ -256,17 +284,6 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 	const float k_torque_dt = bw_dt * k_slope;
 	// Half the bandwidth, as saturation lowers lq at the current limit and raises the gain of this loop.
 	const float k_current_dt = bw_dt * (0.5 * lq_by_psi);
-
-	// MTPV angle of the model without resistance
-	float lim = M_PI / 2.0;
-	const float l_diff = lq - ld;
-	if (fabsf(l_diff) > 1e-9) {
-		const float psi_eff = v_fund * fabsf(inv_speed);
-		const float a = lambda * lq;
-		float c = (a - sqrtf(SQ(a) + 8.0 * SQ(l_diff * psi_eff))) / (4.0 * l_diff * psi_eff);
-		utils_truncate_number(&c, -1.0, 1.0);
-		lim = utils_fast_acos(c);
-	}
 
 	float delta = st->delta;
 	if (conf->foc_1dof_mode == FOC_1DOF_MODE_MTPV_MODEL) {

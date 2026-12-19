@@ -282,6 +282,7 @@ typedef struct {
 	float p_hfi_voltage_slope; // Increase of the HFI voltage with the q-axis current in V/A
 	float p_sat_comp_gain; // foc_sat_comp / l_current_max
 	float p_flux_linkage_inv; // 1.0 / foc_motor_flux_linkage
+	float p_1dof_mtpv_k; // (p_lq - p_ld) / (foc_motor_flux_linkage * p_lq), 0 without saliency
 
 	// Values for foc_svm, see foc_precalc_svm
 	uint32_t p_svm_top; // Top value of the PWM timer

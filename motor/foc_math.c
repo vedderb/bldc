@@ -562,6 +562,8 @@ void foc_precalc_live_values(motor_all_state_t *motor) {
 			(conf_now->l_current_max + 0.01);
 	motor->p_sat_comp_gain = conf_now->foc_sat_comp / conf_now->l_current_max;
 	motor->p_flux_linkage_inv = 1.0 / conf_now->foc_motor_flux_linkage;
+	const float l_diff = motor->p_lq - motor->p_ld;
+	motor->p_1dof_mtpv_k = fabsf(l_diff) > 1e-9 ? l_diff * motor->p_flux_linkage_inv / motor->p_lq : 0.0;
 
 	// Follow l_max_duty. Locked, as the top value can be changed from another thread.
 	utils_sys_lock_cnt();
