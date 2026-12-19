@@ -4573,8 +4573,14 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	// Is simply 1/sqrt(3) * v_bus. See https://microchipdeveloper.com/mct5001:start. Adds margin with max_duty.
 	const float v_lin = ONE_BY_SQRT3 * max_duty * state_m->v_bus;
 
+	// mod_d and mod_q are normalized such that 1 corresponds to the max possible voltage:
+	//    voltage_normalize = 1/(2/3*V_bus)
+	// This includes overmodulation and therefore cannot be made in any direction.
+	// Note that this scaling is different from max_v_mag, which is without over modulation.
+	float voltage_normalize;
+
 	const bool was_1dof = motor->m_1dof.active;
-	if (!foc_1dof_update(motor, dt, v_lin)) {
+	if (!foc_1dof_update(motor, dt, v_lin, &voltage_normalize)) {
 		if (UTILS_UNLIKELY(was_1dof)) {
 			set_current_targets_after_1dof(motor, dt);
 		}
@@ -4585,15 +4591,11 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 		float max_v_mag = v_lin * (max_duty < conf_now->l_max_duty ?
 				MIN(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL) : motor->p_overmod_radius);
 		control_2dof(motor, dt, max_v_mag, Ierr_d, Ierr_q);
+		voltage_normalize = 1.5 / state_m->v_bus;
 	}
 
 	FOC_PROFILE_LINE_FINE();
 
-	// mod_d and mod_q are normalized such that 1 corresponds to the max possible voltage:
-	//    voltage_normalize = 1/(2/3*V_bus)
-	// This includes overmodulation and therefore cannot be made in any direction.
-	// Note that this scaling is different from max_v_mag, which is without over modulation.
-	const float voltage_normalize = 1.5 / state_m->v_bus;
 	state_m->mod_d = state_m->vd * voltage_normalize;
 	state_m->mod_q = state_m->vq * voltage_normalize;
 	UTILS_NAN_ZERO(state_m->mod_q_filter);

@@ -167,7 +167,7 @@ static __attribute__((noinline)) bool leave(motor_all_state_t *motor, float v_li
 /**
  * One step of 1-DOF control, for foc_1dof_update when it is active. Leaves when it is no longer needed.
  */
-bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin) {
+bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltage_normalize) {
 	foc_1dof_state *st = &motor->m_1dof;
 	motor_state_t *state_m = &motor->m_motor_state;
 	const mc_configuration *conf = motor->m_conf;
@@ -214,11 +214,22 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin) {
 	// with overmodulation
 	const float v_fund = v_lin * overmod;
 	const float v_out = v_lin * motor->p_1dof_radius;
+	const float v_bus = state_m->v_bus;
 	// High-pass of the damping below
 	const float hp_div = 1.0 + MAX(0.35 * speed_abs, r * motor->p_inv_ld) * dt;
-	const float inv_hp_div = 1.0 / hp_div;
-	const float inv_v_fund = 1.0 / v_fund;
-	const float inv_speed = 1.0 / speed;
+
+	// The reciprocals of all that is divided by, with one division, as that takes 14 cycles and a
+	// multiplication one. Each one is the reciprocal of the product times the others.
+	const float bus_speed = v_bus * speed;
+	const float bus_speed_fund = bus_speed * v_fund;
+	const float all = bus_speed_fund * hp_div;
+	const float inv = 1.0 / all;
+	const float inv_hp_div = inv * bus_speed_fund;
+	const float inv_bus_speed_fund = inv * hp_div;
+	const float inv_v_fund = inv_bus_speed_fund * bus_speed;
+	const float inv_bus_speed = inv_bus_speed_fund * v_fund;
+	const float inv_speed = inv_bus_speed * v_bus;
+	*voltage_normalize = 1.5 * (inv_bus_speed * speed);
 
 	const float torque_set = p_set != p_mtpa ? p_set * inv_speed : p_mtpa * inv_speed;
 	const float id = state_m->id;
@@ -414,7 +425,7 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin) {
  * The rest of the conditions for entering 1-DOF control, for foc_1dof_update after the ones it checks
  * itself. Runs the first step when they have been met for 8 cycles.
  */
-bool foc_1dof_enter(motor_all_state_t *motor, float dt, float v_lin) {
+bool foc_1dof_enter(motor_all_state_t *motor, float dt, float v_lin, float *voltage_normalize) {
 	foc_1dof_state *st = &motor->m_1dof;
 	const motor_state_t *state_m = &motor->m_motor_state;
 	const mc_configuration *conf = motor->m_conf;
@@ -437,5 +448,5 @@ bool foc_1dof_enter(motor_all_state_t *motor, float dt, float v_lin) {
 	}
 
 	start(motor, state_m->vd_int, state_m->vq_int, v_fund_cc);
-	return foc_1dof_run(motor, dt, v_lin);
+	return foc_1dof_run(motor, dt, v_lin, voltage_normalize);
 }

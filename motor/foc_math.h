@@ -304,8 +304,8 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 void foc_run_fw(motor_all_state_t *motor, float dt);
 void foc_precalc_values(motor_all_state_t *motor);
 float foc_overmod_radius(float fund, float max_duty);
-bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin);
-bool foc_1dof_enter(motor_all_state_t *motor, float dt, float v_lin);
+bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltage_normalize);
+bool foc_1dof_enter(motor_all_state_t *motor, float dt, float v_lin, float *voltage_normalize);
 void foc_precalc_live_values(motor_all_state_t *motor);
 void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
 
@@ -318,14 +318,17 @@ void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
  * @param v_lin
  * Voltage limit without overmodulation, see control_current.
  *
+ * @param voltage_normalize
+ * Set to 1.5 / v_bus when true is returned, as 1-DOF control gets it together with what it divides by.
+ *
  * @return
  * True if 1-DOF control has set vd and vq, false if the current controllers should run.
  */
-static inline bool foc_1dof_update(motor_all_state_t *motor, float dt, float v_lin) {
+static inline bool foc_1dof_update(motor_all_state_t *motor, float dt, float v_lin, float *voltage_normalize) {
 	foc_1dof_state *st = &motor->m_1dof;
 
 	if (st->active) {
-		return foc_1dof_run(motor, dt, v_lin);
+		return foc_1dof_run(motor, dt, v_lin, voltage_normalize);
 	}
 
 	const mc_configuration *conf = motor->m_conf;
@@ -345,7 +348,7 @@ static inline bool foc_1dof_update(motor_all_state_t *motor, float dt, float v_l
 		return false;
 	}
 
-	return foc_1dof_enter(motor, dt, v_lin);
+	return foc_1dof_enter(motor, dt, v_lin, voltage_normalize);
 }
 
 // Used in two places of the HFI injection, so the compiler has to be told to inline it.
