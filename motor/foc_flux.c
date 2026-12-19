@@ -32,6 +32,7 @@ HFI_COLD_OS static void publish(foc_flux_state_t *live, foc_flux_state_t *model)
 	live->dead_a = model->dead_a;
 	live->dead_b = model->dead_b;
 	live->ipm = model->ipm;
+	live->lq_set = model->lq_set;
 	utils_sys_unlock_cnt();
 }
 
@@ -65,7 +66,8 @@ HFI_COLD_OS void foc_flux_configure(motor_all_state_t *motor) {
 	// The stock inductance measurement includes a 0.9 factor. A measured
 	// low-current secant overrides this estimate. Both ratios are independent
 	// of the controller current limits.
-	float correction = c->foc_flux_lq ? .01f * c->foc_flux_lq : 1.f / .9f;
+	f->lq_set = c->foc_flux_lq > 0.f;
+	float correction = f->lq_set ? .01f * c->foc_flux_lq : 1.f / .9f;
 	f->lq = motor->p_lq * correction;
 	// Apply a downward correction to both axes. An overestimate
 	// of the pulse inductance can otherwise reverse the apparent

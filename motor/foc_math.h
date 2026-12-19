@@ -112,6 +112,7 @@ typedef struct {
 	float cross_lq; // cross * lq
 	float dead_a, dead_b; // dead / 3 and dead / sqrt(3)
 	bool ipm;
+	bool lq_set; // foc_flux_lq is set
 	float angle, speed;
 	float psi_d, psi_q;
 	float lqq; // Incremental q-axis inductance for current control

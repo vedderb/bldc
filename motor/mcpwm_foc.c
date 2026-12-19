@@ -5050,7 +5050,7 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 			// A stale dead-time voltage can hold current near zero at
 			// torque reversal. Cover the calibrated first harmonic up to
 			// the point where the PI step spans both dead-time drops.
-			if (conf_now->foc_flux_lq && dec == FOC_CC_DECOUPLING_CROSS_BEMF) {
+			if (motor->m_flux.lq_set && dec == FOC_CC_DECOUPLING_CROSS_BEMF) {
 				float loss = foc_deadtime_fundamental(motor->m_flux.dead) * state_m->v_bus;
 				float prop = kp * state_m->iq_target;
 				float half = .5f * fabsf(prop);
@@ -5981,9 +5981,7 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 					utils_read_hall(motor_now != &m_motor_1, conf_now->m_hall_extra_samples));
 			break;
 		case FOC_SENSOR_MODE_SENSORLESS:
-#ifdef HFI_SAT_FOC
 		case FOC_SENSOR_MODE_HFI_SAT:
-#endif
 			state_now->phase = motor_now->m_phase_now_observer;
 			break;
 		case FOC_SENSOR_MODE_HFI:

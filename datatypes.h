@@ -49,9 +49,7 @@ typedef enum {
 	FOC_SENSOR_MODE_HFI_V4,
 	FOC_SENSOR_MODE_HFI_V5,
 	FOC_SENSOR_MODE_ENCODER_AB,
-#ifdef HFI_SAT_FOC
-	FOC_SENSOR_MODE_HFI_SAT
-#endif
+	FOC_SENSOR_MODE_HFI_SAT // Replaced by sensorless without HFI_SAT_FOC
 } mc_foc_sensor_mode;
 
 typedef enum {
@@ -119,9 +117,7 @@ typedef enum {
 	FOC_OBSERVER_MXV,
 	FOC_OBSERVER_MXV_LAMBDA_COMP,
 	FOC_OBSERVER_MXV_LAMBDA_COMP_LIN,
-#ifdef FOC_FLUX_OBSERVER
-	FOC_OBSERVER_SATURATED_FLUX,
-#endif
+	FOC_OBSERVER_SATURATED_FLUX, // Replaced by the default observer without FOC_FLUX_OBSERVER
 } mc_foc_observer_type;
 
 typedef enum {
@@ -458,6 +454,7 @@ typedef struct {
 	SAT_COMP_MODE foc_sat_comp_mode;
 	bool foc_temp_comp;
 	float foc_sat_comp;
+	float foc_flux_lq; // Unsaturated Lq in percent of the detected Lq, for the saturated flux observer
 	float foc_temp_comp_base_temp;
 	float foc_current_filter_const;
 	mc_foc_cc_decoupling_mode foc_cc_decoupling;
@@ -476,7 +473,7 @@ typedef struct {
 	uint16_t foc_hfi_start_samples;
 	float foc_hfi_obs_ovr_sec;
 	foc_hfi_samples foc_hfi_samples;
-#ifdef HFI_SAT_FOC
+	// HFI Saturation
 	float foc_hfi_sat_current; // Calibration current. Zero without a calibration.
 	float foc_hfi_sat_load; // Largest current of the calibration under load
 	// Percent of the carrier current that crosses a carrier on the pole
@@ -486,13 +483,9 @@ typedef struct {
 	// Percent that the slots of the stator add to it without load, as the
 	// sine of six times the angle of the rotor
 	float foc_hfi_sat_slot;
-	uint8_t foc_hfi_sat_bias; // d current in percent of the q current
-	uint8_t foc_hfi_sat_floor; // Least d current in percent of the load current
-	uint8_t foc_hfi_sat_invert; // Keep the received byte to reject values other than 0 or 1
-#endif
-#if defined(HFI_SAT_FOC) || defined(FOC_FLUX_OBSERVER)
-	uint8_t foc_flux_lq; // Unsaturated Lq as a percentage of detected Lq (35 to 255)
-#endif
+	float foc_hfi_sat_bias; // d current in percent of the q current
+	float foc_hfi_sat_floor; // Least d current in percent of the load current
+	bool foc_hfi_sat_invert; // Turn the pole decision by 180 degrees
 	uint8_t foc_offsets_cal_mode;
 	float foc_offsets_current[3];
 	float foc_offsets_voltage[3];

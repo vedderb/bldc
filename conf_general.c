@@ -1449,7 +1449,15 @@ static void hfi_reset_profile(mc_configuration *c) {
 		c->foc_sat_comp_mode = MCCONF_FOC_SAT_COMP_MODE;
 		c->foc_sat_comp = MCCONF_FOC_SAT_COMP;
 	}
-	confgenerator_set_hfi_defaults(c);
+	c->foc_flux_lq = MCCONF_FOC_FLUX_LQ;
+	c->foc_hfi_sat_invert = MCCONF_FOC_HFI_SAT_INVERT;
+	c->foc_hfi_sat_current = MCCONF_FOC_HFI_SAT_CURRENT;
+	c->foc_hfi_sat_load = MCCONF_FOC_HFI_SAT_LOAD;
+	c->foc_hfi_sat_cross[0] = MCCONF_FOC_HFI_SAT_CROSS_0;
+	c->foc_hfi_sat_cross[1] = MCCONF_FOC_HFI_SAT_CROSS_1;
+	c->foc_hfi_sat_slot = MCCONF_FOC_HFI_SAT_SLOT;
+	c->foc_hfi_sat_bias = MCCONF_FOC_HFI_SAT_BIAS;
+	c->foc_hfi_sat_floor = MCCONF_FOC_HFI_SAT_FLOOR;
 }
 #endif
 

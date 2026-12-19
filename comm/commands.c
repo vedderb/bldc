@@ -57,7 +57,6 @@
 #ifdef HFI_SAT_FOC
 #include "foc_calibration.h"
 #include "hfi_foc.h"
-_Static_assert(HFI_MCCONF_LEN + 3 <= PACKET_MAX_PL_LEN, "Motor configuration must fit a forwarded packet");
 #endif
 
 #include <math.h>
@@ -539,14 +538,6 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 
 	case COMM_SET_MCCONF: {
 #ifndef	HW_MCCONF_READ_ONLY
-#ifdef HFI_SAT_FOC
-		// A tool without the HFI settings sends the shorter stock layout.
-		if (len != HFI_MCCONF_LEN) {
-			commands_printf("Not written: motor configuration of %u bytes, this firmware needs %d",
-					len, HFI_MCCONF_LEN);
-			break;
-		}
-#endif
 		mc_configuration *mcconf = mempools_alloc_mcconf();
 		volatile const mc_configuration *mcconf_old = mc_interface_get_configuration();
 		*mcconf = *mcconf_old;
@@ -555,7 +546,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			utils_truncate_number(&mcconf->l_current_max_scale , 0.0, 1.0);
 			utils_truncate_number(&mcconf->l_current_min_scale , 0.0, 1.0);
 
-			mc_interface_sanitize_motor_type(mcconf);
+			mc_interface_sanitize_configuration(mcconf);
 
 			mcconf->lo_current_max = mcconf->l_current_max * mcconf->l_current_max_scale;
 			mcconf->lo_current_min = mcconf->l_current_min * mcconf->l_current_min_scale;
@@ -617,11 +608,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			send_buffer[ind++] = packet_id;
 			reply_func(send_buffer, ind);
 		} else {
-#ifdef HFI_SAT_FOC
-			commands_printf("Warning: Could not set mcconf due to wrong signature or an invalid HFI setting");
-#else
 			commands_printf("Warning: Could not set mcconf due to wrong signature");
-#endif
 		}
 
 		mempools_free_mcconf(mcconf);

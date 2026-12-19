@@ -44,6 +44,7 @@
 #include "events.h"
 #include "timer.h"
 #include "confgenerator.h"
+#include "hfi_saturation.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -211,9 +212,9 @@ void mc_interface_init(bool reset_conf) {
 	// Both motors start with FOC. A board that can switch to a single DC motor does that with a new configuration.
 	m_motor_1.m_conf.motor_type = MOTOR_TYPE_FOC;
 	m_motor_2.m_conf.motor_type = MOTOR_TYPE_FOC;
-#else
-	mc_interface_sanitize_motor_type((mc_configuration*)&m_motor_1.m_conf);
+	mc_interface_sanitize_configuration((mc_configuration*)&m_motor_2.m_conf);
 #endif
+	mc_interface_sanitize_configuration((mc_configuration*)&m_motor_1.m_conf);
 
 	m_sample_len = 1000;
 	m_sample_int = 1;
@@ -341,20 +342,61 @@ const volatile mc_configuration* mc_interface_get_configuration(void) {
 	return &motor_now()->m_conf;
 }
 
+// NaN becomes min
+static void clamp_setting(float *x, float min, float max) {
+	if (!(*x >= min)) {
+		*x = min;
+	} else if (*x > max) {
+		*x = max;
+	}
+}
+
 /**
- * Make the motor type one that this hardware runs: DC when the configuration selects it and the
- * hardware supports it, FOC for everything else.
+ * Make a configuration one that this firmware runs. The motor type is DC when the configuration
+ * selects it and the hardware supports it, FOC for every other number. Sensor and observer modes
+ * that this build does not have fall back to sensorless and to the default observer, and the HFI
+ * Saturation and flux observer settings are kept in their ranges.
  */
-void mc_interface_sanitize_motor_type(mc_configuration *conf) {
+void mc_interface_sanitize_configuration(mc_configuration *conf) {
 	if (!MCPWM_DC_SUPPORTED || conf->motor_type != MOTOR_TYPE_DC) {
 		conf->motor_type = MOTOR_TYPE_FOC;
 	}
+
+#ifdef HFI_SAT_FOC
+	const mc_foc_sensor_mode sensor_last = FOC_SENSOR_MODE_HFI_SAT;
+#else
+	const mc_foc_sensor_mode sensor_last = FOC_SENSOR_MODE_ENCODER_AB;
+#endif
+	if (conf->foc_sensor_mode > sensor_last) {
+		conf->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
+	}
+
+#ifdef FOC_FLUX_OBSERVER
+	const mc_foc_observer_type observer_last = FOC_OBSERVER_SATURATED_FLUX;
+#else
+	const mc_foc_observer_type observer_last = FOC_OBSERVER_MXV_LAMBDA_COMP_LIN;
+#endif
+	if (conf->foc_observer_type > observer_last) {
+		// The flux observer reads the saturation compensation differently
+		conf->foc_observer_type = MCCONF_FOC_OBSERVER_TYPE;
+		conf->foc_sat_comp_mode = MCCONF_FOC_SAT_COMP_MODE;
+		conf->foc_sat_comp = MCCONF_FOC_SAT_COMP;
+	}
+	if (conf->foc_sat_comp_mode > SAT_COMP_LAMBDA_AND_FACTOR) {
+		conf->foc_sat_comp_mode = MCCONF_FOC_SAT_COMP_MODE;
+	}
+
+	clamp_setting(&conf->foc_flux_lq, 35.0, 255.0);
+	clamp_setting(&conf->foc_hfi_sat_load, 0.0, 3276.7);
+	clamp_setting(&conf->foc_hfi_sat_bias, 0.0, 100.0 * HFI_SAT_BIAS_MAX);
+	// A floor of the whole load current leaves no q current
+	clamp_setting(&conf->foc_hfi_sat_floor, 0.0, 95.0);
 }
 
 void mc_interface_set_configuration(mc_configuration *configuration) {
 	volatile motor_if_state_t *motor = motor_now();
 
-	mc_interface_sanitize_motor_type(configuration);
+	mc_interface_sanitize_configuration(configuration);
 
 	if (motor->m_conf.m_sensor_port_mode != configuration->m_sensor_port_mode) {
 		encoder_deinit();
