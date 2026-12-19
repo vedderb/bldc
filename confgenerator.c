@@ -25,10 +25,7 @@ int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *
 
 	buffer_append_uint32(buffer, MCCONF_SIGNATURE, &ind);
 
-	buffer[ind++] = conf->pwm_mode;
-	buffer[ind++] = conf->comm_mode;
 	buffer[ind++] = conf->motor_type;
-	buffer[ind++] = conf->sensor_mode;
 	buffer_append_float32_auto(buffer, conf->l_current_max, &ind);
 	buffer_append_float32_auto(buffer, conf->l_current_min, &ind);
 	buffer_append_float32_auto(buffer, conf->l_in_current_max, &ind);
@@ -38,8 +35,6 @@ int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *
 	buffer_append_float32_auto(buffer, conf->l_max_erpm, &ind);
 	buffer_append_float32_auto(buffer, conf->l_erpm_abs_overspeed, &ind);
 	buffer_append_float16(buffer, conf->l_erpm_start, 10000, &ind);
-	buffer_append_float16(buffer, conf->l_max_erpm_fbrake, 0.1, &ind);
-	buffer_append_float16(buffer, conf->l_max_erpm_fbrake_cc, 0.1, &ind);
 	buffer_append_float16(buffer, conf->l_min_vin, 10, &ind);
 	buffer_append_float16(buffer, conf->l_max_vin, 10, &ind);
 	buffer_append_float16(buffer, conf->l_battery_cut_start, 10, &ind);
@@ -62,22 +57,6 @@ int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *
 	buffer_append_float16(buffer, conf->l_in_current_min_scale, 10000, &ind);
 	buffer_append_float16(buffer, conf->l_duty_start, 10000, &ind);
 	buffer[ind++] = conf->l_additional_faults;
-	buffer_append_float32_auto(buffer, conf->sl_min_erpm, &ind);
-	buffer_append_float32_auto(buffer, conf->sl_min_erpm_cycle_int_limit, &ind);
-	buffer_append_float32_auto(buffer, conf->sl_max_fullbreak_current_dir_change, &ind);
-	buffer_append_float16(buffer, conf->sl_cycle_int_limit, 10, &ind);
-	buffer_append_float16(buffer, conf->sl_phase_advance_at_br, 10000, &ind);
-	buffer_append_float32_auto(buffer, conf->sl_cycle_int_rpm_br, &ind);
-	buffer_append_float32_auto(buffer, conf->sl_bemf_coupling_k, &ind);
-	buffer[ind++] = (uint8_t)conf->hall_table[0];
-	buffer[ind++] = (uint8_t)conf->hall_table[1];
-	buffer[ind++] = (uint8_t)conf->hall_table[2];
-	buffer[ind++] = (uint8_t)conf->hall_table[3];
-	buffer[ind++] = (uint8_t)conf->hall_table[4];
-	buffer[ind++] = (uint8_t)conf->hall_table[5];
-	buffer[ind++] = (uint8_t)conf->hall_table[6];
-	buffer[ind++] = (uint8_t)conf->hall_table[7];
-	buffer_append_float32_auto(buffer, conf->hall_sl_erpm, &ind);
 	buffer_append_float32_auto(buffer, conf->foc_current_kp, &ind);
 	buffer_append_float32_auto(buffer, conf->foc_current_ki, &ind);
 	buffer_append_float32_auto(buffer, conf->foc_f_zv, &ind);
@@ -204,8 +183,6 @@ int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *
 	buffer[ind++] = conf->m_invert_direction;
 	buffer[ind++] = conf->m_drv8301_oc_mode;
 	buffer[ind++] = (uint8_t)conf->m_drv8301_oc_adj;
-	buffer_append_float32_auto(buffer, conf->m_bldc_f_sw_min, &ind);
-	buffer_append_float32_auto(buffer, conf->m_bldc_f_sw_max, &ind);
 	buffer_append_float32_auto(buffer, conf->m_dc_f_sw, &ind);
 	buffer_append_float32_auto(buffer, conf->m_ntc_motor_beta, &ind);
 	buffer[ind++] = conf->m_out_aux_mode;
@@ -391,10 +368,7 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 		return false;
 	}
 
-	conf->pwm_mode = buffer[ind++];
-	conf->comm_mode = buffer[ind++];
 	conf->motor_type = buffer[ind++];
-	conf->sensor_mode = buffer[ind++];
 	conf->l_current_max = buffer_get_float32_auto(buffer, &ind);
 	conf->l_current_min = buffer_get_float32_auto(buffer, &ind);
 	conf->l_in_current_max = buffer_get_float32_auto(buffer, &ind);
@@ -404,8 +378,6 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 	conf->l_max_erpm = buffer_get_float32_auto(buffer, &ind);
 	conf->l_erpm_abs_overspeed = buffer_get_float32_auto(buffer, &ind);
 	conf->l_erpm_start = buffer_get_float16(buffer, 10000, &ind);
-	conf->l_max_erpm_fbrake = buffer_get_float16(buffer, 0.1, &ind);
-	conf->l_max_erpm_fbrake_cc = buffer_get_float16(buffer, 0.1, &ind);
 	conf->l_min_vin = buffer_get_float16(buffer, 10, &ind);
 	conf->l_max_vin = buffer_get_float16(buffer, 10, &ind);
 	conf->l_battery_cut_start = buffer_get_float16(buffer, 10, &ind);
@@ -428,22 +400,6 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 	conf->l_in_current_min_scale = buffer_get_float16(buffer, 10000, &ind);
 	conf->l_duty_start = buffer_get_float16(buffer, 10000, &ind);
 	conf->l_additional_faults = buffer[ind++];
-	conf->sl_min_erpm = buffer_get_float32_auto(buffer, &ind);
-	conf->sl_min_erpm_cycle_int_limit = buffer_get_float32_auto(buffer, &ind);
-	conf->sl_max_fullbreak_current_dir_change = buffer_get_float32_auto(buffer, &ind);
-	conf->sl_cycle_int_limit = buffer_get_float16(buffer, 10, &ind);
-	conf->sl_phase_advance_at_br = buffer_get_float16(buffer, 10000, &ind);
-	conf->sl_cycle_int_rpm_br = buffer_get_float32_auto(buffer, &ind);
-	conf->sl_bemf_coupling_k = buffer_get_float32_auto(buffer, &ind);
-	conf->hall_table[0] = (int8_t)buffer[ind++];
-	conf->hall_table[1] = (int8_t)buffer[ind++];
-	conf->hall_table[2] = (int8_t)buffer[ind++];
-	conf->hall_table[3] = (int8_t)buffer[ind++];
-	conf->hall_table[4] = (int8_t)buffer[ind++];
-	conf->hall_table[5] = (int8_t)buffer[ind++];
-	conf->hall_table[6] = (int8_t)buffer[ind++];
-	conf->hall_table[7] = (int8_t)buffer[ind++];
-	conf->hall_sl_erpm = buffer_get_float32_auto(buffer, &ind);
 	conf->foc_current_kp = buffer_get_float32_auto(buffer, &ind);
 	conf->foc_current_ki = buffer_get_float32_auto(buffer, &ind);
 	conf->foc_f_zv = buffer_get_float32_auto(buffer, &ind);
@@ -570,8 +526,6 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 	conf->m_invert_direction = buffer[ind++];
 	conf->m_drv8301_oc_mode = buffer[ind++];
 	conf->m_drv8301_oc_adj = buffer[ind++];
-	conf->m_bldc_f_sw_min = buffer_get_float32_auto(buffer, &ind);
-	conf->m_bldc_f_sw_max = buffer_get_float32_auto(buffer, &ind);
 	conf->m_dc_f_sw = buffer_get_float32_auto(buffer, &ind);
 	conf->m_ntc_motor_beta = buffer_get_float32_auto(buffer, &ind);
 	conf->m_out_aux_mode = buffer[ind++];
@@ -756,10 +710,7 @@ bool confgenerator_deserialize_appconf(const uint8_t *buffer, app_configuration 
 }
 
 void confgenerator_set_defaults_mcconf(mc_configuration *conf) {
-	conf->pwm_mode = MCCONF_PWM_MODE;
-	conf->comm_mode = MCCONF_COMM_MODE;
 	conf->motor_type = MCCONF_DEFAULT_MOTOR_TYPE;
-	conf->sensor_mode = MCCONF_SENSOR_MODE;
 	conf->l_current_max = MCCONF_L_CURRENT_MAX;
 	conf->l_current_min = MCCONF_L_CURRENT_MIN;
 	conf->l_in_current_max = MCCONF_L_IN_CURRENT_MAX;
@@ -769,8 +720,6 @@ void confgenerator_set_defaults_mcconf(mc_configuration *conf) {
 	conf->l_max_erpm = MCCONF_L_RPM_MAX;
 	conf->l_erpm_abs_overspeed = MCCONF_L_ERPM_ABS_OVERSPEED;
 	conf->l_erpm_start = MCCONF_L_RPM_START;
-	conf->l_max_erpm_fbrake = MCCONF_L_CURR_MAX_RPM_FBRAKE;
-	conf->l_max_erpm_fbrake_cc = MCCONF_L_CURR_MAX_RPM_FBRAKE_CC;
 	conf->l_min_vin = MCCONF_L_MIN_VOLTAGE;
 	conf->l_max_vin = MCCONF_L_MAX_VOLTAGE;
 	conf->l_battery_cut_start = MCCONF_L_BATTERY_CUT_START;
@@ -793,22 +742,6 @@ void confgenerator_set_defaults_mcconf(mc_configuration *conf) {
 	conf->l_in_current_min_scale = MCCONF_L_IN_CURRENT_MIN_SCALE;
 	conf->l_duty_start = MCCONF_L_DUTY_START;
 	conf->l_additional_faults = MCCONF_L_ADDITIONAL_FAULTS;
-	conf->sl_min_erpm = MCCONF_SL_MIN_RPM;
-	conf->sl_min_erpm_cycle_int_limit = MCCONF_SL_MIN_ERPM_CYCLE_INT_LIMIT;
-	conf->sl_max_fullbreak_current_dir_change = MCCONF_SL_MAX_FB_CURR_DIR_CHANGE;
-	conf->sl_cycle_int_limit = MCCONF_SL_CYCLE_INT_LIMIT;
-	conf->sl_phase_advance_at_br = MCCONF_SL_PHASE_ADVANCE_AT_BR;
-	conf->sl_cycle_int_rpm_br = MCCONF_SL_CYCLE_INT_BR;
-	conf->sl_bemf_coupling_k = MCCONF_SL_BEMF_COUPLING_K;
-	conf->hall_table[0] = MCCONF_HALL_TAB_0;
-	conf->hall_table[1] = MCCONF_HALL_TAB_1;
-	conf->hall_table[2] = MCCONF_HALL_TAB_2;
-	conf->hall_table[3] = MCCONF_HALL_TAB_3;
-	conf->hall_table[4] = MCCONF_HALL_TAB_4;
-	conf->hall_table[5] = MCCONF_HALL_TAB_5;
-	conf->hall_table[6] = MCCONF_HALL_TAB_6;
-	conf->hall_table[7] = MCCONF_HALL_TAB_7;
-	conf->hall_sl_erpm = MCCONF_HALL_ERPM;
 	conf->foc_current_kp = MCCONF_FOC_CURRENT_KP;
 	conf->foc_current_ki = MCCONF_FOC_CURRENT_KI;
 	conf->foc_f_zv = MCCONF_FOC_F_ZV;
@@ -935,8 +868,6 @@ void confgenerator_set_defaults_mcconf(mc_configuration *conf) {
 	conf->m_invert_direction = MCCONF_M_INVERT_DIRECTION;
 	conf->m_drv8301_oc_mode = MCCONF_M_DRV8301_OC_MODE;
 	conf->m_drv8301_oc_adj = MCCONF_M_DRV8301_OC_ADJ;
-	conf->m_bldc_f_sw_min = MCCONF_M_BLDC_F_SW_MIN;
-	conf->m_bldc_f_sw_max = MCCONF_M_BLDC_F_SW_MAX;
 	conf->m_dc_f_sw = MCCONF_M_DC_F_SW;
 	conf->m_ntc_motor_beta = MCCONF_M_NTC_MOTOR_BETA;
 	conf->m_out_aux_mode = MCCONF_M_OUT_AUX_MODE;

@@ -483,8 +483,6 @@ static float lib_get_cfg_float(CFG_PARAM p) {
 		case CFG_PARAM_l_min_erpm: res = mcconf->l_min_erpm; break;
 		case CFG_PARAM_l_max_erpm: res = mcconf->l_max_erpm; break;
 		case CFG_PARAM_l_erpm_start: res = mcconf->l_erpm_start; break;
-		case CFG_PARAM_l_max_erpm_fbrake: res = mcconf->l_max_erpm_fbrake; break;
-		case CFG_PARAM_l_max_erpm_fbrake_cc: res = mcconf->l_max_erpm_fbrake_cc; break;
 		case CFG_PARAM_l_min_vin: res = mcconf->l_min_vin; break;
 		case CFG_PARAM_l_max_vin: res = mcconf->l_max_vin; break;
 		case CFG_PARAM_l_battery_cut_start: res = mcconf->l_battery_cut_start; break;
@@ -570,8 +568,6 @@ static bool lib_set_cfg_float(CFG_PARAM p, float value) {
 		case CFG_PARAM_l_min_erpm: mcconf->l_min_erpm = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_max_erpm: mcconf->l_max_erpm = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_erpm_start: mcconf->l_erpm_start = value; changed_mc = 1; res = true; break;
-		case CFG_PARAM_l_max_erpm_fbrake: mcconf->l_max_erpm_fbrake = value; changed_mc = 1; res = true; break;
-		case CFG_PARAM_l_max_erpm_fbrake_cc: mcconf->l_max_erpm_fbrake_cc = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_min_vin: mcconf->l_min_vin = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_max_vin: mcconf->l_max_vin = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_battery_cut_start: mcconf->l_battery_cut_start = value; changed_mc = 1; res = true; break;

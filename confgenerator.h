@@ -12,12 +12,12 @@
 // Constants
 // HFI begin
 #ifdef HFI_SAT_FOC
-#define MCCONF_SIGNATURE		2221170387
+#define MCCONF_SIGNATURE		3095285048
 // Serialized length: the stock motor configuration and the HFI settings.
-#define HFI_MCCONF_LEN			509
+#define HFI_MCCONF_LEN			458
 void confgenerator_set_hfi_defaults(mc_configuration *conf);
 #else
-#define MCCONF_SIGNATURE		112009814
+#define MCCONF_SIGNATURE		3391417598
 #endif
 // HFI end
 #define APPCONF_SIGNATURE		3336459244

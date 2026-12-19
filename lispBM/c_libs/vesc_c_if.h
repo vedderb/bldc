@@ -250,8 +250,8 @@ typedef enum {
 	CFG_PARAM_l_min_erpm,
 	CFG_PARAM_l_max_erpm,
 	CFG_PARAM_l_erpm_start,
-	CFG_PARAM_l_max_erpm_fbrake,
-	CFG_PARAM_l_max_erpm_fbrake_cc,
+	CFG_PARAM_l_max_erpm_fbrake, // Removed: reads 0, set does nothing
+	CFG_PARAM_l_max_erpm_fbrake_cc, // Removed: reads 0, set does nothing
 	CFG_PARAM_l_min_vin,
 	CFG_PARAM_l_max_vin,
 	CFG_PARAM_l_battery_cut_start,

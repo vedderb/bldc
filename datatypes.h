@@ -39,23 +39,6 @@ typedef enum {
 } mc_state;
 
 typedef enum {
-	PWM_MODE_NONSYNCHRONOUS_HISW = 0, // This mode is not recommended
-	PWM_MODE_SYNCHRONOUS, // The recommended and most tested mode
-	PWM_MODE_BIPOLAR // Some glitches occasionally, can kill MOSFETs
-} mc_pwm_mode;
-
-typedef enum {
-	COMM_MODE_INTEGRATE = 0,
-	COMM_MODE_DELAY
-} mc_comm_mode;
-
-typedef enum {
-	SENSOR_MODE_SENSORLESS = 0,
-	SENSOR_MODE_SENSORED,
-	SENSOR_MODE_HYBRID
-} mc_sensor_mode;
-
-typedef enum {
 	FOC_SENSOR_MODE_SENSORLESS = 0,
 	FOC_SENSOR_MODE_ENCODER,
 	FOC_SENSOR_MODE_HALL,
@@ -406,8 +389,6 @@ typedef struct {
 	float l_max_erpm;
 	float l_erpm_abs_overspeed;
 	float l_erpm_start;
-	float l_max_erpm_fbrake;
-	float l_max_erpm_fbrake_cc;
 	float l_min_vin;
 	float l_max_vin;
 	float l_battery_cut_start;
@@ -436,23 +417,7 @@ typedef struct {
 	float lo_in_current_max;
 	float lo_in_current_min;
 
-	// BLDC switching and drive
-	mc_pwm_mode pwm_mode;
-	mc_comm_mode comm_mode;
 	mc_motor_type motor_type;
-	mc_sensor_mode sensor_mode;
-
-	// Sensorless (bldc)
-	float sl_min_erpm;
-	float sl_min_erpm_cycle_int_limit;
-	float sl_max_fullbreak_current_dir_change;
-	float sl_cycle_int_limit;
-	float sl_phase_advance_at_br;
-	float sl_cycle_int_rpm_br;
-	float sl_bemf_coupling_k;
-	// Hall sensor
-	int8_t hall_table[8];
-	float hall_sl_erpm;
 
 	// FOC
 	float foc_current_kp;
@@ -594,8 +559,6 @@ typedef struct {
 	bool m_invert_direction;
 	drv8301_oc_mode m_drv8301_oc_mode;
 	int m_drv8301_oc_adj;
-	float m_bldc_f_sw_min;
-	float m_bldc_f_sw_max;
 	float m_dc_f_sw;
 	float m_ntc_motor_beta;
 	out_aux_mode m_out_aux_mode;
