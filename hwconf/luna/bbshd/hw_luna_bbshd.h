@@ -126,18 +126,6 @@
 // log gate driver supply voltage
 #define NTC_TEMP_MOS3()         GET_GATE_DRIVER_SUPPLY_VOLTAGE()
 
-// Double samples in beginning and end for positive current measurement.
-// Useful when the shunt sense traces have noise that causes offset.
-#ifndef CURR1_DOUBLE_SAMPLE
-#define CURR1_DOUBLE_SAMPLE		0
-#endif
-#ifndef CURR2_DOUBLE_SAMPLE
-#define CURR2_DOUBLE_SAMPLE		0
-#endif
-#ifndef CURR3_DOUBLE_SAMPLE
-#define CURR3_DOUBLE_SAMPLE		0
-#endif
-
 // COMM-port ADC GPIOs
 #define HW_ADC_EXT_GPIO			GPIOC
 #define HW_ADC_EXT_PIN			5
