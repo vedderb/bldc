@@ -512,7 +512,7 @@ void foc_calibration_adc(bool v7, const float *sample) {
 			// Under load the shunts need a longer V0 to settle.
 			float room = (open ? CAL_OPEN_SPAN : .998f) * d->span * st->v_bus;
 			room -= sqrtf(base.x * base.x + base.y * base.y);
-			hfi_sat_pulse_mod(s, cfg, &up, &down, room, 1.f, base.x, base.y, st->phase_cos, st->phase_sin);
+			hfi_sat_pulse_mod(s, cfg, &up, &down, room, 1.f, 1.f, base.x, base.y, st->phase_cos, st->phase_sin);
 			if (!hfi_sat_active(s)) {
 				finish(CAL_LIMIT);
 				return;

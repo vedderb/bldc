@@ -48,4 +48,15 @@ static inline __attribute__((always_inline)) float clamp_abs_f(float x, float li
 	return x;
 }
 
+// clip_f and clamp_abs_f without comparisons, from max(t, 0) = (t + |t|) / 2: half the difference of
+// the distances to the two limits. The sums round to the size of the limits, so these are only for
+// values where a step of 1e-7 of the limit does not matter, which leaves out integrators.
+static inline __attribute__((always_inline)) float clip_fabs_f(float x, float lo, float hi) {
+	return .5f * (lo + hi) + .5f * (fabsf(x - lo) - fabsf(x - hi));
+}
+
+static inline __attribute__((always_inline)) float clamp_fabs_f(float x, float lim) {
+	return .5f * (fabsf(x + lim) - fabsf(x - lim));
+}
+
 #endif

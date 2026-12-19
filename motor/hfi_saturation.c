@@ -114,7 +114,7 @@ HFI_COLD_OS void hfi_sat_init(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t c
 	s->amps_inv = 4.f * c->ld / c->dt;
 	s->level = c->run;
 	s->ripple = c->run;
-	s->volts = c->run * s->amps_inv;
+	hfi_sat_set_volts(s, c->run * s->amps_inv);
 	s->gain = 1.f / max_f(1.f - c->ld / c->lq, .04f);
 	// The current limit applies to both currents, so the largest q
 	// current is smaller with a bias. The points span what is left.
@@ -130,7 +130,7 @@ HFI_COLD_OS void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t c
 	hfi_sat_init(s, c, cal);
 	// A turning motor distorts the carrier. Start above the level and
 	// let the regulator come down.
-	s->volts *= 1.5f;
+	hfi_sat_set_volts(s, 1.5f * s->volts);
 	s->angle = angle;
 	s->speed = speed;
 	s->axis = unit(angle);
@@ -357,6 +357,19 @@ HFI_COLD_OS static void gather(hfi_sat_t *s, hfi_vec_t d, hfi_vec_t r) {
 	}
 }
 
+// An estimate that only settles the carrier level, or that has too little of it for an angle.
+// False when there has been none for too long.
+HFI_COLD_OS static __attribute__((noinline)) bool track_idle(hfi_sat_t *s, float volts) {
+	if (s->hold) {
+		s->hold--;
+	} else if (++s->miss > 1000) {
+		s->status = HFI_NO_RESPONSE;
+		return false;
+	}
+	hfi_sat_set_volts(s, volts);
+	return true;
+}
+
 // One sample of the carrier. inc is the carrier flux commanded since
 // the sample before, in units of the carrier flux. The second differences
 // of flux and current over three samples reject a current ramp, and
@@ -389,24 +402,28 @@ static inline __attribute__((always_inline)) bool track(hfi_sat_t *s, const hfi_
 		float eq = (r.x * d.y - r.y * d.x) * (1.f / 16.f);
 		s->ripple += .25f * (ed - weight * s->ripple);
 		float level = s->ripple;
-		if (s->hold) {
-			s->hold--;
-		} else
-		if (UTILS_LIKELY(level > .25f * s->level)) {
-			// What the carrier draws across itself, less what it draws
-			// there with the estimate on the pole.
-			float seen = eq / level;
-			float err = clamp_abs_f((seen - weight * s->cross) * s->gain, .2f);
-			angle += s->kp * err;
-			s->speed = clamp_abs_f(s->speed + s->ki * err, HFI_SAT_MAX_SPEED);
-			s->miss = 0;
-		} else if (UTILS_UNLIKELY(++s->miss > 1000)) {
-			s->status = HFI_NO_RESPONSE;
-			return false;
-		}
 		// Hold the carrier current against inductance and dead-time error.
 		float nominal = s->level * s->amps_inv;
-		s->volts = clip_f(s->volts + .02f * (weight * s->level - ed) * s->amps_inv, .3f * nominal, 3.f * nominal);
+		float volts = clip_fabs_f(s->volts + .02f * (weight * s->level - ed) * s->amps_inv,
+				.3f * nominal, 3.f * nominal);
+		if (UTILS_UNLIKELY(s->hold || !(level > .25f * s->level))) {
+			if (!track_idle(s, volts)) {
+				return false;
+			}
+		} else {
+			// One division for 1 / level and 1 / volts
+			float inv = 1.f / (level * volts);
+			s->volts = volts;
+			s->volts_inv = inv * level;
+			// What the carrier draws across itself, less what it draws
+			// there with the estimate on the pole.
+			float seen = eq * (inv * volts);
+			float err = clamp_fabs_f((seen - weight * s->cross) * s->gain, .2f);
+			angle += s->kp * err;
+			// With comparisons, as the sums of clamp_fabs_f would round the steps of the integrator away
+			s->speed = clamp_abs_f(s->speed + s->ki * err, HFI_SAT_MAX_SPEED);
+			s->miss = 0;
+		}
 	}
 	if (UTILS_UNLIKELY(fabsf(angle) > (float)M_PI)) {
 		angle += angle > 0.f ? -2.f * (float)M_PI : 2.f * (float)M_PI;
@@ -418,11 +435,22 @@ static inline __attribute__((always_inline)) bool track(hfi_sat_t *s, const hfi_
 // How far each phase current is below where a half period began, or above
 // where it ends, at its own edge. A phase current falls for as long as
 // another phase is high and it is not.
-static inline __attribute__((always_inline)) void edge_turn(hfi_vec_t v, float scale, float *d) {
-	float h = .8660254f * v.y, ab = 1.5f * v.x - h, bc = 2.f * h, ca = -1.5f * v.x - h;
-	d[0] = scale * (max_f(-ab, 0.f) + max_f(ca, 0.f));
-	d[1] = scale * (max_f(ab, 0.f) + max_f(-bc, 0.f));
-	d[2] = scale * (max_f(bc, 0.f) + max_f(-ca, 0.f));
+//
+// With the line voltages ab = x - h, bc = 2 h and ca = -x - h that is, for the three phases,
+// scale * (max(-ab, 0) + max(ca, 0)), scale * (max(ab, 0) + max(-bc, 0)) and
+// scale * (max(bc, 0) + max(-ca, 0)). Written with max(t, 0) = (t + |t|) / 2, which takes
+// no comparisons. half_scale is half of that scale.
+static inline __attribute__((always_inline)) void edge_turn(hfi_vec_t v, float half_scale, float *d) {
+	float x = 1.5f * v.x, h = .8660254f * v.y;
+	float m = fabsf(x - h), p = fabsf(x + h), h2 = 2.f * fabsf(h), h3 = 3.f * h;
+	d[0] = half_scale * (m + p - 2.f * x);
+	d[1] = half_scale * (m + h2 + x - h3);
+	d[2] = half_scale * (p + h2 + x + h3);
+}
+
+// Twice clamp_abs_f(u + 0.5, 1) + clamp_abs_f(v - 0.5, 1), as in clamp_fabs_f
+static inline __attribute__((always_inline)) float dead_phase(float u, float v) {
+	return (fabsf(u + 1.5f) - fabsf(u - .5f)) + (fabsf(v + .5f) - fabsf(v - 1.5f));
 }
 
 // The carrier flux that the dead time took since the last V0. A phase
@@ -435,14 +463,16 @@ static inline __attribute__((always_inline)) void edge_turn(hfi_vec_t v, float s
 // and with the current of the middle of each half instead the estimate
 // sticks to the phase whose current crosses zero.
 static inline hfi_vec_t dead_flux(const hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t i) {
-	float k = c->hold_inv, third = k * s->ripple * (1.f / 3.f), r[3], f[3];
-	edge_turn(s->b, third, r);
-	edge_turn(s->a, third, f);
+	float k = c->hold_inv, sixth = k * s->ripple * (1.f / 6.f), r[3], f[3];
+	edge_turn(s->b, sixth, r);
+	edge_turn(s->a, sixth, f);
 	float lx = k * s->last.x, lh = .8660254f * k * s->last.y, ix = k * i.x, ih = .8660254f * k * i.y;
-	float pa = clamp_abs_f(lx - r[0] + .5f, 1.f) + clamp_abs_f(ix + f[0] - .5f, 1.f);
-	float pb = clamp_abs_f(lh - .5f * lx - r[1] + .5f, 1.f) + clamp_abs_f(ih - .5f * ix + f[1] - .5f, 1.f);
-	float pc = clamp_abs_f(-lh - .5f * lx - r[2] + .5f, 1.f) + clamp_abs_f(-ih - .5f * ix + f[2] - .5f, 1.f);
-	return (hfi_vec_t){s->dead * (2.f * pa - pb - pc), 1.7320508f * s->dead * (pb - pc)};
+	// Each phase at its two edges, as twice the parts of the dead time that it loses there
+	float pa = dead_phase(lx - r[0], ix + f[0]);
+	float pb = dead_phase(lh - .5f * lx - r[1], ih - .5f * ix + f[1]);
+	float pc = dead_phase(-lh - .5f * lx - r[2], -ih - .5f * ix + f[2]);
+	float half = .5f * s->dead;
+	return (hfi_vec_t){half * (2.f * pa - pb - pc), 1.7320508f * half * (pb - pc)};
 }
 
 HFI_ICODE bool hfi_sat_v0(hfi_sat_t *s, const hfi_settings_t *c, const float abc[3]) {
@@ -481,7 +511,7 @@ HFI_ICODE void hfi_sat_v7(hfi_sat_t *s, const hfi_settings_t *c, const float abc
 }
 
 HFI_ICODE bool hfi_sat_pulse_mod(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t *up, hfi_vec_t *down,
-		float room, float norm, float bx, float by, float cs, float sn) {
+		float room, float norm, float inv_norm, float bx, float by, float cs, float sn) {
 	if (UTILS_UNLIKELY(!(room > 0.f))) {
 		s->status = HFI_NO_ROOM;
 		return false;
@@ -509,10 +539,18 @@ HFI_ICODE bool hfi_sat_pulse_mod(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_
 	s->sign = x;
 	s->axis = u;
 	// Half the carrier volts for each unit of carrier flux.
-	float v = .5f * norm * min_f(s->volts, room);
-	// Only dead_flux uses it, for low side shunts
-	if (hfi_sat_low_side(c)) {
-		s->dead = .5f * c->dead / v;
+	// Only dead_flux uses the dead time, for low side shunts. It is half of c->dead over v.
+	float v;
+	if (UTILS_LIKELY(s->volts <= room)) {
+		v = .5f * norm * s->volts;
+		if (hfi_sat_low_side(c)) {
+			s->dead = c->dead * (inv_norm * s->volts_inv);
+		}
+	} else {
+		v = .5f * norm * room;
+		if (hfi_sat_low_side(c)) {
+			s->dead = .5f * c->dead / v;
+		}
 	}
 	hfi_vec_t w, base = {0};
 	if (UTILS_UNLIKELY(s->open)) {

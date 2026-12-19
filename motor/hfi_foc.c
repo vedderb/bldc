@@ -539,10 +539,10 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, float norm
 	}
 	float mag = sqrtf(bx * bx + by * by);
 	h->mod_mag = mag;
-	float bus = st->v_bus;
-	float room = (h->ceiling_s3 - mag) * (bus * (2.f / 3.f));
+	float inv_norm = st->v_bus * (2.f / 3.f);
+	float room = (h->ceiling_s3 - mag) * inv_norm;
 	hfi_vec_t mod;
-	if (UTILS_UNLIKELY(!hfi_sat_pulse_mod(&h->sat, &h->cfg, &mod, &h->next, room, norm, bx, by,
+	if (UTILS_UNLIKELY(!hfi_sat_pulse_mod(&h->sat, &h->cfg, &mod, &h->next, room, norm, inv_norm, bx, by,
 			st->phase_cos, st->phase_sin))) {
 		return false;
 	}

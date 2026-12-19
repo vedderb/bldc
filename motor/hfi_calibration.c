@@ -422,7 +422,7 @@ static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn
 			.step = d->load * hfi_sat_span(bias, least) * (1.f / HFI_SAT_POINTS)};
 	// The carrier is the unit of the measurement. It has to fit beside
 	// the voltage that drives the current.
-	s->volts = min_f(s->volts, d->carrier);
+	hfi_sat_set_volts(s, min_f(s->volts, d->carrier));
 	turn_carrier(s);
 	s->sum[0] = s->sum[1] = s->sum[2] = (hfi_vec_t){0};
 	s->pole_sq = 0.f;

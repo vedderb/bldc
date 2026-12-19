@@ -109,7 +109,8 @@ typedef struct {
 	hfi_vec_t last, di, inc, a, b, next;
 	float ripple; // Carrier current along axis
 	float dead; // A sixth of the carrier flux that a phase loses in the dead time
-	float volts, level, amps_inv, kp, ki, gain;
+	float volts, volts_inv; // Carrier volts and their reciprocal, see hfi_sat_set_volts
+	float level, amps_inv, kp, ki, gain;
 	float bias; // d current per unit of q current
 	float q_inv; // One over the largest q current of the profile
 	float cross; // The profile at the present current
@@ -142,6 +143,12 @@ bool hfi_sat_valid(const hfi_settings_t *cfg, hfi_cal_t cal);
 // Commission with the available phase current and pulse voltage.
 float hfi_sat_reference(const hfi_settings_t *c, float limit, float volts);
 
+// The carrier volts are always set together with their reciprocal, which saves the interrupt a division.
+static inline void hfi_sat_set_volts(hfi_sat_t *s, float volts) {
+	s->volts = volts;
+	s->volts_inv = 1.f / volts;
+}
+
 // Independent measurements of a round rotor can disagree in the last
 // percent. Let the scan decide the axis in that case.
 static inline void hfi_sat_normalize_axes(float *ld, float *lq) {
@@ -164,9 +171,9 @@ bool hfi_sat_v0(hfi_sat_t *s, const hfi_settings_t *c, const float abc[3]);
 void hfi_sat_v7(hfi_sat_t *s, const hfi_settings_t *c, const float abc[3]);
 
 // Add the carrier to the fundamental modulation (bx, by). room is the
-// voltage left for it, norm converts volts to modulation and (cs, sn)
-// is the unit vector of s->angle.
+// voltage left for it, norm converts volts to modulation, inv_norm is
+// one over it and (cs, sn) is the unit vector of s->angle.
 bool hfi_sat_pulse_mod(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t *up, hfi_vec_t *down,
-		float room, float norm, float bx, float by, float cs, float sn);
+		float room, float norm, float inv_norm, float bx, float by, float cs, float sn);
 
 #endif
