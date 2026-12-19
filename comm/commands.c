@@ -28,7 +28,6 @@
 #include "buffer.h"
 #include "terminal.h"
 #include "hw.h"
-#include "mcpwm.h"
 #include "mcpwm_foc.h"
 #include "app.h"
 #include "timeout.h"
@@ -531,15 +530,6 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	case COMM_SET_DETECT: {
 		int32_t ind = 0;
 		display_position_mode = data[ind++];
-
-		if (mc_interface_get_configuration()->motor_type == MOTOR_TYPE_BLDC) {
-			if (display_position_mode == DISP_POS_MODE_NONE) {
-				mc_interface_release_motor();
-			} else if (display_position_mode == DISP_POS_MODE_INDUCTANCE) {
-				mcpwm_set_detect();
-				timeout_reset();
-			}
-		}
 	} break;
 
 	case COMM_SET_SERVO_POS: {
@@ -1746,9 +1736,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	case COMM_HFI_SAT:
 #endif
 	case COMM_TERMINAL_CMD:
-	case COMM_DETECT_MOTOR_PARAM:
 	case COMM_DETECT_MOTOR_R_L:
-	case COMM_DETECT_MOTOR_FLUX_LINKAGE:
 	case COMM_DETECT_ENCODER:
 	case COMM_DETECT_HALL_FOC:
 	case COMM_DETECT_MOTOR_FLUX_LINKAGE_OPENLOOP:
@@ -2217,36 +2205,6 @@ static THD_FUNCTION(blocking_thread, arg) {
 			foc_calibration_execute(send_func_blocking);
 			break;
 #endif
-		case COMM_DETECT_MOTOR_PARAM: {
-			int32_t ind = 0;
-			float detect_current = buffer_get_float32(data, 1e3, &ind);
-			float detect_min_rpm = buffer_get_float32(data, 1e3, &ind);
-			float detect_low_duty = buffer_get_float32(data, 1e3, &ind);
-			float detect_cycle_int_limit;
-			float detect_coupling_k;
-			int8_t detect_hall_table[8];
-			int detect_hall_res;
-
-			if (!conf_general_detect_motor_param(detect_current, detect_min_rpm,
-												 detect_low_duty, &detect_cycle_int_limit, &detect_coupling_k,
-												 detect_hall_table, &detect_hall_res)) {
-				detect_cycle_int_limit = 0.0;
-				detect_coupling_k = 0.0;
-			}
-
-			ind = 0;
-			send_buffer[ind++] = COMM_DETECT_MOTOR_PARAM;
-			buffer_append_int32(send_buffer, (int32_t)(detect_cycle_int_limit * 1000.0), &ind);
-			buffer_append_int32(send_buffer, (int32_t)(detect_coupling_k * 1000.0), &ind);
-			memcpy(send_buffer + ind, detect_hall_table, 8);
-			ind += 8;
-			send_buffer[ind++] = detect_hall_res;
-
-			if (send_func_blocking) {
-				send_func_blocking(send_buffer, ind);
-			}
-		} break;
-
 		case COMM_DETECT_MOTOR_R_L: {
 			mc_configuration *mcconf = mempools_alloc_mcconf();
 			*mcconf = *mc_interface_get_configuration();
@@ -2284,28 +2242,6 @@ static THD_FUNCTION(blocking_thread, arg) {
 
 			mempools_free_mcconf(mcconf);
 			mempools_free_mcconf(mcconf_old);
-		} break;
-
-		case COMM_DETECT_MOTOR_FLUX_LINKAGE: {
-			int32_t ind = 0;
-			float current = buffer_get_float32(data, 1e3, &ind);
-			float min_rpm = buffer_get_float32(data, 1e3, &ind);
-			float duty = buffer_get_float32(data, 1e3, &ind);
-			float resistance = buffer_get_float32(data, 1e6, &ind);
-
-			float linkage;
-			bool res = conf_general_measure_flux_linkage(current, duty, min_rpm, resistance, &linkage);
-
-			if (!res) {
-				linkage = 0.0;
-			}
-
-			ind = 0;
-			send_buffer[ind++] = COMM_DETECT_MOTOR_FLUX_LINKAGE;
-			buffer_append_float32(send_buffer, linkage, 1e7, &ind);
-			if (send_func_blocking) {
-				send_func_blocking(send_buffer, ind);
-			}
 		} break;
 
 		case COMM_DETECT_ENCODER: {

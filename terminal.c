@@ -22,7 +22,6 @@
 #include "ch.h"
 #include "hal.h"
 #include "terminal.h"
-#include "mcpwm.h"
 #include "mcpwm_foc.h"
 #include "mc_interface.h"
 #include "commands.h"
@@ -294,7 +293,6 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 				commands_printf("RPM              : %.1f", (double)fault_vec[i].rpm);
 				commands_printf("Tacho            : %d", fault_vec[i].tacho);
 				commands_printf("Cycles running   : %d", fault_vec[i].cycles_running);
-				commands_printf("Comm step        : %d", fault_vec[i].comm_step);
 				commands_printf("Temperature      : %.2f", (double)fault_vec[i].temperature);
 #ifdef HW_HAS_DRV8301
 				if (fault_vec[i].fault == FAULT_CODE_DRV) {
@@ -329,67 +327,6 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 #ifdef HW_HAS_GATE_DRIVER_SUPPLY_MONITOR
 		commands_printf("Gate driver power supply output voltage: %.2f\n", (double)GET_GATE_DRIVER_SUPPLY_VOLTAGE());
 #endif
-	} else if (strcmp(argv[0], "param_detect") == 0) {
-		// Use COMM_MODE_DELAY and try to figure out the motor parameters.
-		if (argc == 4) {
-			float current = -1.0;
-			float min_rpm = -1.0;
-			float low_duty = -1.0;
-			sscanf(argv[1], "%f", &current);
-			sscanf(argv[2], "%f", &min_rpm);
-			sscanf(argv[3], "%f", &low_duty);
-			commands_printf("Detecting parameters for BLDC...");
-			if (current > 0.0 && current < mc_interface_get_configuration()->l_current_max &&
-					min_rpm > 10.0 && min_rpm < 3000.0 &&
-					low_duty > 0.02 && low_duty < 0.8) {
-
-				float cycle_integrator;
-				float coupling_k;
-				int8_t hall_table[8];
-				int hall_res;
-				if (conf_general_detect_motor_param(current, min_rpm, low_duty, &cycle_integrator, &coupling_k, hall_table, &hall_res)) {
-					commands_printf("Cycle integrator limit: %.2f", (double)cycle_integrator);
-					commands_printf("Coupling factor: %.2f", (double)coupling_k);
-
-					if (hall_res == 0) {
-						commands_printf("Detected hall sensor table:");
-						commands_printf("%i, %i, %i, %i, %i, %i, %i, %i\n",
-								hall_table[0], hall_table[1], hall_table[2], hall_table[3],
-								hall_table[4], hall_table[5], hall_table[6], hall_table[7]);
-					} else if (hall_res == -1) {
-						commands_printf("Hall sensor detection failed:");
-						commands_printf("%i, %i, %i, %i, %i, %i, %i, %i\n",
-								hall_table[0], hall_table[1], hall_table[2], hall_table[3],
-								hall_table[4], hall_table[5], hall_table[6], hall_table[7]);
-					} else if (hall_res == -2) {
-						commands_printf("WS2811 enabled. Hall sensors cannot be used.\n");
-					} else if (hall_res == -3) {
-						commands_printf("Encoder enabled. Hall sensors cannot be used.\n");
-					}
-				} else {
-					commands_printf("Detection failed. Try again with different parameters.\n");
-				}
-			} else {
-				commands_printf("Invalid argument(s)");
-				if (!(current > 0.0 && current < mc_interface_get_configuration()->l_current_max)) {
-					commands_printf("Current must be between 0.0 and %.2f", (double)mc_interface_get_configuration()->l_current_max);
-				}
-				if (!(min_rpm > 10.0 && min_rpm < 3000.0)) {
-					commands_printf("ERPM must be between 10 and 3000");
-				}
-				if (!(low_duty > 0.02 && low_duty < 0.8)) {
-					commands_printf("Duty must be between 0.02 and 0.8");
-				}
-				commands_printf(" ");
-			}
-		} else {
-			commands_printf("This command requires three arguments. [current erpm duty]\n");
-		}
-	} else if (strcmp(argv[0], "rpm_dep") == 0) {
-		mc_rpm_dep_struct rpm_dep = mcpwm_get_rpm_dep();
-		commands_printf("Cycle int limit: %.2f", (double)rpm_dep.cycle_int_limit);
-		commands_printf("Cycle int limit running: %.2f", (double)rpm_dep.cycle_int_limit_running);
-		commands_printf("Cycle int limit max: %.2f\n", (double)rpm_dep.cycle_int_limit_max);
 	} else if (strcmp(argv[0], "foc_encoder_detect") == 0) {
 		if (argc == 2) {
 			float current = -1.0;
@@ -489,41 +426,6 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 			}
 		} else {
 			commands_printf("This command requires one argument. [duty]\n");
-		}
-	} else if (strcmp(argv[0], "measure_linkage") == 0) {
-		if (argc == 5) {
-			float current = -1.0;
-			float duty = -1.0;
-			float min_erpm = -1.0;
-			float res = -1.0;
-			sscanf(argv[1], "%f", &current);
-			sscanf(argv[2], "%f", &duty);
-			sscanf(argv[3], "%f", &min_erpm);
-			sscanf(argv[4], "%f", &res);
-			commands_printf("Measuring flux linkage...");
-			if (current > 0.0 && current <= mc_interface_get_configuration()->l_current_max &&
-					min_erpm > 0.0 && duty > 0.02 && duty <= 0.9 && res >= 0.0) {
-				float linkage;
-				conf_general_measure_flux_linkage(current, duty, min_erpm, res, &linkage);
-				commands_printf("Flux linkage: %.7f\n", (double)linkage);
-			} else {
-				commands_printf("Invalid argument(s).");
-				if (!(current > 0.0 && current <= mc_interface_get_configuration()->l_current_max)) {
-					commands_printf("Current must be between 0.0 and %.2f", (double)mc_interface_get_configuration()->l_current_max);
-				}
-				if (!(duty > 0.02 && duty <= 0.9)) {
-					commands_printf("Duty must be between 0.02 and 0.9");
-				}
-				if (!(min_erpm > 0.0)) {
-					commands_printf("ERPM must be greater than 0.0");
-				}
-				if (!(res >= 0.0)) {
-					commands_printf("Resistance must be greater than 0.0");
-				}
-				commands_printf(" ");
-			}
-		} else {
-			commands_printf("This command requires four arguments. [current duty min_erpm resistance]\n");
 		}
 	} else if (strcmp(argv[0], "measure_res_ind") == 0) {
 		mc_configuration *mcconf = mempools_alloc_mcconf();
@@ -1154,14 +1056,6 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 			"volt\0"
 			"  Prints different voltages\0"
 
-			"param_detect [current] [min_rpm] [low_duty]\0"
-			"  Spin up the motor in COMM_MODE_DELAY and compute its parameters.\0"
-			"  This test should be performed without load on the motor.\0"
-			"  Example: param_detect 5.0 600 0.06\0"
-
-			"rpm_dep\0"
-			"  Prints some rpm-dep values\0"
-
 			"foc_encoder_detect [current]\0"
 			"  Run the motor at 1Hz on open loop and compute encoder settings\0"
 
@@ -1170,11 +1064,6 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 
 			"measure_ind [duty]\0"
 			"  Send short voltage pulses, measure the current and calculate the motor inductance\0"
-
-			"measure_linkage [current] [duty] [min_erpm] [motor_res]\0"
-			"  Run the motor in BLDC delay mode and measure the flux linkage\0"
-			"  example measure_linkage 5 0.5 700 0.076\0"
-			"  tip: measure the resistance with measure_res first\0"
 
 			"measure_res_ind\0"
 			"  Measure the motor resistance and inductance with an incremental adaptive algorithm.\0"

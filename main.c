@@ -29,7 +29,6 @@
 #include <stdlib.h>
 
 #include "mc_interface.h"
-#include "mcpwm.h"
 #include "mcpwm_foc.h"
 #include "ledpwm.h"
 #include "comm_usb.h"
@@ -201,10 +200,6 @@ static THD_FUNCTION(periodic_thread, arg) {
 	chRegSetThreadName("Main periodic");
 
 	for(;;) {
-		if (mc_interface_get_state() == MC_STATE_DETECTING) {
-			commands_send_rotor_pos(mcpwm_get_detect_pos());
-		}
-
 		disp_pos_mode display_mode = commands_get_disp_pos_mode();
 
 		switch (display_mode) {
