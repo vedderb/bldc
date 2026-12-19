@@ -59,6 +59,24 @@ void utils_sys_unlock_cnt(void) {
 }
 
 /**
+ * Terminate and join any active threads in @p thds, clearing each slot to NULL.
+ */
+void utils_sys_stop_threads(thread_t *thds[], size_t count) {
+	for (size_t i = 0; i < count; i++) {
+		if (thds[i]) {
+			chThdTerminate(thds[i]);
+		}
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		if (thds[i]) {
+			chThdWait(thds[i]);
+			thds[i] = NULL;
+		}
+	}
+}
+
+/**
  * Get ID of second motor.
  *
  * @return
