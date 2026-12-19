@@ -257,6 +257,42 @@ static bool get_gpio(VESC_PIN io, stm32_gpio_t **port, uint32_t *pin, bool *is_a
 		res = true;
 #endif
 		break;
+	case VESC_PIN_HW_3:
+#ifdef PIN_HW_3
+		*port = PIN_HW_3_GPIO; *pin = PIN_HW_3;
+		res = true;
+#endif
+		break;
+	case VESC_PIN_HW_4:
+#ifdef PIN_HW_4
+		*port = PIN_HW_4_GPIO; *pin = PIN_HW_4;
+		res = true;
+#endif
+		break;
+	case VESC_PIN_HW_5:
+#ifdef PIN_HW_5
+		*port = PIN_HW_5_GPIO; *pin = PIN_HW_5;
+		res = true;
+#endif
+		break;
+	case VESC_PIN_HW_6:
+#ifdef PIN_HW_6
+		*port = PIN_HW_6_GPIO; *pin = PIN_HW_6;
+		res = true;
+#endif
+		break;
+	case VESC_PIN_HW_7:
+#ifdef PIN_HW_7
+		*port = PIN_HW_7_GPIO; *pin = PIN_HW_7;
+		res = true;
+#endif
+		break;
+	case VESC_PIN_HW_8:
+#ifdef PIN_HW_8
+		*port = PIN_HW_8_GPIO; *pin = PIN_HW_8;
+		res = true;
+#endif
+		break;
 	}
 
 	return res;

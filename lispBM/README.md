@@ -3774,6 +3774,15 @@ Configure GPIO pin to mode. Example:
 'pin-adc3   ; ADC3-pin on COMM-port (if available)
 'pin-adc4   ; ADC4-pin on COMM-port (if available)
 'pin-ppm    ; Signal-pin on PPM-port
+; Available only if defined in hwconf
+'pin-hw-1   ; Custom-hw-pin1
+'pin-hw-2   ; Custom-hw-pin2
+'pin-hw-3   ; Custom-hw-pin3
+'pin-hw-4   ; Custom-hw-pin4
+'pin-hw-5   ; Custom-hw-pin5
+'pin-hw-6   ; Custom-hw-pin6
+'pin-hw-7   ; Custom-hw-pin7
+'pin-hw-8   ; Custom-hw-pin8
 
 ; On express the pins are a number and not a symbol.
 

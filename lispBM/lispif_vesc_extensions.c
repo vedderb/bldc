@@ -146,6 +146,24 @@ typedef struct {
 #ifdef PIN_HW_2
 	lbm_uint pin_hw_2;
 #endif
+#ifdef PIN_HW_3
+	lbm_uint pin_hw_3;
+#endif
+#ifdef PIN_HW_4
+	lbm_uint pin_hw_4;
+#endif
+#ifdef PIN_HW_5
+	lbm_uint pin_hw_5;
+#endif
+#ifdef PIN_HW_6
+	lbm_uint pin_hw_6;
+#endif
+#ifdef PIN_HW_7
+	lbm_uint pin_hw_7;
+#endif
+#ifdef PIN_HW_8
+	lbm_uint pin_hw_8;
+#endif
 
 	// Settings
 	lbm_uint l_current_min;
@@ -480,7 +498,36 @@ static bool compare_symbol(lbm_uint sym, lbm_uint *comp) {
 			lbm_add_symbol_const("pin-hw-2", comp);
 		} 
 #endif	
-
+#ifdef PIN_HW_3
+		else if (comp == &syms_vesc.pin_hw_3) {
+			lbm_add_symbol_const("pin-hw-3", comp);
+		}
+#endif
+#ifdef PIN_HW_4
+		else if (comp == &syms_vesc.pin_hw_4) {
+			lbm_add_symbol_const("pin-hw-4", comp);
+		}
+#endif
+#ifdef PIN_HW_5
+		else if (comp == &syms_vesc.pin_hw_5) {
+			lbm_add_symbol_const("pin-hw-5", comp);
+		}
+#endif
+#ifdef PIN_HW_6
+		else if (comp == &syms_vesc.pin_hw_6) {
+			lbm_add_symbol_const("pin-hw-6", comp);
+		}
+#endif
+#ifdef PIN_HW_7
+		else if (comp == &syms_vesc.pin_hw_7) {
+			lbm_add_symbol_const("pin-hw-7", comp);
+		}
+#endif
+#ifdef PIN_HW_8
+		else if (comp == &syms_vesc.pin_hw_8) {
+			lbm_add_symbol_const("pin-hw-8", comp);
+		}
+#endif
 		else if (comp == &syms_vesc.l_current_min) {
 			lbm_add_symbol_const("l-current-min", comp);
 		} else if (comp == &syms_vesc.l_current_max) {
@@ -7295,6 +7342,42 @@ bool lispif_symbol_to_io(lbm_uint sym, stm32_gpio_t **port, uint32_t *pin) {
 #ifdef PIN_HW_2
 	else if (compare_symbol(sym, &syms_vesc.pin_hw_2)) {
 		*port = PIN_HW_2_GPIO; *pin = PIN_HW_2;
+		return true;
+	}
+#endif
+#ifdef PIN_HW_3
+	else if (compare_symbol(sym, &syms_vesc.pin_hw_3)) {
+		*port = PIN_HW_3_GPIO; *pin = PIN_HW_3;
+		return true;
+	}
+#endif
+#ifdef PIN_HW_4
+	else if (compare_symbol(sym, &syms_vesc.pin_hw_4)) {
+		*port = PIN_HW_4_GPIO; *pin = PIN_HW_4;
+		return true;
+	}
+#endif
+#ifdef PIN_HW_5
+	else if (compare_symbol(sym, &syms_vesc.pin_hw_5)) {
+		*port = PIN_HW_5_GPIO; *pin = PIN_HW_5;
+		return true;
+	}
+#endif
+#ifdef PIN_HW_6
+	else if (compare_symbol(sym, &syms_vesc.pin_hw_6)) {
+		*port = PIN_HW_6_GPIO; *pin = PIN_HW_6;
+		return true;
+	}
+#endif
+#ifdef PIN_HW_7
+	else if (compare_symbol(sym, &syms_vesc.pin_hw_7)) {
+		*port = PIN_HW_7_GPIO; *pin = PIN_HW_7;
+		return true;
+	}
+#endif
+#ifdef PIN_HW_8
+	else if (compare_symbol(sym, &syms_vesc.pin_hw_8)) {
+		*port = PIN_HW_8_GPIO; *pin = PIN_HW_8;
 		return true;
 	}
 #endif
