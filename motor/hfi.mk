@@ -24,6 +24,8 @@ $(addprefix $(BUILDDIR)/obj/,$(HFI_SIZE_OBJS)): COPT += -Os -fno-align-functions
 	-fno-if-conversion -fno-move-loop-invariants -fno-tree-dominator-opts -fno-schedule-insns2
 # Legacy HFI needs only the fundamental sine and cosine tables.
 $(BUILDDIR)/obj/utils_math.o: COPT += -fdata-sections
+# A controller without USB drops the buffers and the thread of its serial port.
+$(addprefix $(BUILDDIR)/obj/,comm_usb.o comm_usb_serial.o): COPT += -fdata-sections
 ifneq ($(USE_LDOPT),)
 USE_LDOPT := $(USE_LDOPT),--sort-section=alignment
 else
