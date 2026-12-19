@@ -5366,7 +5366,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 
 	// Calculate the duty cycles for all the phases. This also injects a zero modulation signal to
 	// be able to fully utilize the bus voltage. See https://microchipdeveloper.com/mct5001:start
-	foc_svm(state_m->mod_alpha_raw, state_m->mod_beta_raw, motor, &duty1, &duty2, &duty3);
+	foc_svm_ram(state_m->mod_alpha_raw, state_m->mod_beta_raw, motor, &duty1, &duty2, &duty3);
 
 	FOC_PROFILE_LINE_FINE();
 

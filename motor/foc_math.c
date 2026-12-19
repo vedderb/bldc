@@ -365,6 +365,11 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 	return angle;
 }
 
+FOC_ICODERAM void foc_svm_ram(float alpha, float beta, const motor_all_state_t *motor,
+		uint32_t *tAout, uint32_t *tBout, uint32_t *tCout) {
+	foc_svm(alpha, beta, motor, tAout, tBout, tCout);
+}
+
 #ifdef FOC_FLUX_OBSERVER
 void foc_observer_update_legacy_call(float v_alpha, float v_beta, float i_alpha, float i_beta,
 		float dt, observer_state *state, float *phase, motor_all_state_t *motor) {

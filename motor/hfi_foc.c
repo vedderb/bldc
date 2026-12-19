@@ -516,12 +516,12 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, float norm
 			st->phase_cos, st->phase_sin))) {
 		return false;
 	}
-	foc_svm(mod.x, mod.y, m, duty, duty + 1, duty + 2);
+	foc_svm_ram(mod.x, mod.y, m, duty, duty + 1, duty + 2);
 	return true;
 }
 
 HFI_ICODE void hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]) {
-	foc_svm(h->next.x, h->next.y, m, duty, duty + 1, duty + 2);
+	foc_svm_ram(h->next.x, h->next.y, m, duty, duty + 1, duty + 2);
 }
 
 
