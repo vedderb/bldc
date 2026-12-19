@@ -3590,7 +3590,7 @@ static __attribute__((noinline)) void control_loop_calibration(
 }
 #endif
 
-FOC_AUX static __attribute__((noinline)) float control_loop_encoder_angle(
+static inline __attribute__((always_inline)) float control_loop_encoder_angle(
 		const motor_all_state_t *motor_now, const mc_configuration *conf_now) {
 	float angle_now = (conf_now->m_sensor_port_mode == SENSOR_PORT_MODE_TS5700N8501_MULTITURN) ?
 			encoder_read_deg_multiturn() : motor_now->m_enc_ang_deg;
