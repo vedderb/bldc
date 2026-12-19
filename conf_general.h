@@ -139,17 +139,6 @@
 #define STM32_UUID_8				((uint8_t*)0x1FFF7A10)
 
 /*
- *	Run the BLDC speed controller in current mode instead of duty cycle mode. This will
- *	make it behave like the FOC speed controller. The duty cycle mode has the advantage
- *	that it does not require the extra current controller since bldc inherently runs
- *	with duty cycle control. The current controller also outputs a duty cycle in the
- *	end, and then the speed controller might as well do the same without the current
- *	controller dynamics in between. FOC on the other hand is inherently based on current
- *	control.
- */
-#define BLDC_SPEED_CONTROL_CURRENT	1
-
-/*
  *	Run the FOC loop once every N ADC ISR requests. This way the pwm frequency is
  *	detached from the FOC calculation, which because it takes ~25usec it can't work
  *	at >40khz. To set a 100kHz pwm FOC_CONTROL_LOOP_FREQ_DIVIDER can be set at 3

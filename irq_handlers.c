@@ -29,13 +29,6 @@
 #include "irq_handlers.h"
 #include "imu/drdy.h"
 
-CH_IRQ_HANDLER(ADC1_2_3_IRQHandler) {
-	CH_IRQ_PROLOGUE();
-	ADC_ClearITPendingBit(ADC1, ADC_IT_JEOC);
-	mc_interface_adc_inj_int_handler();
-	CH_IRQ_EPILOGUE();
-}
-
 void irq_handlers_init(void) {
 	nvicEnableVector(EXTI9_5_IRQn, 6);
 	nvicEnableVector(EXTI15_10_IRQn, 6);

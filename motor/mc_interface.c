@@ -21,7 +21,7 @@
 #pragma GCC optimize ("Os")
 
 #include "mc_interface.h"
-#include "mcpwm.h"
+#include "mcpwm_dc.h"
 #include "mcpwm_foc.h"
 #include "ledpwm.h"
 #include "stm32f4xx_conf.h"
@@ -144,7 +144,6 @@ FOC_CCMRAM static volatile debug_sampling_mode m_sample_mode_last;
 static volatile int m_sample_offset_last;
 FOC_CCMRAM static volatile int m_sample_now;
 FOC_CCMRAM static volatile int m_sample_trigger;
-static volatile float m_last_adc_duration_sample;
 FOC_CCMRAM static volatile bool m_sample_is_second_motor;
 static volatile gnss_data m_gnss = {0};
 static volatile bool m_wheel_speed_override = false;
@@ -166,6 +165,9 @@ static void run_timer_tasks(volatile motor_if_state_t *motor);
 static void update_stats(volatile motor_if_state_t *motor);
 static volatile motor_if_state_t *motor_now(void);
 static void send_sample_block(int ind, int offset);
+
+// DC where the hardware can run it and the configuration selects it, FOC otherwise
+#define IS_DC(conf)		(MCPWM_DC_SUPPORTED && (conf)->motor_type == MOTOR_TYPE_DC)
 
 // Function pointers
 FOC_CCMRAM static void(*pwn_done_func)(void);
@@ -206,15 +208,13 @@ void mc_interface_init(bool reset_conf) {
 	}
 
 #ifdef HW_HAS_DUAL_MOTORS
+	// Both motors start with FOC. A board that can switch to a single DC motor does that with a new configuration.
 	m_motor_1.m_conf.motor_type = MOTOR_TYPE_FOC;
 	m_motor_2.m_conf.motor_type = MOTOR_TYPE_FOC;
+#else
+	mc_interface_sanitize_motor_type((mc_configuration*)&m_motor_1.m_conf);
 #endif
 
-#ifdef HW_HAS_DUAL_PARALLEL
-	m_motor_1.m_conf.motor_type = MOTOR_TYPE_FOC;
-#endif
-
-	m_last_adc_duration_sample = 0.0;
 	m_sample_len = 1000;
 	m_sample_int = 1;
 	m_sample_now = 0;
@@ -266,22 +266,14 @@ void mc_interface_init(bool reset_conf) {
 	encoder_init(&motor_now()->m_conf);
 
 	// Initialize selected implementation
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		mcpwm_init(&motor_now()->m_conf);
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		mcpwm_dc_init(&motor_now()->m_conf);
+	} else {
 #ifdef HW_HAS_DUAL_MOTORS
 		mcpwm_foc_init((mc_configuration*)&m_motor_1.m_conf, (mc_configuration*)&m_motor_2.m_conf);
 #else
 		mcpwm_foc_init((mc_configuration*)&m_motor_1.m_conf, (mc_configuration*)&m_motor_1.m_conf);
 #endif
-		break;
-
-	default:
-		break;
 	}
 
 	// Seed the filters from live reading so consumers don't see them slowly
@@ -349,18 +341,20 @@ const volatile mc_configuration* mc_interface_get_configuration(void) {
 	return &motor_now()->m_conf;
 }
 
+/**
+ * Make the motor type one that this hardware runs: DC when the configuration selects it and the
+ * hardware supports it, FOC for everything else.
+ */
+void mc_interface_sanitize_motor_type(mc_configuration *conf) {
+	if (!MCPWM_DC_SUPPORTED || conf->motor_type != MOTOR_TYPE_DC) {
+		conf->motor_type = MOTOR_TYPE_FOC;
+	}
+}
+
 void mc_interface_set_configuration(mc_configuration *configuration) {
 	volatile motor_if_state_t *motor = motor_now();
 
-#if defined HW_HAS_DUAL_PARALLEL
-	configuration->motor_type = MOTOR_TYPE_FOC;
-#else
-#ifdef HW_HAS_DUAL_MOTORS
-#ifndef HW_SET_SINGLE_MOTOR
-	configuration->motor_type = MOTOR_TYPE_FOC;
-#endif
-#endif
-#endif
+	mc_interface_sanitize_motor_type(configuration);
 
 	if (motor->m_conf.m_sensor_port_mode != configuration->m_sensor_port_mode) {
 		encoder_deinit();
@@ -396,7 +390,9 @@ void mc_interface_set_configuration(mc_configuration *configuration) {
 #endif
 
 	if (motor->m_conf.motor_type != configuration->motor_type) {
-		mcpwm_deinit();
+		if (MCPWM_DC_SUPPORTED) {
+			mcpwm_dc_deinit();
+		}
 		mcpwm_foc_deinit();
 
 #ifdef HW_SET_SINGLE_MOTOR
@@ -409,22 +405,14 @@ void mc_interface_set_configuration(mc_configuration *configuration) {
 
 		motor->m_conf = *configuration;
 
-		switch (motor->m_conf.motor_type) {
-		case MOTOR_TYPE_BLDC:
-		case MOTOR_TYPE_DC:
-			mcpwm_init(&motor->m_conf);
-			break;
-
-		case MOTOR_TYPE_FOC:
+		if (IS_DC(&motor->m_conf)) {
+			mcpwm_dc_init(&motor->m_conf);
+		} else {
 #ifdef HW_HAS_DUAL_MOTORS
 			mcpwm_foc_init((mc_configuration*)&m_motor_1.m_conf, (mc_configuration*)&m_motor_2.m_conf);
 #else
 			mcpwm_foc_init((mc_configuration*)&m_motor_1.m_conf, (mc_configuration*)&m_motor_1.m_conf);
 #endif
-			break;
-
-		default:
-			break;
 		}
 	} else {
 		motor->m_conf = *configuration;
@@ -432,13 +420,9 @@ void mc_interface_set_configuration(mc_configuration *configuration) {
 
 	update_override_limits(motor, &motor->m_conf);
 
-	switch (motor->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		mcpwm_set_configuration(&motor->m_conf);
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor->m_conf)) {
+		mcpwm_dc_set_configuration(&motor->m_conf);
+	} else {
 #ifdef HW_HAS_DUAL_MOTORS
 		if (motor == &m_motor_1) {
 			m_motor_2.m_conf.foc_f_zv = motor->m_conf.foc_f_zv;
@@ -449,10 +433,6 @@ void mc_interface_set_configuration(mc_configuration *configuration) {
 		}
 #endif
 		mcpwm_foc_set_configuration((mc_configuration*)&motor->m_conf);
-		break;
-
-	default:
-		break;
 	}
 
 	bms_init(&configuration->bms);
@@ -460,18 +440,10 @@ void mc_interface_set_configuration(mc_configuration *configuration) {
 
 bool mc_interface_dccal_done(void) {
 	bool ret = false;
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_is_dccal_done();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_is_dccal_done();
+	} else {
 		ret = mcpwm_foc_is_dccal_done();
-		break;
-
-	default:
-		break;
 	}
 
 	return ret;
@@ -558,18 +530,10 @@ const char* mc_interface_fault_to_string(mc_fault_code fault) {
 
 mc_state mc_interface_get_state(void) {
 	mc_state ret = MC_STATE_OFF;
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_get_state();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_get_state();
+	} else {
 		ret = mcpwm_foc_get_state();
-		break;
-
-	default:
-		break;
 	}
 
 	return ret;
@@ -577,13 +541,8 @@ mc_state mc_interface_get_state(void) {
 
 mc_control_mode mc_interface_get_control_mode(void) {
 	mc_control_mode ret = CONTROL_MODE_NONE;
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_FOC:
+	if (!IS_DC(&motor_now()->m_conf)) {
 		ret = mcpwm_foc_control_mode();
-		break;
-
-	default:
-		break;
 	}
 	return ret;
 }
@@ -597,18 +556,10 @@ void mc_interface_set_duty(float dutyCycle) {
 		return;
 	}
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		mcpwm_set_duty(DIR_MULT * dutyCycle);
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		mcpwm_dc_set_duty(DIR_MULT * dutyCycle);
+	} else {
 		mcpwm_foc_set_duty(DIR_MULT * dutyCycle);
-		break;
-
-	default:
-		break;
 	}
 
 	events_add("set_duty", dutyCycle);
@@ -623,18 +574,10 @@ void mc_interface_set_duty_noramp(float dutyCycle) {
 		return;
 	}
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		mcpwm_set_duty_noramp(DIR_MULT * dutyCycle);
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		mcpwm_dc_set_duty_noramp(DIR_MULT * dutyCycle);
+	} else {
 		mcpwm_foc_set_duty_noramp(DIR_MULT * dutyCycle);
-		break;
-
-	default:
-		break;
 	}
 
 	events_add("set_duty_noramp", dutyCycle);
@@ -649,18 +592,10 @@ void mc_interface_set_pid_speed(float rpm) {
 		return;
 	}
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		mcpwm_set_pid_speed(DIR_MULT * rpm);
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		mcpwm_dc_set_pid_speed(DIR_MULT * rpm);
+	} else {
 		mcpwm_foc_set_pid_speed(DIR_MULT * rpm);
-		break;
-
-	default:
-		break;
 	}
 
 	events_add("set_pid_speed", rpm);
@@ -688,18 +623,10 @@ void mc_interface_set_pid_pos(float pos) {
 
 	utils_norm_angle(&pos);
 
-	switch (conf->motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		mcpwm_set_pid_pos(pos);
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(conf)) {
+		mcpwm_dc_set_pid_pos(pos);
+	} else {
 		mcpwm_foc_set_pid_pos(pos);
-		break;
-
-	default:
-		break;
 	}
 
 	events_add("set_pid_pos", pos);
@@ -714,18 +641,10 @@ void mc_interface_set_current(float current) {
 		return;
 	}
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		mcpwm_set_current(DIR_MULT * current);
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		mcpwm_dc_set_current(DIR_MULT * current);
+	} else {
 		mcpwm_foc_set_current(DIR_MULT * current);
-		break;
-
-	default:
-		break;
 	}
 
 	events_add("set_current", current);
@@ -740,18 +659,10 @@ void mc_interface_set_brake_current(float current) {
 		return;
 	}
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		mcpwm_set_brake_current(DIR_MULT * current);
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		mcpwm_dc_set_brake_current(DIR_MULT * current);
+	} else {
 		mcpwm_foc_set_brake_current(DIR_MULT * current);
-		break;
-
-	default:
-		break;
 	}
 
 	events_add("set_current_brake", current);
@@ -816,19 +727,11 @@ void mc_interface_set_handbrake(float current) {
 		return;
 	}
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
+	if (IS_DC(&motor_now()->m_conf)) {
 		// TODO: Not implemented yet, use brake mode for now.
-		mcpwm_set_brake_current(current);
-		break;
-
-	case MOTOR_TYPE_FOC:
+		mcpwm_dc_set_brake_current(current);
+	} else {
 		mcpwm_foc_set_handbrake(current);
-		break;
-
-	default:
-		break;
 	}
 
 	events_add("set_handbrake", current);
@@ -857,17 +760,8 @@ void mc_interface_set_openloop_current(float current, float rpm) {
 		return;
 	}
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (!IS_DC(&motor_now()->m_conf)) {
 		mcpwm_foc_set_openloop_current(current, DIR_MULT * rpm);
-		break;
-
-	default:
-		break;
 	}
 
 	events_add("set_openloop_current", current);
@@ -881,17 +775,8 @@ void mc_interface_set_openloop_phase(float current, float phase){
 		return;
 	}
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (!IS_DC(&motor_now()->m_conf)) {
 		mcpwm_foc_set_openloop_phase(current, DIR_MULT * phase);
-		break;
-
-	default:
-		break;
 	}
 
 	events_add("set_openloop_phase", phase);
@@ -905,17 +790,8 @@ void mc_interface_set_openloop_duty(float dutyCycle, float rpm){
 		return;
 	}
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (!IS_DC(&motor_now()->m_conf)) {
 		mcpwm_foc_set_openloop_duty(dutyCycle, DIR_MULT * rpm);
-		break;
-
-	default:
-		break;
 	}
 
 	events_add("set_openloop_duty", dutyCycle);
@@ -929,17 +805,8 @@ void mc_interface_set_openloop_duty_phase(float dutyCycle, float phase){
 		return;
 	}
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (!IS_DC(&motor_now()->m_conf)) {
 		mcpwm_foc_set_openloop_duty_phase(dutyCycle, phase); // Should this use DIR_MULT?
-		break;
-
-	default:
-		break;
 	}
 
 	events_add("set_openloop_duty_phase", phase);
@@ -959,36 +826,20 @@ void mc_interface_release_motor(void) {
 		return;
 	}
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		mcpwm_release_motor();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		mcpwm_dc_release_motor();
+	} else {
 		mcpwm_foc_release_motor();
-		break;
-
-	default:
-		break;
 	}
 
 	events_add("release_motor", 0.0);
 }
 
 void mc_interface_release_motor_override(void) {
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		mcpwm_release_motor();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		mcpwm_dc_release_motor();
+	} else {
 		mcpwm_foc_release_motor();
-		break;
-
-	default:
-		break;
 	}
 
 	events_add("release_motor_override", 0.0);
@@ -998,20 +849,16 @@ bool mc_interface_wait_for_motor_release(float timeout) {
 	systime_t time_start = chVTGetSystemTimeX();
 	bool res = false;
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
+	if (IS_DC(&motor_now()->m_conf)) {
 		while (UTILS_AGE_S(time_start) < timeout) {
-			if (mcpwm_get_state() == MC_STATE_OFF) {
+			if (mcpwm_dc_get_state() == MC_STATE_OFF) {
 				res = true;
 				break;
 			}
 
 			chThdSleepMilliseconds(1);
 		}
-		break;
-
-	case MOTOR_TYPE_FOC:
+	} else {
 		while (UTILS_AGE_S(time_start) < timeout) {
 			if (mcpwm_foc_get_state() == MC_STATE_OFF) {
 				res = true;
@@ -1020,10 +867,6 @@ bool mc_interface_wait_for_motor_release(float timeout) {
 
 			chThdSleepMilliseconds(1);
 		}
-		break;
-
-	default:
-		break;
 	}
 
 	return res;
@@ -1035,18 +878,10 @@ bool mc_interface_wait_for_motor_release(float timeout) {
 float mc_interface_get_duty_cycle_set(void) {
 	float ret = 0.0;
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_get_duty_cycle_set();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_get_duty_cycle_set();
+	} else {
 		ret = mcpwm_foc_get_duty_cycle_set();
-		break;
-
-	default:
-		break;
 	}
 
 	return DIR_MULT * ret;
@@ -1055,18 +890,10 @@ float mc_interface_get_duty_cycle_set(void) {
 float mc_interface_get_duty_cycle_now(void) {
 	float ret = 0.0;
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_get_duty_cycle_now();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_get_duty_cycle_now();
+	} else {
 		ret = mcpwm_foc_get_duty_cycle_now();
-		break;
-
-	default:
-		break;
 	}
 
 	return DIR_MULT * ret;
@@ -1075,18 +902,10 @@ float mc_interface_get_duty_cycle_now(void) {
 float mc_interface_get_sampling_frequency_now(void) {
 	float ret = 0.0;
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_get_switching_frequency_now();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_get_switching_frequency_now();
+	} else {
 		ret = mcpwm_foc_get_sampling_frequency_now();
-		break;
-
-	default:
-		break;
 	}
 
 	return ret;
@@ -1095,18 +914,10 @@ float mc_interface_get_sampling_frequency_now(void) {
 float mc_interface_get_rpm(void) {
 	float ret = 0.0;
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_get_rpm();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_get_rpm();
+	} else {
 		ret = mcpwm_foc_get_rpm();
-		break;
-
-	default:
-		break;
 	}
 
 	return DIR_MULT * ret;
@@ -1199,18 +1010,10 @@ float mc_interface_get_watt_hours_charged(bool reset) {
 float mc_interface_get_tot_current(void) {
 	float ret = 0.0;
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_get_tot_current();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_get_tot_current();
+	} else {
 		ret = mcpwm_foc_get_tot_current();
-		break;
-
-	default:
-		break;
 	}
 
 	return ret;
@@ -1219,18 +1022,10 @@ float mc_interface_get_tot_current(void) {
 float mc_interface_get_tot_current_filtered(void) {
 	float ret = 0.0;
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_get_tot_current_filtered();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_get_tot_current_filtered();
+	} else {
 		ret = mcpwm_foc_get_tot_current_filtered();
-		break;
-
-	default:
-		break;
 	}
 
 	return ret;
@@ -1239,18 +1034,10 @@ float mc_interface_get_tot_current_filtered(void) {
 float mc_interface_get_tot_current_directional(void) {
 	float ret = 0.0;
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_get_tot_current_directional();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_get_tot_current_directional();
+	} else {
 		ret = mcpwm_foc_get_tot_current_directional();
-		break;
-
-	default:
-		break;
 	}
 
 	return DIR_MULT * ret;
@@ -1259,18 +1046,10 @@ float mc_interface_get_tot_current_directional(void) {
 float mc_interface_get_tot_current_directional_filtered(void) {
 	float ret = 0.0;
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_get_tot_current_directional_filtered();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_get_tot_current_directional_filtered();
+	} else {
 		ret = mcpwm_foc_get_tot_current_directional_filtered();
-		break;
-
-	default:
-		break;
 	}
 
 	return DIR_MULT * ret;
@@ -1279,18 +1058,10 @@ float mc_interface_get_tot_current_directional_filtered(void) {
 float mc_interface_get_tot_current_in(void) {
 	float ret = 0.0;
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_get_tot_current_in();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_get_tot_current_in();
+	} else {
 		ret = mcpwm_foc_get_tot_current_in();
-		break;
-
-	default:
-		break;
 	}
 
 	return ret;
@@ -1299,18 +1070,10 @@ float mc_interface_get_tot_current_in(void) {
 float mc_interface_get_tot_current_in_filtered(void) {
 	float ret = 0.0;
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_get_tot_current_in_filtered();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_get_tot_current_in_filtered();
+	} else {
 		ret = mcpwm_foc_get_tot_current_in_filtered();
-		break;
-
-	default:
-		break;
 	}
 
 	return ret;
@@ -1324,17 +1087,8 @@ float mc_interface_get_abs_motor_current_unbalance(void) {
 	float ret = 0.0;
 
 #ifdef HW_HAS_3_SHUNTS
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (!IS_DC(&motor_now()->m_conf)) {
 		ret = mcpwm_foc_get_abs_motor_current_unbalance();
-		break;
-
-	default:
-		break;
 	}
 #endif
 	return ret;
@@ -1342,18 +1096,10 @@ float mc_interface_get_abs_motor_current_unbalance(void) {
 
 int mc_interface_set_tachometer_value(int steps) {
 	int ret = 0;
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_set_tachometer_value(DIR_MULT * steps);
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_set_tachometer_value(DIR_MULT * steps);
+	} else {
 		ret = mcpwm_foc_set_tachometer_value(DIR_MULT * steps);
-		break;
-
-	default:
-		break;
 	}
 
 	return DIR_MULT * ret;
@@ -1362,18 +1108,10 @@ int mc_interface_set_tachometer_value(int steps) {
 int mc_interface_get_tachometer_value(bool reset) {
 	int ret = 0;
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_get_tachometer_value(reset);
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_get_tachometer_value(reset);
+	} else {
 		ret = mcpwm_foc_get_tachometer_value(reset);
-		break;
-
-	default:
-		break;
 	}
 
 	return DIR_MULT * ret;
@@ -1382,38 +1120,10 @@ int mc_interface_get_tachometer_value(bool reset) {
 int mc_interface_get_tachometer_abs_value(bool reset) {
 	int ret = 0;
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_get_tachometer_abs_value(reset);
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (IS_DC(&motor_now()->m_conf)) {
+		ret = mcpwm_dc_get_tachometer_abs_value(reset);
+	} else {
 		ret = mcpwm_foc_get_tachometer_abs_value(reset);
-		break;
-
-	default:
-		break;
-	}
-
-	return ret;
-}
-
-float mc_interface_get_last_inj_adc_isr_duration(void) {
-	float ret = 0.0;
-
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		ret = mcpwm_get_last_inj_adc_isr_duration();
-		break;
-
-	case MOTOR_TYPE_FOC:
-		ret = -1.0;
-		break;
-
-	default:
-		break;
 	}
 
 	return ret;
@@ -1504,18 +1214,10 @@ float mc_interface_get_pid_pos_now(void) {
 
 	volatile mc_configuration *conf = &motor_now()->m_conf;
 
-	switch (conf->motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
+	if (IS_DC(conf)) {
 		ret = encoder_read_deg();
-		break;
-
-	case MOTOR_TYPE_FOC:
+	} else {
 		ret = mcpwm_foc_get_pid_pos_now();
-		break;
-
-	default:
-		break;
 	}
 
 	if (encoder_is_configured()) {
@@ -1548,10 +1250,6 @@ void mc_interface_update_pid_pos_offset(float angle_now, bool store) {
 	mc_interface_set_configuration(mcconf);
 
 	mempools_free_mcconf(mcconf);
-}
-
-float mc_interface_get_last_sample_adc_isr_duration(void) {
-	return m_last_adc_duration_sample;
 }
 
 void mc_interface_sample_print_data(debug_sampling_mode mode, uint16_t len, uint8_t decimation, bool raw, 
@@ -1841,18 +1539,8 @@ void mc_interface_set_current_off_delay(float delay_sec) {
 		delay_sec = 5.0;
 	}
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (!IS_DC(&motor_now()->m_conf)) {
 		mcpwm_foc_set_current_off_delay(delay_sec);
-		break;
-
-	default:
-		break;
 	}
 }
 
@@ -1864,19 +1552,13 @@ void mc_interface_override_temp_motor(float temp) {
 
 /**
  * A helper function that should be called before sending commands to control
- * the motor. If the state is detecting, the detection will be stopped.
+ * the motor.
  *
  * @return
  * The amount if milliseconds left until user commands are allowed again.
  *
  */
 int mc_interface_try_input(void) {
-	// TODO: Remove this later
-	if (mc_interface_get_state() == MC_STATE_DETECTING) {
-		mcpwm_stop_pwm();
-		motor_now()->m_ignore_iterations = MCPWM_DETECT_STOP_TIME;
-	}
-
 	int retval = motor_now()->m_ignore_iterations;
 
 	if (!motor_now()->m_ignore_iterations && motor_now()->m_lock_enabled) {
@@ -1887,22 +1569,14 @@ int mc_interface_try_input(void) {
 		}
 	}
 
-	switch (motor_now()->m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		if (!mcpwm_init_done()) {
+	if (IS_DC(&motor_now()->m_conf)) {
+		if (!mcpwm_dc_init_done()) {
 			retval = 1;
 		}
-		break;
-
-	case MOTOR_TYPE_FOC:
+	} else {
 		if (!mcpwm_foc_init_done()) {
 			retval = 1;
 		}
-		break;
-
-	default:
-		break;
 	}
 
 	return retval;
@@ -1986,17 +1660,6 @@ static __attribute__((noinline, cold)) void mc_timer_isr_debug_done(debug_sampli
 		chEvtSignalI(sample_send_tp, (eventmask_t) 1);
 		chSysUnlockFromISR();
 	}
-}
-
-// The currents and voltages of the BLDC detection are stored in place of the samples.
-static __attribute__((noinline, cold)) void mc_timer_isr_debug_detect(adc_sample_t *s) {
-	s->curr0 = (int16_t)(mcpwm_detect_currents[mcpwm_get_comm_step() - 1] * (8.0 / FAC_CURRENT));
-	s->curr1 = (int16_t)(mcpwm_detect_currents_diff[mcpwm_get_comm_step() - 1] * (8.0 / FAC_CURRENT));
-	s->curr2 = 0;
-
-	s->ph1 = (int16_t)mcpwm_detect_voltages[0];
-	s->ph2 = (int16_t)mcpwm_detect_voltages[1];
-	s->ph3 = (int16_t)mcpwm_detect_voltages[2];
 }
 
 // Every 10 ms, and in RAM so that the interrupt in which it falls is not slower than a call into flash.
@@ -2086,7 +1749,7 @@ FOC_ICODERAM static __attribute__((noinline)) void mc_timer_isr_debug_sample(
 
 	// Nothing reads the samples before the capture is done
 	adc_sample_t *s = (adc_sample_t*)&m_samples[ind];
-	const bool is_foc = conf_now->motor_type == MOTOR_TYPE_FOC;
+	const bool is_foc = !IS_DC(conf_now);
 	const int curr_ofs = is_second_motor ? 3 : 0;
 
 	int v1, v2, v3;
@@ -2109,27 +1772,24 @@ FOC_ICODERAM static __attribute__((noinline)) void mc_timer_isr_debug_sample(
 		while (phase_steps >= 250.0f) { phase_steps -= 250.0f; }
 		s->phase = (uint8_t)phase_steps;
 	} else {
-		zero = mcpwm_vzero;
+		// The phase voltages of a DC motor are relative to ground
+		zero = 0;
 		s->phase = 0;
 	}
 
-	if (UTILS_UNLIKELY(state == MC_STATE_DETECTING)) {
-		mc_timer_isr_debug_detect(s);
+	if (m_sample_raw) {
+		s->curr0 = ADC_curr_raw[curr_ofs];
+		s->curr1 = ADC_curr_raw[curr_ofs + 1];
+		s->curr2 = ADC_curr_raw[curr_ofs + 2];
 	} else {
-		if (m_sample_raw) {
-			s->curr0 = ADC_curr_raw[curr_ofs];
-			s->curr1 = ADC_curr_raw[curr_ofs + 1];
-			s->curr2 = ADC_curr_raw[curr_ofs + 2];
-		} else {
-			s->curr0 = ADC_curr_norm_value[curr_ofs] * (float)(8.0 / FAC_CURRENT);
-			s->curr1 = ADC_curr_norm_value[curr_ofs + 1] * (float)(8.0 / FAC_CURRENT);
-			s->curr2 = ADC_curr_norm_value[curr_ofs + 2] * (float)(8.0 / FAC_CURRENT);
-		}
-
-		s->ph1 = v1 - zero;
-		s->ph2 = v2 - zero;
-		s->ph3 = v3 - zero;
+		s->curr0 = ADC_curr_norm_value[curr_ofs] * (float)(8.0 / FAC_CURRENT);
+		s->curr1 = ADC_curr_norm_value[curr_ofs + 1] * (float)(8.0 / FAC_CURRENT);
+		s->curr2 = ADC_curr_norm_value[curr_ofs + 2] * (float)(8.0 / FAC_CURRENT);
 	}
+
+	s->ph1 = v1 - zero;
+	s->ph2 = v2 - zero;
+	s->ph3 = v3 - zero;
 
 	// The sample rate has a division, and it only changes with the settings
 	static float f_sw_dt = 0.0;
@@ -2144,20 +1804,16 @@ FOC_ICODERAM static __attribute__((noinline)) void mc_timer_isr_debug_sample(
 	s->vzero = zero;
 	s->curr_fir = (int16_t)(current * (float)(8.0 / FAC_CURRENT));
 	s->f_sw = f_sw;
-	s->status = mcpwm_get_comm_step() | (mcpwm_read_hall_phase() << 3);
+	s->status = 0;
 
 	m_sample_now = ind + 1;
-
-	// Only measured for BLDC and DC motors. For FOC this is what
-	// mc_interface_get_last_inj_adc_isr_duration returns, without the call.
-	m_last_adc_duration_sample = is_foc ? -1.0f : mc_interface_get_last_inj_adc_isr_duration();
 }
 
 #pragma GCC pop_options
 
 // What the interrupt of every motor type does once it has its currents: the filtered input voltage, the
 // faults that stop the motor, the sums for the averages, the Ah and Wh counters and the debug sampling.
-// One copy in RAM for FOC, where it is part of every control loop, and one in flash for BLDC and DC.
+// One copy in RAM for FOC, where it is part of every control loop, and one in flash for DC.
 static inline __attribute__((always_inline)) void mc_timer_isr_common(
 		motor_if_state_t *motor, bool is_second_motor, float dt, float input_voltage, mc_state state,
 		float current, float current_filtered, float current_in_filtered,
@@ -2303,8 +1959,9 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr_foc(
 			i_bus, abs_current, abs_current_filtered);
 }
 
+#if MCPWM_DC_SUPPORTED
 /**
- * The same for BLDC and DC motors.
+ * The same for DC motors.
  */
 void mc_interface_mc_timer_isr(bool is_second_motor, float dt) {
 #ifdef HW_HAS_DUAL_MOTORS
@@ -2313,28 +1970,14 @@ void mc_interface_mc_timer_isr(bool is_second_motor, float dt) {
 	motor_if_state_t *motor = (motor_if_state_t*)&m_motor_1;
 #endif
 
-	const float current = mcpwm_get_tot_current();
-	const float current_filtered = mcpwm_get_tot_current_filtered();
+	const float current = mcpwm_dc_get_tot_current();
+	const float current_filtered = mcpwm_dc_get_tot_current_filtered();
 
-	mc_timer_isr_common(motor, is_second_motor, dt, GET_INPUT_VOLTAGE(), mcpwm_get_state(),
-			current, current_filtered, mcpwm_get_tot_current_in_filtered(),
+	mc_timer_isr_common(motor, is_second_motor, dt, GET_INPUT_VOLTAGE(), mcpwm_dc_get_state(),
+			current, current_filtered, mcpwm_dc_get_tot_current_in_filtered(),
 			fabsf(current), fabsf(current_filtered));
 }
-
-__attribute__((aligned(16))) void mc_interface_adc_inj_int_handler(void) {
-	switch (m_motor_1.m_conf.motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		mcpwm_adc_inj_int_handler();
-		break;
-
-	case MOTOR_TYPE_FOC:
-		break;
-
-	default:
-		break;
-	}
-}
+#endif
 
 #ifdef HFI_SAT_FOC
 #pragma GCC push_options
@@ -2354,7 +1997,7 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 	float rpm_now = 0.0;
 	float rpm_slow = 0.0; // Slow ERPM for fault codes
 
-	if (motor->m_conf.motor_type == MOTOR_TYPE_FOC) {
+	if (!IS_DC(&motor->m_conf)) {
 		// Low latency is important for avoiding oscillations
 		rpm_now = DIR_MULT * mcpwm_foc_get_rpm_fast();
 		rpm_slow = DIR_MULT * mcpwm_foc_get_rpm();
@@ -2563,7 +2206,7 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 				conf->foc_start_curr_dec * l_current_max_tmp, l_current_max_tmp);
 	}
 
-	const bool one_dof_active = conf->motor_type == MOTOR_TYPE_FOC && mcpwm_foc_get_1dof_active();
+	const bool one_dof_active = !IS_DC(conf) && mcpwm_foc_get_1dof_active();
 
 	// Duty max. 1-DOF control reports the maximum duty cycle all the time.
 	float lo_max_duty = 0.0;
@@ -2809,8 +2452,8 @@ static void run_timer_tasks(volatile motor_if_state_t *motor) {
 	encoder_check_faults(&motor->m_conf, !is_motor_1);
 
 	bool dc_cal_done = mc_interface_dccal_done();
-	// TODO: Implement for BLDC and GPDRIVE
-	if(motor->m_conf.motor_type == MOTOR_TYPE_FOC && dc_cal_done) {
+	// The current offsets are only checked for FOC
+	if (!IS_DC(&motor->m_conf) && dc_cal_done) {
 		float curr0_offset;
 		float curr1_offset;
 		float curr2_offset;
@@ -3129,7 +2772,6 @@ static THD_FUNCTION(fault_stop_thread, arg) {
 			fdata.rpm = mc_interface_get_rpm();
 			fdata.tacho = mc_interface_get_tachometer_value(false);
 			fdata.cycles_running = motor->m_cycles_running;
-			fdata.comm_step = mcpwm_get_comm_step();
 			fdata.temperature = NTC_TEMP(ADC_IND_TEMP_MOS);
 #ifdef HW_HAS_DRV8301
 			if (fault_data_copy.fault_code == FAULT_CODE_DRV) {
@@ -3155,13 +2797,9 @@ static THD_FUNCTION(fault_stop_thread, arg) {
 
 		motor->m_ignore_iterations = motor->m_conf.m_fault_stop_time_ms;
 
-		switch (motor->m_conf.motor_type) {
-		case MOTOR_TYPE_BLDC:
-		case MOTOR_TYPE_DC:
-			mcpwm_stop_pwm();
-			break;
-
-		case MOTOR_TYPE_FOC: {
+		if (IS_DC(&motor->m_conf)) {
+			mcpwm_dc_stop_pwm();
+		} else {
 			// Only shorted from a state without a fault, as shorting after a fault that switched the phases off
 			// alternated with that fault while it repeated, e.g. over temperature every millisecond. A short
 			// that is active stays for other faults that short, as starting again would check the current
@@ -3175,10 +2813,6 @@ static THD_FUNCTION(fault_stop_thread, arg) {
 			} else {
 				mcpwm_foc_stop_pwm(fault_data_copy.is_second_motor);
 			}
-		} break;
-
-		default:
-			break;
 		}
 
 		motor->m_fault_now = fault_data_copy.fault_code;

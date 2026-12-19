@@ -71,17 +71,17 @@
 /*
  * HW resources used:
  *
- * TIM1: mcpwm
+ * TIM1: mcpwm_dc
  * TIM2: mcpwm_foc
  * TIM5: timer
- * TIM8: mcpwm
+ * TIM8: mcpwm_dc
  * TIM3: servo_dec/Encoder (HW_R2)/pwm_servo
  * TIM4: WS2811/WS2812 LEDs/Encoder (other HW)
  *
  * DMA/stream	Device		Function
  * 1, 2			I2C1		Nunchuk, temp on rev 4.5
  * 1, 7			I2C1		Nunchuk, temp on rev 4.5
- * 2, 4			ADC			mcpwm
+ * 2, 4			ADC			mcpwm_dc
  *
  */
 

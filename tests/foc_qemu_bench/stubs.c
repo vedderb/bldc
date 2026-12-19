@@ -211,53 +211,34 @@ void comm_can_set_rpm(uint8_t id, float r) { (void)id; (void)r; }
 void comm_can_set_pos(uint8_t id, float p) { (void)id; (void)p; }
 void comm_can_set_duty(uint8_t id, float d) { (void)id; (void)d; }
 
-/* BLDC mcpwm stubs (unused in FOC mode) */
-volatile float mcpwm_detect_currents[6];
-volatile float mcpwm_detect_currents_diff[6];
-volatile float mcpwm_detect_voltages[6];
-volatile int mcpwm_vzero;
-void mcpwm_init(volatile mc_configuration *c) { (void)c; }
-void mcpwm_deinit(void) {}
-bool mcpwm_init_done(void) { return false; }
-void mcpwm_set_configuration(volatile mc_configuration *c) { (void)c; }
-void mcpwm_set_duty(float d) { (void)d; }
-void mcpwm_set_duty_noramp(float d) { (void)d; }
-void mcpwm_set_pid_speed(float r) { (void)r; }
-void mcpwm_set_pid_pos(float p) { (void)p; }
-void mcpwm_set_current(float c) { (void)c; }
-void mcpwm_set_brake_current(float c) { (void)c; }
-void mcpwm_brake_now(void) {}
-void mcpwm_release_motor(void) {}
-void mcpwm_lock(void) {}
-void mcpwm_unlock(void) {}
-void mcpwm_lock_override_once(void) {}
-int mcpwm_get_comm_step(void) { return 1; }
-float mcpwm_get_duty_cycle_set(void) { return 0; }
-float mcpwm_get_duty_cycle_now(void) { return 0; }
-float mcpwm_get_switching_frequency_now(void) { return 25000.0f; }
-float mcpwm_get_rpm(void) { return 0; }
-mc_state mcpwm_get_state(void) { return MC_STATE_OFF; }
-float mcpwm_get_kv(void) { return 0; }
-float mcpwm_get_kv_filtered(void) { return 0; }
-int mcpwm_get_tachometer_value(bool r) { (void)r; return 0; }
-int mcpwm_get_tachometer_abs_value(bool r) { (void)r; return 0; }
-float mcpwm_get_tot_current(void) { return 0; }
-float mcpwm_get_tot_current_filtered(void) { return 0; }
-float mcpwm_get_tot_current_directional(void) { return 0; }
-float mcpwm_get_tot_current_directional_filtered(void) { return 0; }
-float mcpwm_get_tot_current_in(void) { return 0; }
-float mcpwm_get_tot_current_in_filtered(void) { return 0; }
-void mcpwm_set_detect(void) {}
-float mcpwm_get_detect_pos(void) { return 0; }
-void mcpwm_reset_hall_detect_table(void) {}
-int mcpwm_get_hall_detect_result(int8_t *t) { (void)t; return 0; }
-int mcpwm_read_hall_phase(void) { return 0; }
-float mcpwm_read_reset_avg_cycle_integrator(void) { return 0; }
-void mcpwm_set_comm_mode(mc_comm_mode m) { (void)m; }
-mc_comm_mode mcpwm_get_comm_mode(void) { return COMM_MODE_INTEGRATE; }
-float mcpwm_get_last_adc_isr_duration(void) { return 0; }
-float mcpwm_get_last_inj_adc_isr_duration(void) { return 0; }
-void mcpwm_adc_inj_int_handler(void) {}
+/* DC drive stubs (unused in FOC mode) */
+void mcpwm_dc_init(volatile mc_configuration *c) { (void)c; }
+void mcpwm_dc_deinit(void) {}
+bool mcpwm_dc_init_done(void) { return false; }
+bool mcpwm_dc_is_dccal_done(void) { return true; }
+void mcpwm_dc_set_configuration(volatile mc_configuration *c) { (void)c; }
+void mcpwm_dc_set_duty(float d) { (void)d; }
+void mcpwm_dc_set_duty_noramp(float d) { (void)d; }
+void mcpwm_dc_set_pid_speed(float r) { (void)r; }
+void mcpwm_dc_set_pid_pos(float p) { (void)p; }
+void mcpwm_dc_set_current(float c) { (void)c; }
+void mcpwm_dc_set_brake_current(float c) { (void)c; }
+void mcpwm_dc_release_motor(void) {}
+void mcpwm_dc_stop_pwm(void) {}
+mc_state mcpwm_dc_get_state(void) { return MC_STATE_OFF; }
+float mcpwm_dc_get_duty_cycle_set(void) { return 0; }
+float mcpwm_dc_get_duty_cycle_now(void) { return 0; }
+float mcpwm_dc_get_switching_frequency_now(void) { return 25000.0f; }
+float mcpwm_dc_get_rpm(void) { return 0; }
+float mcpwm_dc_get_tot_current(void) { return 0; }
+float mcpwm_dc_get_tot_current_filtered(void) { return 0; }
+float mcpwm_dc_get_tot_current_directional(void) { return 0; }
+float mcpwm_dc_get_tot_current_directional_filtered(void) { return 0; }
+float mcpwm_dc_get_tot_current_in(void) { return 0; }
+float mcpwm_dc_get_tot_current_in_filtered(void) { return 0; }
+int mcpwm_dc_set_tachometer_value(int t) { (void)t; return 0; }
+int mcpwm_dc_get_tachometer_value(bool r) { (void)r; return 0; }
+int mcpwm_dc_get_tachometer_abs_value(bool r) { (void)r; return 0; }
 
 /* Non-benchmarked encoder driver stubs */
 bool enc_as504x_init(AS504x_config_t *c) { (void)c; return true; }
@@ -319,7 +300,5 @@ uint8_t conf_general_calculate_deadtime(float d, float f) { (void)d; (void)f; re
 void enc_ma782_print_status(ma782_config_t *c) { (void)c; }
 float enc_tle5012_get_magnet_magnitude(TLE5012_config_t *c) { (void)c; return 0.0f; }
 float enc_tle5012_get_temperature(TLE5012_config_t *c) { (void)c; return 0.0f; }
-bool mcpwm_is_dccal_done(void) { return true; }
-void mcpwm_stop_pwm(void) {}
 void terminal_add_fault_data(fault_data *d) { (void)d; }
 

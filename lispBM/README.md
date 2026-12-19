@@ -4149,10 +4149,8 @@ The following selection of app and motor parameters can be read and set from Lis
 'bms-vmax-limit-end     ; VCell above which regen current is not allowed
 
 'motor-type             ; Motor Type
-                        ;    0: BLDC (6-step commutation)
                         ;    1: DC (DC motor on phase A and C)
                         ;    2: FOC (Field Oriented Control)
-                        ;    3: GPD (General Purpose Drive)
 'm-invert-direction     ; Invert motor direction, 0 or 1
 'm-out-aux-mode         ; AUX-pin output mode. Options:
                         ;    0:  OUT_AUX_MODE_OFF

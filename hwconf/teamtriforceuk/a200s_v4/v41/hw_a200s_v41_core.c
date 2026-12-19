@@ -24,7 +24,7 @@
 #include "mc_interface.h"
 #include "commands.h"
 #include "terminal.h"
-#include "mcpwm.h"
+#include "mcpwm_dc.h"
 #include "mcpwm_foc.h"
 #include "app.h"
 #include "mempools.h"
@@ -439,7 +439,7 @@ static void terminal_cmd_doublepulse(int argc, const char** argv)
 	timeout_configure_IWDT_slowest();
 
 	utick = (int)(SYSTEM_CORE_CLOCK / 1000000);
-	mcpwm_deinit();
+	mcpwm_dc_deinit();
 	mcpwm_foc_deinit();
 
 	TIM_Cmd(TIM1, DISABLE);
@@ -538,18 +538,10 @@ static void terminal_cmd_doublepulse(int argc, const char** argv)
 	mc_configuration* mcconf = mempools_alloc_mcconf();
 	*mcconf = *mc_interface_get_configuration();
 
-	switch (mcconf->motor_type) {
-	case MOTOR_TYPE_BLDC:
-	case MOTOR_TYPE_DC:
-		mcpwm_init(mcconf);
-		break;
-
-	case MOTOR_TYPE_FOC:
+	if (mcconf->motor_type == MOTOR_TYPE_DC) {
+		mcpwm_dc_init(mcconf);
+	} else {
 		mcpwm_foc_init(mcconf, mcconf);
-		break;
-
-	default:
-		break;
 	}
 	commands_printf("Done");
 	mempools_free_mcconf(mcconf);

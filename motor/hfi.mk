@@ -1,8 +1,6 @@
 # Opt-in HFI Saturation and saturated flux observer, including both
 # on-board calibrations. VESC Tool finds them by their status reply to COMM_HFI_SAT.
 CSRC += motor/hfi_saturation.c motor/hfi_foc.c motor/foc_flux.c
-# The BLDC and DC drive is built only for controllers that can select it.
-CSRC := $(filter-out motor/mcpwm.c,$(CSRC)) motor/mcpwm_optional.c
 CSRC += motor/hfi_calibration.c motor/foc_calibration.c motor/foc_flux_calibration.c
 USE_OPT += -DFOC_FLUX_OBSERVER -DHFI_SAT_FOC
 HFI_MATH_OBJS = foc_flux.o hfi_saturation.o hfi_foc.o \
