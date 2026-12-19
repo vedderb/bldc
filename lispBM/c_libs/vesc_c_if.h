@@ -684,6 +684,10 @@ typedef struct {
 	bool (*lbm_dyn_lib_find)(const char *name, const char **code);
 	lbm_value (*lbm_bc_create)(const uint8_t *chunk, lbm_uint avail, bool has_offset,
 			bool is_const, const lbm_value *consts, lbm_uint nconsts);
+
+	// Functions below were added in firmware 8.00
+	// Sets id in place of MTPA and field weakening until disabled, iq as usual with mc_set_current
+	void (*foc_set_id_override)(bool enabled, float id);
 } vesc_c_if;
 
 typedef struct {

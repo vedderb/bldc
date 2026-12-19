@@ -1119,6 +1119,9 @@ lbm_value ext_load_native_lib(lbm_value *args, lbm_uint argn) {
 		cif.cif.lbm_get_name_by_symbol = lbm_get_name_by_symbol;
 		cif.cif.lbm_dyn_lib_find = lbm_dyn_lib_find;
 
+		// 8.00
+		cif.cif.foc_set_id_override = mcpwm_foc_set_id_override;
+
 		lib_init_done = true;
 	}
 

@@ -169,6 +169,8 @@ typedef struct {
 	float m_iq_set;
 	float m_i_fw_set;
 	float m_i_fw_override;
+	float m_id_override;
+	bool m_id_override_en;
 	float m_i_in_trim_max;
 	float m_i_in_trim_min;
 	float m_current_off_delay;
