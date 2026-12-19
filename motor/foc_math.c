@@ -365,11 +365,8 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 	return angle;
 }
 
-// Keep RAM for the HFI interrupt path.
-#ifndef HFI_SAT_FOC
-FOC_ICODERAM
-#endif
-void foc_run_fw(motor_all_state_t *motor, float dt) {
+// In RAM. Field weakening is part of the slowest control loop.
+FOC_ICODERAM void foc_run_fw(motor_all_state_t *motor, float dt) {
 	if (!motor->p_fw_enabled) {
 		return;
 	}
@@ -488,6 +485,7 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	motor->m_observer_state.lambda_est = conf_now->foc_motor_flux_linkage;
 	motor->p_overmod_radius = foc_overmod_radius(fminf(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL), conf_now->l_max_duty);
 	motor->p_duty_norm = TWO_BY_SQRT3 / fminf(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL);
+	motor->p_mtpa_gain = conf_now->foc_motor_ld_lq_diff != 0.0 ? 0.25 / conf_now->foc_motor_ld_lq_diff : 0.0;
 	motor->p_1dof_radius = foc_overmod_radius(conf_now->foc_overmod_factor, conf_now->l_max_duty);
 	// Faster torque loops got unstable with the PWM delay in simulations
 	motor->p_1dof_bandwidth = fminf(0.3 * conf_now->foc_current_kp / conf_now->foc_motor_l, 1000.0);

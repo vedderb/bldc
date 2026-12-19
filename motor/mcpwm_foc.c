@@ -100,7 +100,7 @@ static __attribute__((noinline)) float sensor_openloop_assist(motor_all_state_t 
 FOC_ICODERAM static __attribute__((noinline)) void read_encoder_phase(motor_all_state_t *motor_now,
 		const mc_configuration *conf_now, encoder_type_t type);
 FOC_ICODERAM static __attribute__((noinline)) void update_pos_pid_div(motor_all_state_t *motor_now, float angle_now);
-FOC_AUX static __attribute__((noinline)) void audio_inject(motor_all_state_t *motor, float dt,
+FOC_ICODERAM static __attribute__((noinline)) void audio_inject(motor_all_state_t *motor, float dt,
 		float voltage_normalize, float s, float c);
 FOC_AUX static __attribute__((noinline)) void hfi_inject_v1(motor_all_state_t *motor, float hfi_voltage,
 		float hfi_mod, float *mod_alpha, float *mod_beta);
@@ -3481,14 +3481,14 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 }
 
 static inline __attribute__((always_inline)) void apply_mtpa(
-		const mc_configuration *conf_now, const motor_state_t *state_now,
-		float *id_set_tmp, float *iq_set_tmp) {
+		const motor_all_state_t *motor_now, const mc_configuration *conf_now,
+		const motor_state_t *state_now, float *id_set_tmp, float *iq_set_tmp) {
 	const float ld_lq_diff = conf_now->foc_motor_ld_lq_diff;
 	const float lambda = conf_now->foc_motor_flux_linkage;
 
 	const float iq_ref = utils_min_abs(*iq_set_tmp, state_now->iq_filter);
 
-	float id_new = (lambda - sqrtf(SQ(lambda) + 8.0 * SQ(ld_lq_diff * iq_ref))) / (4.0 * ld_lq_diff);
+	float id_new = (lambda - sqrtf(SQ(lambda) + 8.0 * SQ(ld_lq_diff * iq_ref))) * motor_now->p_mtpa_gain;
 	*id_set_tmp = id_new;
 	*iq_set_tmp = SIGN(*iq_set_tmp) * sqrtf(SQ(*iq_set_tmp) - SQ(id_new));
 }
@@ -4165,7 +4165,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		} else if (UTILS_UNLIKELY(conf_now->foc_mtpa_mode != MTPA_MODE_OFF &&
 				conf_now->foc_motor_ld_lq_diff != 0.0 &&
 				control_mode != CONTROL_MODE_OPENLOOP_PHASE)) {
-			apply_mtpa(conf_now, state_now, &id_set_tmp, &iq_set_tmp);
+			apply_mtpa(motor_now, conf_now, state_now, &id_set_tmp, &iq_set_tmp);
 		}
 
 		motor_now->m_1dof.id_set = id_set_tmp;

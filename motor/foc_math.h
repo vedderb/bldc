@@ -277,6 +277,7 @@ typedef struct {
 	float p_inv_ld_lq_inv; // 1.0 / p_inv_ld_lq
 	float p_v2_v3_inv_avg_half; // (0.5/ld + 0.5/lq)
 	float p_overmod_radius; // Modulation request for the fundamental foc_overmod_factor, see foc_overmod_radius
+	float p_mtpa_gain; // 1.0 / (4.0 * foc_motor_ld_lq_diff) for MTPA, 0.0 without saliency
 	float p_1dof_radius; // Same without the limit for the current controllers
 	float p_1dof_bandwidth;
 	float p_duty_norm;
