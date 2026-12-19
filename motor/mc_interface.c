@@ -3129,13 +3129,21 @@ static THD_FUNCTION(fault_stop_thread, arg) {
 			mcpwm_stop_pwm();
 			break;
 
-		case MOTOR_TYPE_FOC:
-			if (motor->m_conf.m_fault_short_phases & fault_short_bit(fault_data_copy.fault_code)) {
-				mcpwm_foc_short_phases(fault_data_copy.is_second_motor);
+		case MOTOR_TYPE_FOC: {
+			// Only shorted from a state without a fault, as shorting after a fault that switched the phases off
+			// alternated with that fault while it repeated, e.g. over temperature every millisecond. A short
+			// that is active stays for other faults that short, as starting again would check the current
+			// at the fault, which is the short-circuit current then.
+			const bool shorted = mcpwm_foc_is_shorted(fault_data_copy.is_second_motor);
+			if ((motor->m_conf.m_fault_short_phases & fault_short_bit(fault_data_copy.fault_code)) &&
+					(shorted || motor->m_fault_now == FAULT_CODE_NONE)) {
+				if (!shorted) {
+					mcpwm_foc_short_phases(fault_data_copy.is_second_motor);
+				}
 			} else {
 				mcpwm_foc_stop_pwm(fault_data_copy.is_second_motor);
 			}
-			break;
+		} break;
 
 		default:
 			break;

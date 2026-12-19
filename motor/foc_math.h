@@ -668,11 +668,14 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 	UTILS_NAN_ZERO(x1);
 	UTILS_NAN_ZERO(x2);
 
-	// Prevent the magnitude from getting too low, as that makes the angle very unstable.
-	// Comparing the squared magnitude avoids the square root.
-	if ((SQ(x1) + SQ(x2)) < SQ(lambda * 0.5)) {
-		x1 *= 1.1;
-		x2 *= 1.1;
+	// Prevent the magnitude from getting too low, as that makes the angle very unstable. That is the rotor
+	// flux x - L * i, as with Ortega and MXV x is the stator flux, which is small with shorted phases, and
+	// raising it then turned the angle away. Comparing the squared magnitude avoids the square root.
+	const float flux1 = x1 - L_ia;
+	const float flux2 = x2 - L_ib;
+	if ((SQ(flux1) + SQ(flux2)) < SQ(lambda * 0.5)) {
+		x1 += 0.1 * flux1;
+		x2 += 0.1 * flux2;
 	}
 
 	state->x1 = x1;
