@@ -3571,10 +3571,11 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			motor_now->m_i_fw_set = 0.0;
 		} else if (motor_now->p_fw_enabled) {
 			foc_run_fw(motor_now, dt);
-		} else {
+		} else if (conf_now->foc_fw_current_max > 0.0 || motor_now->m_i_fw_set > 0.0) {
 			// The d axis current the back-EMF above the voltage limit needs, so that the current controllers
 			// keep zero torque when coasting after 1-DOF. At a fixed rate, as p_fw_ramp_rate is 0 when FW max
-			// is 0, and a step at speed would brake the motor. Without overmodulation, for margin.
+			// is 0, and a step at speed would brake the motor. Without overmodulation, for margin. With FW max
+			// at 0 the current stays at 0, so there is nothing to do then.
 			const float speed_abs = fabsf(motor_now->m_speed_est_fast);
 			const float bemf = conf_now->foc_motor_flux_linkage * speed_abs;
 			const float v_max = ONE_BY_SQRT3 * conf_now->l_max_duty * state_now->v_bus;
