@@ -573,6 +573,200 @@ int main(void) {
         run_bench_case(&m, dt);
     }
 
+    /*
+     * 1-DOF closed-loop constant-speed PMSM dyno benchmarks (IDs 17..26).
+     * Drives real phase currents from a salient PMSM electrical model so the
+     * observer tracks high electrical speed and 1-DOF enters/regulates/limits
+     * naturally across every 1-DOF mode and operating region.
+     */
+    {
+        typedef struct {
+            int id;
+            const char *name;
+            FOC_1DOF_MODE mode;
+            float omega_e;
+            float iq_cmd;
+            float ld_lq_diff;
+            float overmod;
+            float fw_max;
+            float in_curr_max;
+            bool heavy_obs;
+            int warmup;
+        } dof1_case_t;
+
+        static const dof1_case_t cases[] = {
+            {17, "1dof_off_hi_spd",     FOC_1DOF_MODE_OFF,        6500.0f,  50.0f, 0.000015f, 1.15f, 60.0f, 80.0f, false, 450},
+            {18, "1dof_low_spd_bail",   FOC_1DOF_MODE_MTPV_MODEL,  600.0f,  30.0f, 0.000015f, 1.15f, 60.0f, 80.0f, false, 200},
+            {19, "1dof_mon_unsat",      FOC_1DOF_MODE_MTPV_MODEL, 2800.0f,  10.0f, 0.000015f, 1.15f, 60.0f, 80.0f, false, 350},
+            {20, "1dof_mon_brake",      FOC_1DOF_MODE_MTPV_MODEL, 6500.0f, -20.0f, 0.000015f, 1.15f, 60.0f, 80.0f, false, 450},
+            {21, "1dof_act_model_iso",  FOC_1DOF_MODE_MTPV_MODEL, 6500.0f,  50.0f, 0.0f,      1.15f, 60.0f, 80.0f, false, 500},
+            {22, "1dof_act_model_sal",  FOC_1DOF_MODE_MTPV_MODEL, 6500.0f,  50.0f, 0.000015f, 1.15f, 60.0f, 80.0f, false, 500},
+            {23, "1dof_act_flux_lim",   FOC_1DOF_MODE_MTPV_FLUX,  6500.0f,  75.0f, 0.000015f, 1.15f, 80.0f, 80.0f, false, 500},
+            {24, "1dof_act_esc_lim",    FOC_1DOF_MODE_MTPV_ESC,   6500.0f,  75.0f, 0.000015f, 1.15f, 80.0f, 80.0f, false, 500},
+            {25, "1dof_act_batt_lim",   FOC_1DOF_MODE_MTPV_MODEL, 6500.0f,  75.0f, 0.000015f, 1.15f, 80.0f, 35.0f, false, 500},
+            {26, "1dof_act_esc_heavy",  FOC_1DOF_MODE_MTPV_ESC,   6500.0f,  75.0f, 0.000015f, 1.15f, 80.0f, 80.0f, true,  500},
+        };
+
+        const float v_bus_v = 48.0f;
+        const float inv_fac = 1.0f / (float)FAC_CURRENT1;
+        const float vin_scale = ((float)V_REG / 4095.0f) * (((float)VIN_R1 + (float)VIN_R2) / (float)VIN_R2);
+        const uint16_t vin_adc = (uint16_t)(v_bus_v / vin_scale);
+        const float vph_scale = ((float)V_REG / 4096.0f) * (((float)VIN_R1 + (float)VIN_R2) / (float)VIN_R2);
+
+        for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ci++) {
+            const dof1_case_t *tc = &cases[ci];
+            init_base_conf(&conf);
+            conf.foc_motor_r = 0.030f;
+            conf.foc_motor_l = 0.000060f;
+            conf.foc_motor_flux_linkage = 0.0080f;
+            conf.foc_observer_gain = 1.0e6f;
+            conf.foc_current_kp = 0.06f;
+            conf.foc_current_ki = 30.0f;
+            conf.l_abs_current_max = 300.0f;
+            conf.foc_1dof_mode = tc->mode;
+            conf.foc_1dof_angle_margin = 5.0f;
+            conf.foc_1dof_damping = 0.5f;
+            conf.foc_motor_ld_lq_diff = tc->ld_lq_diff;
+            conf.foc_overmod_factor = tc->overmod;
+            conf.foc_fw_current_max = tc->fw_max;
+            conf.foc_fw_duty_start = 0.85f;
+            conf.foc_fw_ramp_time = 0.02f;
+            conf.l_in_current_max = tc->in_curr_max;
+            conf.lo_in_current_max = tc->in_curr_max;
+            conf.foc_mtpa_mode = (tc->ld_lq_diff > 0.0f) ? MTPA_MODE_IQ_MEASURED : MTPA_MODE_OFF;
+            if (tc->heavy_obs) {
+                conf.foc_observer_type = FOC_OBSERVER_MXLEMMING_LAMBDA_COMP;
+                conf.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
+                conf.foc_sat_comp = 0.05f;
+                conf.foc_temp_comp = true;
+            }
+            apply_conf_and_reset(&conf);
+            set_current_all(tc->iq_cmd);
+
+            float p_theta = 0.0f;
+            float p_id = 0.0f;
+            float p_iq = 0.0f;
+            const float p_r = conf.foc_motor_r;
+            const float p_ld = conf.foc_motor_l - 0.5f * conf.foc_motor_ld_lq_diff;
+            const float p_lq = conf.foc_motor_l + 0.5f * conf.foc_motor_ld_lq_diff;
+            const float p_lam = conf.foc_motor_flux_linkage;
+            /* FOC_CONTROL_SAMPLE_MODE_V0 runs at foc_f_zv / 2 (15 kHz) on both single and dual */
+            const float plant_dt = dt * 2.0f;
+            const float sub_dt = plant_dt * 0.25f;
+            const int ramp_steps = tc->warmup / 2;
+
+            uint32_t ccr_hash = 0;
+            double sum_id = 0.0, sum_iq = 0.0, sum_vd = 0.0, sum_vq = 0.0, sum_phase = 0.0, sum_duty = 0.0;
+            int active_cnt = 0;
+
+            for (int i = 0; i < tc->warmup + BENCH_ITERS; i++) {
+                float omega_now = tc->omega_e;
+                if (i < ramp_steps) {
+                    omega_now = 400.0f + (tc->omega_e - 400.0f) * ((float)i / (float)ramp_steps);
+                }
+                float va_cmd = mcpwm_foc_get_v_alpha();
+                float vb_cmd = mcpwm_foc_get_v_beta();
+                for (int sub = 0; sub < 4; sub++) {
+                    float s = sinf(p_theta);
+                    float c = cosf(p_theta);
+                    float vd = c * va_cmd + s * vb_cmd;
+                    float vq = c * vb_cmd - s * va_cmd;
+                    float did = (vd + omega_now * p_lq * p_iq - p_r * p_id) / p_ld;
+                    float diq = (vq - omega_now * (p_ld * p_id + p_lam) - p_r * p_iq) / p_lq;
+                    p_id += did * sub_dt;
+                    p_iq += diq * sub_dt;
+                    if (p_id > 150.0f) { p_id = 150.0f; }
+                    if (p_id < -150.0f) { p_id = -150.0f; }
+                    if (p_iq > 150.0f) { p_iq = 150.0f; }
+                    if (p_iq < -150.0f) { p_iq = -150.0f; }
+                    p_theta += omega_now * sub_dt;
+                    if (p_theta >= (float)M_PI) { p_theta -= 2.0f * (float)M_PI; }
+                    if (p_theta < -(float)M_PI) { p_theta += 2.0f * (float)M_PI; }
+                }
+
+                float s = sinf(p_theta);
+                float c = cosf(p_theta);
+                float ialpha = c * p_id - s * p_iq;
+                float ibeta  = s * p_id + c * p_iq;
+                float ia = ialpha;
+                float ib = -0.5f * ialpha + 0.8660254f * ibeta;
+                float ic = -(ia + ib);
+
+#ifdef INVERTED_SHUNT_POLARITY
+                int c1 = 2047 - (int)(ia * inv_fac);
+                int c2 = 2047 - (int)(ib * inv_fac);
+                int c3 = 2047 - (int)(ic * inv_fac);
+#else
+                int c1 = 2048 + (int)(ia * inv_fac);
+                int c2 = 2048 + (int)(ib * inv_fac);
+                int c3 = 2048 + (int)(ic * inv_fac);
+#endif
+                if (c1 < 10) { c1 = 10; }
+                if (c1 > 4085) { c1 = 4085; }
+                if (c2 < 10) { c2 = 10; }
+                if (c2 > 4085) { c2 = 4085; }
+                if (c3 < 10) { c3 = 10; }
+                if (c3 > 4085) { c3 = 4085; }
+
+                ADC_Value[ADC_IND_CURR1] = (uint16_t)c1;
+                ADC_Value[ADC_IND_CURR2] = (uint16_t)c2;
+#ifdef HW_HAS_3_SHUNTS
+                ADC_Value[ADC_IND_CURR3] = (uint16_t)c3;
+#endif
+#ifdef HW_HAS_DUAL_MOTORS
+                ADC_Value[ADC_IND_CURR4] = (uint16_t)c1;
+                ADC_Value[ADC_IND_CURR5] = (uint16_t)c2;
+                ADC_Value[ADC_IND_CURR6] = (uint16_t)c3;
+#endif
+                ADC_Value[ADC_IND_VIN_SENS] = vin_adc;
+                float va_s = v_bus_v * 0.5f + va_cmd;
+                float vb_s = v_bus_v * 0.5f + (-0.5f * va_cmd + 0.8660254f * vb_cmd);
+                float vc_s = v_bus_v * 0.5f + (-0.5f * va_cmd - 0.8660254f * vb_cmd);
+                if (va_s < 0.0f) { va_s = 0.0f; }
+                if (vb_s < 0.0f) { vb_s = 0.0f; }
+                if (vc_s < 0.0f) { vc_s = 0.0f; }
+                ADC_Value[ADC_IND_SENS1] = (uint16_t)(va_s / vph_scale);
+                ADC_Value[ADC_IND_SENS2] = (uint16_t)(vb_s / vph_scale);
+                ADC_Value[ADC_IND_SENS3] = (uint16_t)(vc_s / vph_scale);
+#ifdef HW_HAS_DUAL_MOTORS
+                ADC_Value[ADC_IND_SENS4] = (uint16_t)(va_s / vph_scale);
+                ADC_Value[ADC_IND_SENS5] = (uint16_t)(vb_s / vph_scale);
+                ADC_Value[ADC_IND_SENS6] = (uint16_t)(vc_s / vph_scale);
+#endif
+                TIM5->CNT += 467U;
+                TIM1->CR1 |= TIM_CR1_DIR; /* V0 / M1 */
+
+                if (i >= tc->warmup) {
+                    bench_mark_start((uint32_t)tc->id);
+                    mcpwm_foc_adc_int_handler(NULL, 0);
+                    bench_mark_end((uint32_t)tc->id);
+
+                    ccr_hash ^= ((TIM1->CCR1 * 2654435761U) ^ (TIM1->CCR2 * 40503U) ^ TIM1->CCR3);
+                    sum_id    += (double)mcpwm_foc_get_id();
+                    sum_iq    += (double)mcpwm_foc_get_iq();
+                    sum_vd    += (double)mcpwm_foc_get_vd();
+                    sum_vq    += (double)mcpwm_foc_get_vq();
+                    sum_phase += (double)mcpwm_foc_get_phase();
+                    sum_duty  += (double)mcpwm_foc_get_duty_cycle_now();
+                    if (mcpwm_foc_get_1dof_active()) active_cnt++;
+                } else {
+                    mcpwm_foc_adc_int_handler(NULL, 0);
+                }
+            }
+
+            float x1 = 0, x2 = 0;
+            mcpwm_foc_get_observer_state(&x1, &x2);
+            printf("VERIFY id=%02d name=%-24s ccr=%08lx id=%.4f iq=%.4f vd=%.4f vq=%.4f ph=%.4f du=%.4f x1=%.5f x2=%.5f rpm=%.2f tacho=%d 1dof=%d/%d flt=%d\n",
+                   tc->id, tc->name, (unsigned long)ccr_hash,
+                   sum_id / BENCH_ITERS, sum_iq / BENCH_ITERS,
+                   sum_vd / BENCH_ITERS, sum_vq / BENCH_ITERS,
+                   sum_phase / BENCH_ITERS, sum_duty / BENCH_ITERS,
+                   (double)x1, (double)x2, (double)mcpwm_foc_get_rpm_fast(),
+                   mcpwm_foc_get_tachometer_value(false), active_cnt, BENCH_ITERS,
+                   (int)mc_interface_get_fault());
+        }
+    }
+
     printf("BENCH_DONE\n");
     return 0;
 }
