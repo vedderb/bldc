@@ -3479,7 +3479,7 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 #endif
 }
 
-static __attribute__((noinline)) void apply_mtpa(
+static inline __attribute__((always_inline)) void apply_mtpa(
 		const mc_configuration *conf_now, const motor_state_t *state_now,
 		float *id_set_tmp, float *iq_set_tmp) {
 	const float ld_lq_diff = conf_now->foc_motor_ld_lq_diff;
