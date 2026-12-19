@@ -36,6 +36,8 @@ mc_control_mode mcpwm_foc_control_mode(void);
 bool mcpwm_foc_is_dccal_done(void);
 int mcpwm_foc_isr_motor(void);
 void mcpwm_foc_stop_pwm(bool is_second_motor);
+void mcpwm_foc_short_phases(bool is_second_motor);
+bool mcpwm_foc_is_shorted(bool is_second_motor);
 void mcpwm_foc_set_duty(float dutyCycle);
 void mcpwm_foc_set_duty_noramp(float dutyCycle);
 void mcpwm_foc_set_pid_speed(float rpm);

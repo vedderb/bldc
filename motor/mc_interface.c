@@ -2612,6 +2612,31 @@ static volatile motor_if_state_t *motor_now(void) {
 #endif
 }
 
+// Bit of m_fault_short_phases and m_fault_short_release. Only faults where the gate drivers, the current measurement and the
+// configuration can be trusted, and where the short does not heat what is already too hot.
+static uint8_t fault_short_bit(mc_fault_code fault) {
+	switch (fault) {
+	case FAULT_CODE_OVER_VOLTAGE:
+		return 1 << 0;
+	case FAULT_CODE_OVERSPEED:
+	case FAULT_CODE_ABS_OVERSPEED:
+		return 1 << 1;
+	case FAULT_CODE_ENCODER_SPI:
+	case FAULT_CODE_ENCODER_SINCOS_BELOW_MIN_AMPLITUDE:
+	case FAULT_CODE_ENCODER_SINCOS_ABOVE_MAX_AMPLITUDE:
+	case FAULT_CODE_RESOLVER_LOT:
+	case FAULT_CODE_RESOLVER_DOS:
+	case FAULT_CODE_RESOLVER_LOS:
+	case FAULT_CODE_ENCODER_NO_MAGNET:
+	case FAULT_CODE_ENCODER_MAGNET_TOO_STRONG:
+	case FAULT_CODE_ENCODER_FAULT:
+	case FAULT_CODE_ENCODER_SLIP:
+		return 1 << 2;
+	default:
+		return 0;
+	}
+}
+
 static void run_timer_tasks(volatile motor_if_state_t *motor) {
 	bool is_motor_1 = motor == &m_motor_1;
 	mc_interface_select_motor_thread(is_motor_1 ? 1 : 2);
@@ -2646,8 +2671,11 @@ static void run_timer_tasks(volatile motor_if_state_t *motor) {
 	drv_fault |= IS_DRV_FAULT_2();
 #endif
 
-	// Decrease fault iterations
-	if (motor->m_ignore_iterations > 0) {
+	// Decrease fault iterations. Not while the phases are shorted after a fault, unless selected, so
+	// that the fault and the short are held until the back-EMF is below the input voltage.
+	const bool hold_short = mcpwm_foc_is_shorted(!is_motor_1) &&
+			!(motor->m_conf.m_fault_short_release & fault_short_bit(motor->m_fault_now));
+	if (motor->m_ignore_iterations > 0 && !hold_short) {
 		motor->m_ignore_iterations--;
 	}
 	if (motor->m_ignore_iterations == 0) {
@@ -3102,7 +3130,11 @@ static THD_FUNCTION(fault_stop_thread, arg) {
 			break;
 
 		case MOTOR_TYPE_FOC:
-			mcpwm_foc_stop_pwm(fault_data_copy.is_second_motor);
+			if (motor->m_conf.m_fault_short_phases & fault_short_bit(fault_data_copy.fault_code)) {
+				mcpwm_foc_short_phases(fault_data_copy.is_second_motor);
+			} else {
+				mcpwm_foc_stop_pwm(fault_data_copy.is_second_motor);
+			}
 			break;
 
 		default:

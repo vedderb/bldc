@@ -174,6 +174,8 @@ int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *
 	buffer_append_float32_auto(buffer, conf->cc_gain, &ind);
 	buffer_append_float16(buffer, conf->cc_ramp_step_max, 10000, &ind);
 	buffer_append_int32(buffer, conf->m_fault_stop_time_ms, &ind);
+	buffer[ind++] = conf->m_fault_short_phases;
+	buffer[ind++] = conf->m_fault_short_release;
 	buffer_append_float16(buffer, conf->m_duty_ramp_step, 10000, &ind);
 	buffer_append_float32_auto(buffer, conf->m_current_backoff_gain, &ind);
 	buffer_append_uint32(buffer, conf->m_encoder_counts, &ind);
@@ -525,6 +527,8 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 	conf->cc_gain = buffer_get_float32_auto(buffer, &ind);
 	conf->cc_ramp_step_max = buffer_get_float16(buffer, 10000, &ind);
 	conf->m_fault_stop_time_ms = buffer_get_int32(buffer, &ind);
+	conf->m_fault_short_phases = buffer[ind++];
+	conf->m_fault_short_release = buffer[ind++];
 	conf->m_duty_ramp_step = buffer_get_float16(buffer, 10000, &ind);
 	conf->m_current_backoff_gain = buffer_get_float32_auto(buffer, &ind);
 	conf->m_encoder_counts = buffer_get_uint32(buffer, &ind);
@@ -872,6 +876,8 @@ void confgenerator_set_defaults_mcconf(mc_configuration *conf) {
 	conf->cc_gain = MCCONF_CC_GAIN;
 	conf->cc_ramp_step_max = MCCONF_CC_RAMP_STEP;
 	conf->m_fault_stop_time_ms = MCCONF_M_FAULT_STOP_TIME;
+	conf->m_fault_short_phases = MCCONF_M_FAULT_SHORT_PHASES;
+	conf->m_fault_short_release = MCCONF_M_FAULT_SHORT_RELEASE;
 	conf->m_duty_ramp_step = MCCONF_M_RAMP_STEP;
 	conf->m_current_backoff_gain = MCCONF_M_CURRENT_BACKOFF_GAIN;
 	conf->m_encoder_counts = MCCONF_M_ENCODER_COUNTS;

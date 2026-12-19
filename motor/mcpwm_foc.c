@@ -774,6 +774,27 @@ void mcpwm_foc_stop_pwm(bool is_second_motor) {
 }
 
 /**
+ * Short all phases with the low-side FETs, for faults where switching them off would charge the input
+ * through the body diodes at high speed. They stay shorted until the back-EMF is below the input voltage
+ * or the motor is driven again, and mc_interface holds the fault until then unless m_fault_short_release
+ * is set for it. Switches all FETs off instead when the short-circuit current, which
+ * approaches lambda / Ld and peaked at 1.7 times that in simulation when the short starts, could reach
+ * the absolute current limit.
+ */
+void mcpwm_foc_short_phases(bool is_second_motor) {
+	motor_all_state_t *motor = (motor_all_state_t*)M_MOTOR(is_second_motor);
+
+	if (2.0 * motor->m_conf->foc_motor_flux_linkage > motor->m_conf->l_abs_current_max * motor->p_ld) {
+		mcpwm_foc_stop_pwm(is_second_motor);
+		return;
+	}
+
+	motor->m_control_mode = CONTROL_MODE_NONE;
+	motor->m_state = MC_STATE_OFF;
+	full_brake_hw(motor);
+}
+
+/**
  * Use duty cycle control. Absolute values less than MCPWM_MIN_DUTY_CYCLE will
  * stop the motor.
  *
@@ -1207,6 +1228,14 @@ float mcpwm_foc_get_abs_motor_current_filtered_motor(bool is_second_motor) {
 
 mc_state mcpwm_foc_get_state_motor(bool is_second_motor) {
 	return M_MOTOR(is_second_motor)->m_state;
+}
+
+/**
+ * The phases are shorted after a fault, see mcpwm_foc_short_phases.
+ */
+bool mcpwm_foc_is_shorted(bool is_second_motor) {
+	volatile motor_all_state_t *motor = M_MOTOR(is_second_motor);
+	return motor->m_state == MC_STATE_OFF && motor->m_pwm_mode == FOC_PWM_FULL_BRAKE;
 }
 
 /**
@@ -3692,6 +3721,10 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		FOC_PROFILE_LINE_FINE();
 	} else {
 		// Motor is not running
+		if (motor_now->m_pwm_mode == FOC_PWM_FULL_BRAKE) {
+			state_now->i_alpha = ia;
+			state_now->i_beta = ONE_BY_SQRT3 * ia + TWO_BY_SQRT3 * ib;
+		}
 		control_loop_off(motor_now, dt, is_second_motor);
 	}
 
@@ -5159,21 +5192,26 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 	motor_state_t *state_now = &motor_now->m_motor_state;
 	(void)is_second_motor;
 
-	// The current is 0 when the motor is undriven
-	state_now->i_alpha = 0.0;
-	state_now->i_beta = 0.0;
-	state_now->id = 0.0;
-	state_now->iq = 0.0;
-	state_now->id_filter = 0.0;
-	state_now->iq_filter = 0.0;
+	// The current is 0 when the motor is undriven. When the phases are shorted after a fault the
+	// measured current is kept, as with it the observer tracks at zero voltage and the overcurrent
+	// fault still works.
+	const bool shorted = motor_now->m_pwm_mode == FOC_PWM_FULL_BRAKE;
+	if (!shorted) {
+		state_now->i_alpha = 0.0;
+		state_now->i_beta = 0.0;
+		state_now->id = 0.0;
+		state_now->iq = 0.0;
+		state_now->id_filter = 0.0;
+		state_now->iq_filter = 0.0;
+		state_now->i_abs = 0.0;
+		state_now->i_abs_filter = 0.0;
+	}
 	motor_now->m_duty_i_term = 0.0;
 	motor_now->m_1dof.active = false;
 #ifdef HW_HAS_INPUT_CURRENT_SENSOR
 	GET_INPUT_CURRENT_OFFSET(); // TODO: should this be done here?
 #endif
 	state_now->i_bus = 0.0;
-	state_now->i_abs = 0.0;
-	state_now->i_abs_filter = 0.0;
 
 	// Track back emf
 	update_valpha_vbeta(motor_now, 0.0, 0.0, 1.5 / state_now->v_bus, false);
@@ -5257,6 +5295,27 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 
 	float s = state_now->phase_sin;
 	float c = state_now->phase_cos;
+
+	if (shorted) {
+		state_now->id = c * state_now->i_alpha + s * state_now->i_beta;
+		state_now->iq = c * state_now->i_beta  - s * state_now->i_alpha;
+		state_now->id_filter = ema_next(state_now->id_filter, state_now->id, conf_now->foc_current_filter_const);
+		state_now->iq_filter = ema_next(state_now->iq_filter, state_now->iq, conf_now->foc_current_filter_const);
+		state_now->i_abs = NORM2_f(state_now->id, state_now->iq);
+		state_now->i_abs_filter = NORM2_f(state_now->id_filter, state_now->iq_filter);
+
+		// Field weakening starts from the d axis current of the short when the motor is driven again, as
+		// otherwise the current controllers would remove it at the voltage limit and charge the input.
+		motor_now->m_i_fw_set = fminf(fmaxf(-state_now->id_filter, 0.0), conf_now->foc_fw_current_max);
+
+		// Switched off once the line back-EMF is below the input voltage, where the body diodes no
+		// longer rectify. Below that the short only brakes.
+		if ((1.0 / ONE_BY_SQRT3) * conf_now->foc_motor_flux_linkage * fabsf(motor_now->m_speed_est_fast) <
+				0.9 * state_now->v_bus) {
+			stop_pwm_hw(motor_now);
+			motor_now->m_i_fw_set = 0.0;
+		}
+	}
 
 	// Park transform
 	float vd_tmp = c * state_now->v_alpha + s * state_now->v_beta;

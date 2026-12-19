@@ -548,6 +548,12 @@
 #ifndef MCCONF_M_FAULT_STOP_TIME
 #define MCCONF_M_FAULT_STOP_TIME		500	// Ignore commands for this duration in msec when faults occur
 #endif
+#ifndef MCCONF_M_FAULT_SHORT_PHASES
+#define MCCONF_M_FAULT_SHORT_PHASES		0 // Faults that short the phases instead of switching them off
+#endif
+#ifndef MCCONF_M_FAULT_SHORT_RELEASE
+#define MCCONF_M_FAULT_SHORT_RELEASE	0 // Shorting faults that are released after the stop time while still shorted
+#endif
 #ifndef MCCONF_M_RAMP_STEP
 #define MCCONF_M_RAMP_STEP				0.02	// Duty cycle ramping step (1000 times/sec) at maximum duty cycle
 #endif

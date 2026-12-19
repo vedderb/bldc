@@ -566,6 +566,8 @@ typedef struct {
 
 	// Misc
 	int32_t m_fault_stop_time_ms;
+	uint8_t m_fault_short_phases;
+	uint8_t m_fault_short_release;
 	float m_duty_ramp_step;
 	float m_current_backoff_gain;
 	uint32_t m_encoder_counts;
