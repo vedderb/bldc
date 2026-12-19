@@ -103,6 +103,7 @@ SRCS := \
 	$(CURDIR)/bench_main.c \
 	$(ROOT_DIR)/motor/mcpwm_foc.c \
 	$(ROOT_DIR)/motor/foc_math.c \
+	$(ROOT_DIR)/motor/foc_1dof.c \
 	$(ROOT_DIR)/motor/mc_interface.c \
 	$(ROOT_DIR)/motor/virtual_motor.c \
 	$(ROOT_DIR)/util/utils_math.c \
@@ -137,7 +138,7 @@ $(PLUGIN): prof_plugin.c | $(OUT_DIR)
 		-I$(QEMU_INC) $(GLIB_CFLAGS) prof_plugin.c $(GLIB_LIBS) -o $@
 
 # The same files and option as in make/fw.mk
-$(BOARD_OUT)/obj/mcpwm_foc.o $(BOARD_OUT)/obj/foc_math.o $(BOARD_OUT)/obj/mc_interface.o: CFLAGS += -ffp-contract=off
+$(BOARD_OUT)/obj/mcpwm_foc.o $(BOARD_OUT)/obj/foc_math.o $(BOARD_OUT)/obj/foc_1dof.o $(BOARD_OUT)/obj/mc_interface.o: CFLAGS += -ffp-contract=off
 
 $(BOARD_OUT)/obj/%.o: %.c | $(BOARD_OUT)/obj
 	@$(CC) -c $(CFLAGS) $(INCS) $< -o $@

@@ -3098,6 +3098,100 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	control_loop(motor_now, is_second_motor, is_v7);
 }
 
+/**
+ * Set the targets of the current controllers from the current setpoints, with field weakening
+ * and the current limits. It is not used in 1-DOF control, which has its own limits.
+ *
+ * @param i_fw
+ * The field weakening current.
+ */
+static inline __attribute__((always_inline)) void set_current_targets(motor_all_state_t *motor_now, float dt,
+		float id_set_tmp, float iq_set_tmp, float i_fw) {
+	const mc_configuration *conf_now = motor_now->m_conf;
+	motor_state_t *state_now = &motor_now->m_motor_state;
+	const float mod_q = state_now->mod_q_filter;
+
+	// The currents are only changed when field weakening is active
+	if (i_fw != 0.0) {
+//			id_set_tmp -= i_fw;
+		id_set_tmp = utils_max_abs(id_set_tmp, -i_fw);
+		iq_set_tmp -= SIGN(mod_q) * i_fw * conf_now->foc_fw_q_current_factor;
+	}
+
+	// Apply current limits
+
+	// Input current from the power balance of the targets:
+	// v_bus * i_in = 1.5 * (r * (id^2 + iq^2) + speed * iq * (lambda + (ld - lq) * id))
+	// Unlike iq * mod_q it includes the d axis, which is large with MTPA and field weakening. Using
+	// id * mod_d instead would close a loop through the modulation that oscillates when braking near
+	// the voltage limit. The trims correct the motor parameters from the measured input current.
+	const float r = conf_now->foc_motor_r;
+	const float p_d = r * SQ(id_set_tmp);
+	const float p_a = r * SQ(iq_set_tmp);
+	const float p_b = motor_now->m_speed_est_fast * iq_set_tmp *
+			(conf_now->foc_motor_flux_linkage + (motor_now->p_ld - motor_now->p_lq) * id_set_tmp);
+	const float p_in = p_d + p_a + p_b;
+	const float in_to_p = state_now->v_bus * (1.0 / 1.5);
+	const float p_max = (conf_now->lo_in_current_max + motor_now->m_i_in_trim_max) * in_to_p;
+	const float p_min = (conf_now->lo_in_current_min + motor_now->m_i_in_trim_min) * in_to_p;
+	const float trim_rate = 2.0 * M_PI * 2.0 * dt;
+
+	if (p_in > p_max || p_in < p_min) {
+		// iq is scaled by the smallest positive root of p_a * k^2 + p_b * k + c = 0, written so that it
+		// does not divide by p_a. Over the upper limit c < 0 and that is the only positive root, also
+		// when braking at low speed (p_b < 0), unless the d axis alone exceeds the limit. Over the lower
+		// limit p_b < 0 < c and both roots are positive.
+		const bool over_max = p_in > p_max;
+		const float c = p_d - (over_max ? p_max : p_min);
+		const float disc = SQ(p_b) - 4.0 * p_a * c;
+		float k = 0.0;
+		if (disc > 0.0 && !(over_max && c >= 0.0)) {
+			k = 2.0 * fabsf(c) / (sqrtf(disc) + (over_max ? p_b : -p_b));
+		}
+		utils_truncate_number(&k, 0.0, 1.0);
+		iq_set_tmp *= k;
+
+		if (over_max) {
+			motor_now->m_i_in_trim_max += (conf_now->lo_in_current_max - state_now->i_bus) * trim_rate;
+		} else {
+			motor_now->m_i_in_trim_min += (conf_now->lo_in_current_min - state_now->i_bus) * trim_rate;
+		}
+	}
+
+	utils_truncate_number_abs(&motor_now->m_i_in_trim_max, 0.25 * fabsf(conf_now->lo_in_current_max));
+	utils_truncate_number_abs(&motor_now->m_i_in_trim_min, 0.25 * fabsf(conf_now->lo_in_current_min));
+
+	if (mod_q > 0.0) {
+		utils_truncate_number(&iq_set_tmp, conf_now->lo_current_min, conf_now->lo_current_max);
+	} else {
+		utils_truncate_number(&iq_set_tmp, -conf_now->lo_current_max, -conf_now->lo_current_min);
+	}
+
+	float current_max_abs = fabsf(utils_max_abs(conf_now->lo_current_max, conf_now->lo_current_min));
+	utils_truncate_number_abs(&id_set_tmp, current_max_abs);
+
+	// Limit the length of the current vector. Comparing the squared lengths
+	// means that the square root is only calculated when limiting.
+	const float iq_max_sq = SQ(current_max_abs) - SQ(id_set_tmp);
+	if (SQ(iq_set_tmp) > iq_max_sq) {
+		const float iq_max = sqrtf(iq_max_sq);
+		iq_set_tmp = iq_set_tmp > 0.0 ? iq_max : -iq_max;
+	}
+
+	if (!state_now->id_override_hfi) {
+		state_now->id_target = id_set_tmp;
+	}
+	state_now->iq_target = iq_set_tmp;
+}
+
+// The targets for the current controllers when they take over from 1-DOF control, as it does
+// not set them. In flash, as it only runs then.
+static __attribute__((noinline)) void set_current_targets_after_1dof(motor_all_state_t *motor_now, float dt) {
+	// Only the override gives a field weakening current in 1-DOF control, see control_loop
+	const float i_fw = motor_now->m_i_fw_override > 0.01 ? motor_now->m_i_fw_override : 0.0;
+	set_current_targets(motor_now, dt, motor_now->m_1dof.id_set, motor_now->m_1dof.iq_set, i_fw);
+}
+
 FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		bool is_second_motor, bool is_v7) {
 	mc_configuration *conf_now = motor_now->m_conf;
@@ -3559,8 +3653,6 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		motor_now->m_1dof.id_set = id_set_tmp;
 		motor_now->m_1dof.iq_set = iq_set_tmp;
 
-		const float mod_q = state_now->mod_q_filter;
-
 		FOC_PROFILE_LINE_FINE();
 
 		// Field Weakening
@@ -3571,95 +3663,29 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			motor_now->m_i_fw_set = 0.0;
 		} else if (motor_now->p_fw_enabled) {
 			foc_run_fw(motor_now, dt);
-		} else {
+		} else if (conf_now->foc_fw_current_max > 0.0 || motor_now->m_i_fw_set > 0.0) {
 			// The d axis current the back-EMF above the voltage limit needs, so that the current controllers
 			// keep zero torque when coasting after 1-DOF. At a fixed rate, as p_fw_ramp_rate is 0 when FW max
-			// is 0, and a step at speed would brake the motor. Without overmodulation, for margin.
+			// is 0, and a step at speed would brake the motor. Without overmodulation, for margin. With FW max
+			// at 0 the current stays at 0, so there is nothing to do then.
 			const float speed_abs = fabsf(motor_now->m_speed_est_fast);
 			const float bemf = conf_now->foc_motor_flux_linkage * speed_abs;
 			const float v_max = ONE_BY_SQRT3 * conf_now->l_max_duty * state_now->v_bus;
 			const float i_fw_need = bemf > v_max ? (bemf - v_max) / (motor_now->p_ld * speed_abs) : 0.0;
-			const float i_fw_target = fminf(i_fw_need, conf_now->foc_fw_current_max);
+			const float i_fw_target = MIN(i_fw_need, conf_now->foc_fw_current_max);
 			utils_step_towards((float*)&motor_now->m_i_fw_set, i_fw_target, dt * 20.0);
 			// Down with the speed at once, as after leaving 1-DOF the ramp held the d axis current from six-step
 			// until long after the motor stopped.
-			motor_now->m_i_fw_set = fminf(motor_now->m_i_fw_set, i_fw_need);
+			motor_now->m_i_fw_set = MIN(motor_now->m_i_fw_set, i_fw_need);
 		}
 
-		// The currents are only changed when field weakening is active
-		if (motor_now->m_i_fw_set != 0.0) {
-//			id_set_tmp -= motor_now->m_i_fw_set;
-			id_set_tmp = utils_max_abs(id_set_tmp, -motor_now->m_i_fw_set);
-			iq_set_tmp -= SIGN(mod_q) * motor_now->m_i_fw_set * conf_now->foc_fw_q_current_factor;
-		}
-
-		// Apply current limits
-
-		// Input current from the power balance of the targets:
-		// v_bus * i_in = 1.5 * (r * (id^2 + iq^2) + speed * iq * (lambda + (ld - lq) * id))
-		// Unlike iq * mod_q it includes the d axis, which is large with MTPA and field weakening. Using
-		// id * mod_d instead would close a loop through the modulation that oscillates when braking near
-		// the voltage limit. The trims correct the motor parameters from the measured input current.
-		const float r = conf_now->foc_motor_r;
-		const float p_d = r * SQ(id_set_tmp);
-		const float p_a = r * SQ(iq_set_tmp);
-		const float p_b = motor_now->m_speed_est_fast * iq_set_tmp *
-				(conf_now->foc_motor_flux_linkage + (motor_now->p_ld - motor_now->p_lq) * id_set_tmp);
-		const float p_in = p_d + p_a + p_b;
-		const float in_to_p = state_now->v_bus * (1.0 / 1.5);
-		const float p_max = (conf_now->lo_in_current_max + motor_now->m_i_in_trim_max) * in_to_p;
-		const float p_min = (conf_now->lo_in_current_min + motor_now->m_i_in_trim_min) * in_to_p;
-		const float trim_rate = 2.0 * M_PI * 2.0 * dt;
-
-		if (p_in > p_max || p_in < p_min) {
-			// iq is scaled by the smallest positive root of p_a * k^2 + p_b * k + c = 0, written so that it
-			// does not divide by p_a. Over the upper limit c < 0 and that is the only positive root, also
-			// when braking at low speed (p_b < 0), unless the d axis alone exceeds the limit. Over the lower
-			// limit p_b < 0 < c and both roots are positive.
-			const bool over_max = p_in > p_max;
-			const float c = p_d - (over_max ? p_max : p_min);
-			const float disc = SQ(p_b) - 4.0 * p_a * c;
-			float k = 0.0;
-			if (disc > 0.0 && !(over_max && c >= 0.0)) {
-				k = 2.0 * fabsf(c) / (sqrtf(disc) + (over_max ? p_b : -p_b));
-			}
-			utils_truncate_number(&k, 0.0, 1.0);
-			iq_set_tmp *= k;
-
-			// Not in 1-DOF, as the current controllers do not set the currents then
-			if (!motor_now->m_1dof.active) {
-				if (over_max) {
-					motor_now->m_i_in_trim_max += (conf_now->lo_in_current_max - state_now->i_bus) * trim_rate;
-				} else {
-					motor_now->m_i_in_trim_min += (conf_now->lo_in_current_min - state_now->i_bus) * trim_rate;
-				}
-			}
-		}
-
-		utils_truncate_number_abs(&motor_now->m_i_in_trim_max, 0.25 * fabsf(conf_now->lo_in_current_max));
-		utils_truncate_number_abs(&motor_now->m_i_in_trim_min, 0.25 * fabsf(conf_now->lo_in_current_min));
-
-		if (mod_q > 0.0) {
-			utils_truncate_number(&iq_set_tmp, conf_now->lo_current_min, conf_now->lo_current_max);
+		if (motor_now->m_1dof.active) {
+			// 1-DOF control has its own limits, and the targets are set when it leaves, see control_current.
+			// Until then this is for the HFI start check there.
+			state_now->iq_target = iq_set_tmp;
 		} else {
-			utils_truncate_number(&iq_set_tmp, -conf_now->lo_current_max, -conf_now->lo_current_min);
+			set_current_targets(motor_now, dt, id_set_tmp, iq_set_tmp, motor_now->m_i_fw_set);
 		}
-
-		float current_max_abs = fabsf(utils_max_abs(conf_now->lo_current_max, conf_now->lo_current_min));
-		utils_truncate_number_abs(&id_set_tmp, current_max_abs);
-
-		// Limit the length of the current vector. Comparing the squared lengths
-		// means that the square root is only calculated when limiting.
-		const float iq_max_sq = SQ(current_max_abs) - SQ(id_set_tmp);
-		if (SQ(iq_set_tmp) > iq_max_sq) {
-			const float iq_max = sqrtf(iq_max_sq);
-			iq_set_tmp = iq_set_tmp > 0.0 ? iq_max : -iq_max;
-		}
-
-		if (!state_now->id_override_hfi) {
-			state_now->id_target = id_set_tmp;
-		}
-		state_now->iq_target = iq_set_tmp;
 
 		FOC_PROFILE_LINE_FINE();
 		control_current(motor_now, dt);
@@ -3678,8 +3704,8 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		// voltage when it leaves the ramp-down controller, which runs at l_max_duty. Scaled by the radius
 		// instead, braking from high speed read about 0.65 of the duty cycle and then limited the voltage
 		// far below the back-EMF.
-		state_now->duty_now = SIGN(state_now->vq) *
-				fminf(NORM2_f(state_now->mod_d, state_now->mod_q) * motor_now->p_duty_norm, conf_now->l_max_duty);
+		const float duty_abs = NORM2_f(state_now->mod_d, state_now->mod_q) * motor_now->p_duty_norm;
+		state_now->duty_now = SIGN(state_now->vq) * MIN(duty_abs, conf_now->l_max_duty);
 	}
 
 	float phase_for_speed_est = 0.0;
@@ -4543,27 +4569,33 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	state_m->i_abs = NORM2_f(state_m->id, state_m->iq);
 	state_m->i_abs_filter = NORM2_f(state_m->id_filter, state_m->iq_filter);
 
-	float Ierr_d = state_m->id_target - state_m->id;
-	float Ierr_q = state_m->iq_target - state_m->iq;
-
 	// Calculate the max length of the voltage space vector without overmodulation.
 	// Is simply 1/sqrt(3) * v_bus. See https://microchipdeveloper.com/mct5001:start. Adds margin with max_duty.
 	const float v_lin = ONE_BY_SQRT3 * max_duty * state_m->v_bus;
-	// The radius is for the hexagon at l_max_duty. Below that nothing is clipped, so the factor itself is the radius.
-	float max_v_mag = v_lin * (max_duty < conf_now->l_max_duty ?
-			fminf(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL) : motor->p_overmod_radius);
-
-	if (!foc_1dof_update(motor, dt, v_lin)) {
-		control_2dof(motor, dt, max_v_mag, Ierr_d, Ierr_q);
-	}
-
-	FOC_PROFILE_LINE_FINE();
 
 	// mod_d and mod_q are normalized such that 1 corresponds to the max possible voltage:
 	//    voltage_normalize = 1/(2/3*V_bus)
 	// This includes overmodulation and therefore cannot be made in any direction.
 	// Note that this scaling is different from max_v_mag, which is without over modulation.
-	const float voltage_normalize = 1.5 / state_m->v_bus;
+	float voltage_normalize;
+
+	const bool was_1dof = motor->m_1dof.active;
+	if (!foc_1dof_update(motor, dt, v_lin, &voltage_normalize)) {
+		if (UTILS_UNLIKELY(was_1dof)) {
+			set_current_targets_after_1dof(motor, dt);
+		}
+
+		float Ierr_d = state_m->id_target - state_m->id;
+		float Ierr_q = state_m->iq_target - state_m->iq;
+		// The radius is for the hexagon at l_max_duty. Below that nothing is clipped, so the factor itself is the radius.
+		float max_v_mag = v_lin * (max_duty < conf_now->l_max_duty ?
+				MIN(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL) : motor->p_overmod_radius);
+		control_2dof(motor, dt, max_v_mag, Ierr_d, Ierr_q);
+		voltage_normalize = 1.5 / state_m->v_bus;
+	}
+
+	FOC_PROFILE_LINE_FINE();
+
 	state_m->mod_d = state_m->vd * voltage_normalize;
 	state_m->mod_q = state_m->vq * voltage_normalize;
 	UTILS_NAN_ZERO(state_m->mod_q_filter);

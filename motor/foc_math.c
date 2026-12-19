@@ -457,8 +457,9 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	const mc_configuration *conf_now = motor->m_conf;
 	motor->p_lq = conf_now->foc_motor_l + conf_now->foc_motor_ld_lq_diff * 0.5;
 	motor->p_ld = conf_now->foc_motor_l - conf_now->foc_motor_ld_lq_diff * 0.5;
-	motor->p_inv_ld_lq = (1.0 / motor->p_lq - 1.0 / motor->p_ld);
-	motor->p_v2_v3_inv_avg_half = (0.5 / motor->p_lq + 0.5 / motor->p_ld) * 0.9; // With the 0.9 we undo the adjustment from the detection
+	motor->p_inv_ld = 1.0 / motor->p_ld;
+	motor->p_inv_ld_lq = (1.0 / motor->p_lq - motor->p_inv_ld);
+	motor->p_v2_v3_inv_avg_half = (0.5 / motor->p_lq + 0.5 * motor->p_inv_ld) * 0.9; // With the 0.9 we undo the adjustment from the detection
 	motor->m_observer_state.lambda_est = conf_now->foc_motor_flux_linkage;
 	motor->p_overmod_radius = foc_overmod_radius(fminf(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL), conf_now->l_max_duty);
 	motor->p_duty_norm = TWO_BY_SQRT3 / fminf(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL);
@@ -561,6 +562,8 @@ void foc_precalc_live_values(motor_all_state_t *motor) {
 			(conf_now->l_current_max + 0.01);
 	motor->p_sat_comp_gain = conf_now->foc_sat_comp / conf_now->l_current_max;
 	motor->p_flux_linkage_inv = 1.0 / conf_now->foc_motor_flux_linkage;
+	const float l_diff = motor->p_lq - motor->p_ld;
+	motor->p_1dof_mtpv_k = fabsf(l_diff) > 1e-9 ? l_diff * motor->p_flux_linkage_inv / motor->p_lq : 0.0;
 
 	// Follow l_max_duty. Locked, as the top value can be changed from another thread.
 	utils_sys_lock_cnt();

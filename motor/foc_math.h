@@ -250,6 +250,7 @@ typedef struct {
 	// Pre-calculated values
 	float p_lq;
 	float p_ld;
+	float p_inv_ld; // 1.0 / p_ld
 	float p_inv_ld_lq; // (1.0/lq - 1.0/ld)
 	float p_inv_ld_lq_inv; // 1.0 / p_inv_ld_lq
 	float p_v2_v3_inv_avg_half; // (0.5/ld + 0.5/lq)
@@ -281,6 +282,7 @@ typedef struct {
 	float p_hfi_voltage_slope; // Increase of the HFI voltage with the q-axis current in V/A
 	float p_sat_comp_gain; // foc_sat_comp / l_current_max
 	float p_flux_linkage_inv; // 1.0 / foc_motor_flux_linkage
+	float p_1dof_mtpv_k; // (p_lq - p_ld) / (foc_motor_flux_linkage * p_lq), 0 without saliency
 
 	// Values for foc_svm, see foc_precalc_svm
 	uint32_t p_svm_top; // Top value of the PWM timer
@@ -303,11 +305,52 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 void foc_run_fw(motor_all_state_t *motor, float dt);
 void foc_precalc_values(motor_all_state_t *motor);
 float foc_overmod_radius(float fund, float max_duty);
-bool foc_1dof_update(motor_all_state_t *motor, float dt, float v_lin);
+bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltage_normalize);
+bool foc_1dof_enter(motor_all_state_t *motor, float dt, float v_lin, float *voltage_normalize);
 void foc_precalc_live_values(motor_all_state_t *motor);
 void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
 
 // The functions below are inlined as they are small and called from the FOC interrupt
+
+/**
+ * Run 1-DOF control instead of the current controllers when they have saturated at the
+ * voltage limit. Call it before the current controllers.
+ *
+ * @param v_lin
+ * Voltage limit without overmodulation, see control_current.
+ *
+ * @param voltage_normalize
+ * Set to 1.5 / v_bus when true is returned, as 1-DOF control gets it together with what it divides by.
+ *
+ * @return
+ * True if 1-DOF control has set vd and vq, false if the current controllers should run.
+ */
+static inline bool foc_1dof_update(motor_all_state_t *motor, float dt, float v_lin, float *voltage_normalize) {
+	foc_1dof_state *st = &motor->m_1dof;
+
+	if (st->active) {
+		return foc_1dof_run(motor, dt, v_lin, voltage_normalize);
+	}
+
+	const mc_configuration *conf = motor->m_conf;
+	if (conf->foc_1dof_mode == FOC_1DOF_MODE_OFF) {
+		return false;
+	}
+
+	// The conditions for entering that are seldom met, so that the rest of them, which is in flash, is not
+	// called before that. The flux estimate divides by the speed, and at low back-EMF there is voltage left
+	// anyway. Braking and speed control below their minimum speed set the voltage to 0, where the model
+	// would divide by it. The integrators wind up to the voltage limit when the current controllers saturate.
+	const motor_state_t *state_m = &motor->m_motor_state;
+	const float v_int_sq = SQ(state_m->vd_int) + SQ(state_m->vq_int);
+	if (!(v_lin > 0.0) || !(fabsf(motor->m_speed_est_fast) * conf->foc_motor_flux_linkage > 0.5 * v_lin) ||
+			!(v_int_sq >= SQ(0.98 * v_lin * motor->p_overmod_radius))) {
+		st->cnt = 0;
+		return false;
+	}
+
+	return foc_1dof_enter(motor, dt, v_lin, voltage_normalize);
+}
 
 // Used in two places of the HFI injection, so the compiler has to be told to inline it.
 static inline __attribute__((always_inline)) void foc_hfi_adjust_angle(float ang_err,
