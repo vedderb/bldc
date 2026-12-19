@@ -3509,10 +3509,10 @@ Stop the UART-driver and free the resources it uses.
 | ESC, Express | 6.00+ |
 
 ```clj
-(uart-write array)
+(uart-write array optOffset optLength)
 ```
 
-Write array (see [byte array](#byte-arrays) for details) to the UART. The array-argument can also be a list. Examples:
+Write array (see [byte array](#byte-arrays) for details) to the UART. The array-argument can also be a list. The optional arguments optOffset and optLength can be used to write only part of the array, and are not supported when array is a list. They are only available on Express 7.00+. Examples:
 
 ```clj
 (uart-write "Hello World!") ; Write the string hello world!
@@ -7578,10 +7578,10 @@ Read one line from file. At most maxlen bytes will be read. If maxlen is set too
 | Express | 6.05+ |
 
 ```clj
-(f-write file buf)
+(f-write file buf optOffset optLength)
 ```
 
-Write array buf to file. This will advance the file position by the size of buf. 
+Write array buf to file. This will advance the file position by the number of bytes written. The optional arguments optOffset and optLength (7.00+) can be used to write only part of buf, starting at optOffset and writing optLength bytes. If optLength is left out the rest of buf after optOffset is written.
 
 ---
 
@@ -7714,7 +7714,7 @@ Rename file (same as moving a file). Returns true on success, nil otherwise.
 (f-sync file)
 ```
 
-Write buffered changes to the memory card.
+Write buffered changes to the memory card. Before 7.00 data that was still buffered in the file handle was not written.
 
 ---
 
