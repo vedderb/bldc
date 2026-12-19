@@ -22,6 +22,7 @@
 
 #include "ch.h"
 #include "hal.h"
+#include "hw.h"
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -39,6 +40,11 @@ typedef struct {
 	volatile uint32_t timestamp;
 	volatile uint32_t int_count;
 	volatile uint32_t timeout_count;
+#ifdef IMU_ASYNC_DMA
+	// Optional: called with the system locked on each edge, after the timestamp is taken. Returns
+	// true if it handled the edge, the waiter is then not signalled. Cleared by drdy_bind().
+	bool (*volatile edge_hook_i)(void);
+#endif
 } drdy_t;
 
 // Bind the instance to a pin and reset its state. Touches no hardware; must not be called

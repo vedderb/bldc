@@ -30,4 +30,24 @@ void transport_spi_hw_init(transport_t *t, SPIDriver *spid, uint32_t af,
 		stm32_gpio_t *mosi_gpio, uint8_t mosi_pin, stm32_gpio_t *miso_gpio, uint8_t miso_pin,
 		uint32_t bus_hz);
 
+#ifdef IMU_ASYNC_DMA
+// Interrupt-started DMA reads of one fixed register burst. While armed, the async reads own the
+// bus and the regular register access fails. Only one transport can be armed at a time.
+bool transport_spi_hw_async_supported(transport_t *t);
+
+// arm() and disarm() are called from the sampling thread. disarm() aborts a transfer that is
+// still in flight, leaving the bus usable for regular register access.
+bool transport_spi_hw_async_arm(transport_t *t, uint8_t reg, size_t len, void (*done_i)(void));
+void transport_spi_hw_async_disarm(transport_t *t);
+
+// Start a read, called with the system locked (thread or ISR). Returns false if not armed or if
+// the previous read is still in flight or not taken yet. done_i is called from the DMA ISR with
+// the system locked when the read finishes.
+bool transport_spi_hw_async_start_i(transport_t *t);
+
+// Take the finished read, allowing the next one to start. Returns false if there is none or if
+// it failed.
+bool transport_spi_hw_async_take(transport_t *t, uint8_t *rx);
+#endif
+
 #endif /* IMU_TRANSPORT_SPI_HW_H_ */

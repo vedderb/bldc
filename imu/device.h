@@ -44,6 +44,14 @@ typedef struct {
 
 	// Optional: enable the IMU data-ready signal on its INT pin. (NULL = timed read)
 	void (*enable_drdy_output)(imu_device_t *dev, bool enable);
+
+#ifdef IMU_ASYNC_DMA
+	// Optional: the register burst holding one sample and its decoder, for interrupt-started
+	// reads. (NULL = always use read_sample)
+	void (*decode_burst)(const uint8_t *raw, float accel[3], float gyro[3], float mag[3]);
+	uint8_t burst_reg;
+	uint8_t burst_len; // at most IMU_MAX_BURST
+#endif
 } imu_device_interface_t;
 
 struct imu_device {
