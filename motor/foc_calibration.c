@@ -49,7 +49,7 @@ typedef struct {
 	uint32_t v[3];
 } compare_t;
 
-static foc_flux_test_t flux_state;
+FOC_CCMRAM static foc_flux_test_t flux_state;
 
 typedef struct {
 	// Borrowed from the stopped motor's run-time HFI state.

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "conf_general.h"
 #include "hfi_calibration.h"
 #include <stddef.h>
 #include "utils_math.h"
@@ -415,7 +416,7 @@ static bool load_fit(const cal_turn_t *sum, float *cross, float *weakest) {
 // Measure under load with the rotor at the angle that the estimator has,
 // and add the result to the sum.
 static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn_t *sum, float *weakest) {
-	static cal_load_t o;
+	FOC_CCMRAM static cal_load_t o;
 	hfi_sat_t *s = d->state;
 	o = (cal_load_t){.bias = bias, .way = 1, .volts = d->volts, .least = least * d->load,
 			.step = d->load * hfi_sat_span(bias, least) * (1.f / HFI_SAT_POINTS)};
