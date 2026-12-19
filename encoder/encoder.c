@@ -64,6 +64,24 @@ static float (*m_enc_custom_read_deg)(void) = NULL;
 static bool (*m_enc_custom_fault)(void) = NULL;
 static char* (*m_enc_custom_print_info)(void) = NULL;
 
+static void sincos_update_config(volatile mc_configuration *conf) {
+	ENCSINCOS_config_t *cfg = &encoder_cfg_sincos;
+	const float filter_constant = conf->m_encoder_sincos_filter_constant;
+	float sph, cph;
+	sincosf(DEG2RAD_f(conf->m_encoder_sincos_phase_correction), &sph, &cph);
+
+	cfg->s_gain = 1.0 / conf->m_encoder_sin_amp;
+	cfg->s_offset = conf->m_encoder_sin_offset;
+	cfg->c_gain = 1.0 / conf->m_encoder_cos_amp;
+	cfg->c_offset = conf->m_encoder_cos_offset;
+	cfg->filter_constant = filter_constant;
+	cfg->cph_inv = 1.0 / cph;
+	cfg->tph = sph / cph;
+	const float lag_div = filter_constant * conf->foc_encoder_ratio;
+	cfg->delay_comp = lag_div != 0.0 ?
+			(1.0 - filter_constant) / lag_div * (conf->foc_encoder_inverted ? -1.0 : 1.0) : 0.0;
+}
+
 bool encoder_init(volatile mc_configuration *conf) {
 	bool res = false;
 
@@ -204,14 +222,7 @@ bool encoder_init(volatile mc_configuration *conf) {
 	case SENSOR_PORT_MODE_SINCOS: {
 		SENSOR_PORT_5V();
 
-		encoder_cfg_sincos.s_gain = 1.0 / conf->m_encoder_sin_amp;
-		encoder_cfg_sincos.s_offset = conf->m_encoder_sin_offset;
-		encoder_cfg_sincos.c_gain = 1.0 /conf->m_encoder_cos_amp;
-		encoder_cfg_sincos.c_offset =  conf->m_encoder_cos_offset;
-		encoder_cfg_sincos.filter_constant = conf->m_encoder_sincos_filter_constant;
-		encoder_cfg_sincos.ratio = conf->foc_encoder_ratio;
-		encoder_cfg_sincos.delay_comp_sign = conf->foc_encoder_inverted ? -1.0 : 1.0;
-		sincosf(DEG2RAD_f(conf->m_encoder_sincos_phase_correction), &encoder_cfg_sincos.sph, &encoder_cfg_sincos.cph);
+		sincos_update_config(conf);
 
 		if (!enc_sincos_init(&encoder_cfg_sincos)) {
 			m_encoder_type_now = ENCODER_TYPE_NONE;
@@ -369,14 +380,7 @@ bool encoder_init(volatile mc_configuration *conf) {
 void encoder_update_config(volatile mc_configuration *conf) {
 	switch (conf->m_sensor_port_mode) {
 	case SENSOR_PORT_MODE_SINCOS: {
-		encoder_cfg_sincos.s_gain = 1.0 / conf->m_encoder_sin_amp;
-		encoder_cfg_sincos.s_offset = conf->m_encoder_sin_offset;
-		encoder_cfg_sincos.c_gain = 1.0 /conf->m_encoder_cos_amp;
-		encoder_cfg_sincos.c_offset =  conf->m_encoder_cos_offset;
-		encoder_cfg_sincos.filter_constant = conf->m_encoder_sincos_filter_constant;
-		encoder_cfg_sincos.ratio = conf->foc_encoder_ratio;
-		encoder_cfg_sincos.delay_comp_sign = conf->foc_encoder_inverted ? -1.0 : 1.0;
-		sincosf(DEG2RAD_f(conf->m_encoder_sincos_phase_correction), &encoder_cfg_sincos.sph, &encoder_cfg_sincos.cph);
+		sincos_update_config(conf);
 	} break;
 
 	case SENSOR_PORT_MODE_ABI:

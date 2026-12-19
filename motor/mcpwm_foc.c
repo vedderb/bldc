@@ -33,6 +33,7 @@
 #include "ledpwm.h"
 #include "terminal.h"
 #include "encoder/encoder.h"
+#include "encoder/encoder_cfg.h"
 #include "commands.h"
 #include "timeout.h"
 #include "timer.h"
@@ -96,9 +97,9 @@ FOC_AUX static __attribute__((noinline)) float sensor_mode_other(motor_all_state
 		const mc_configuration *conf_now, float dt, float iq_set_tmp);
 static __attribute__((noinline)) float sensor_openloop_assist(motor_all_state_t *motor_now,
 		const mc_configuration *conf_now, float iq_set_tmp);
-FOC_AUX static __attribute__((noinline)) void read_encoder_phase(motor_all_state_t *motor_now,
-		const mc_configuration *conf_now);
-FOC_AUX static __attribute__((noinline)) void update_pos_pid_div(motor_all_state_t *motor_now, float angle_now);
+FOC_ICODERAM static __attribute__((noinline)) void read_encoder_phase(motor_all_state_t *motor_now,
+		const mc_configuration *conf_now, encoder_type_t type);
+FOC_ICODERAM static __attribute__((noinline)) void update_pos_pid_div(motor_all_state_t *motor_now, float angle_now);
 FOC_AUX static __attribute__((noinline)) void audio_inject(motor_all_state_t *motor, float dt,
 		float voltage_normalize, float s, float c);
 FOC_AUX static __attribute__((noinline)) void hfi_inject_v1(motor_all_state_t *motor, float hfi_voltage,
@@ -3745,8 +3746,9 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 	// Read the encoder first, so that the ABI counter is read as close to the current samples
 	// as possible. SinCos is sampled together with the currents by the ADC.
-	if (virtual_motor_is_connected() || encoder_is_configured()) {
-		read_encoder_phase(motor_now, conf_now);
+	const encoder_type_t encoder_type = encoder_is_configured();
+	if (virtual_motor_is_connected() || encoder_type != ENCODER_TYPE_NONE) {
+		read_encoder_phase(motor_now, conf_now, encoder_type);
 	} else {
 		motor_now->m_phase_out_advance = 0.0;
 	}
@@ -3966,7 +3968,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	const float v_in = GET_INPUT_VOLTAGE();
 	ema_step(&state_now->v_bus, v_in, motor_now->p_alpha_v_bus);
 
-	const bool encoder_configured = encoder_is_configured();
+	const bool encoder_configured = encoder_type != ENCODER_TYPE_NONE;
 
 	FOC_PROFILE_LINE_FINE();
 
@@ -4120,8 +4122,22 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 				control_legacy_hfi_phase(motor_now, state_now, conf_now, dt);
 				break;
 
+			case FOC_SENSOR_MODE_ENCODER:
+				// The same as in sensor_mode_other, which rotates the motor until the index is found
+				if (UTILS_LIKELY(encoder_index_found_fast() || virtual_motor_is_connected())) {
+					state_now->phase = foc_correct_encoder(
+							motor_now->m_phase_now_observer,
+							motor_now->m_phase_now_encoder,
+							motor_now->m_speed_est_fast,
+							conf_now->foc_sl_erpm,
+							motor_now);
+				} else {
+					iq_set_tmp = sensor_mode_other(motor_now, conf_now, dt, iq_set_tmp);
+				}
+				break;
+
 			default:
-				// Encoder, hall sensors and HFI start
+				// Encoder without index, hall sensors and HFI start
 				iq_set_tmp = sensor_mode_other(motor_now, conf_now, dt, iq_set_tmp);
 				break;
 			}
@@ -5773,32 +5789,49 @@ static inline __attribute__((always_inline)) void update_valpha_vbeta(motor_all_
 	}
 }
 
-static void read_encoder_phase(motor_all_state_t *motor_now, const mc_configuration *conf_now) {
+// The correction table of the encoder, with one value for each degree
+static __attribute__((noinline, cold)) float encoder_correction(float enc_ang) {
+	utils_norm_angle(&enc_ang); // Probably not needed
+	int corr_ind = (int)enc_ang;
+	utils_truncate_number_int(&corr_ind, 0, 359);
+	return (float)g_backup.enc_corr[corr_ind];
+}
+
+/**
+ * Read the encoder and calculate the electrical angle from it. In RAM with the read of the
+ * sin/cos encoder, which is the encoder with the most work in this interrupt.
+ *
+ * @param type
+ * The encoder that is configured, or ENCODER_TYPE_NONE if only the virtual motor is connected.
+ */
+static void read_encoder_phase(motor_all_state_t *motor_now, const mc_configuration *conf_now,
+		encoder_type_t type) {
 	float enc_ang = 0;
 	bool encoder_is_being_used = false;
-	motor_now->m_phase_out_advance = 0.0;
+	float phase_out_advance = 0.0;
+	const bool encoder_mode = conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER ||
+			conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER_AB;
 
-	if (virtual_motor_is_connected()) {
-		if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER ||
-				conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER_AB) {
+	if (UTILS_UNLIKELY(virtual_motor_is_connected())) {
+		if (encoder_mode) {
 			enc_ang = virtual_motor_get_angle_deg();
 			encoder_is_being_used = true;
 		}
-	} else {
-		encoder_type_t type = encoder_is_configured();
-		if (type) {
-			enc_ang = encoder_read_deg();
-			encoder_is_being_used = true;
+	} else if (type != ENCODER_TYPE_NONE) {
+		enc_ang = type == ENCODER_TYPE_SINCOS ?
+				enc_sincos_read_deg_speed(&encoder_cfg_sincos, motor_now->m_speed_est_fast) :
+				encoder_read_deg();
+		encoder_is_being_used = true;
 
-			// ABI and SinCos give the angle at the current sample, but the voltage is applied p_out_delay
-			// later. The observer has its own offset and the other encoders are read asynchronously.
-			if ((conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER ||
-					conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER_AB) && motor_now->m_using_encoder &&
-					(type == ENCODER_TYPE_ABI || type == ENCODER_TYPE_PWM_ABI || type == ENCODER_TYPE_SINCOS)) {
-				motor_now->m_phase_out_advance = motor_now->m_speed_est_fast * motor_now->p_out_delay;
-			}
+		// ABI and SinCos give the angle at the current sample, but the voltage is applied p_out_delay
+		// later. The observer has its own offset and the other encoders are read asynchronously.
+		if (encoder_mode && motor_now->m_using_encoder &&
+				(type == ENCODER_TYPE_ABI || type == ENCODER_TYPE_PWM_ABI || type == ENCODER_TYPE_SINCOS)) {
+			phase_out_advance = motor_now->m_speed_est_fast * motor_now->p_out_delay;
 		}
 	}
+
+	motor_now->m_phase_out_advance = phase_out_advance;
 
 	FOC_PROFILE_LINE_FINE();
 
@@ -5812,15 +5845,19 @@ static void read_encoder_phase(motor_all_state_t *motor_now, const mc_configurat
 		phase_tmp -= conf_now->foc_encoder_offset;
 
 		// Apply error correction
-		if (g_backup.enc_corr_en == 1) {
-			utils_norm_angle((float*)(&enc_ang)); // Probably not needed
-			int corr_ind = (int)enc_ang;
-			utils_truncate_number_int(&corr_ind, 0, 359);
-			phase_tmp -= (float)g_backup.enc_corr[corr_ind];
+		if (UTILS_UNLIKELY(g_backup.enc_corr_en == 1)) {
+			phase_tmp -= encoder_correction(enc_ang);
 		}
 
-		utils_norm_angle((float*)&phase_tmp);
-		motor_now->m_phase_now_encoder = DEG2RAD_f(phase_tmp);
+		// The angle is up to as many turns as the encoder ratio. Take the whole turns off in
+		// one step, as a loop that takes off one at a time is slowest for the highest ratio.
+		float turns = phase_tmp * (float)(1.0 / 360.0);
+		turns -= (float)(int)turns;
+		if (turns < 0.0) {
+			turns += 1.0;
+		}
+
+		motor_now->m_phase_now_encoder = turns * (float)(2.0 * M_PI);
 	}
 
 	motor_now->m_enc_ang_deg = enc_ang;
@@ -6152,7 +6189,8 @@ static void hfi_inject_v1(motor_all_state_t *motor, float hfi_voltage, float hfi
 	}
 }
 
-static void update_pos_pid_div(motor_all_state_t *motor_now, float angle_now) {
+// The angle went through 0. Move the accumulator by the part of the output turn that one input turn is.
+static __attribute__((noinline, cold)) void update_pos_pid_div_wrap(motor_all_state_t *motor_now, float angle_now) {
 	const float ang_div_inv = motor_now->p_pid_ang_div_inv;
 
 	if (angle_now < 90.0 && motor_now->m_pid_div_angle_last > 270.0) {
@@ -6162,11 +6200,19 @@ static void update_pos_pid_div(motor_all_state_t *motor_now, float angle_now) {
 		motor_now->m_pid_div_angle_accumulator -= 360.0 * ang_div_inv;
 		utils_norm_angle((float*)&motor_now->m_pid_div_angle_accumulator);
 	}
+}
+
+static void update_pos_pid_div(motor_all_state_t *motor_now, float angle_now) {
+	// Both of the cases above are more than half a turn from the last angle
+	if (UTILS_UNLIKELY(fabsf(angle_now - motor_now->m_pid_div_angle_last) > 180.0)) {
+		update_pos_pid_div_wrap(motor_now, angle_now);
+	}
 
 	motor_now->m_pid_div_angle_last = angle_now;
 
-	motor_now->m_pos_pid_now = motor_now->m_pid_div_angle_accumulator + angle_now * ang_div_inv;
-	utils_norm_angle((float*)&motor_now->m_pos_pid_now);
+	float pos = motor_now->m_pid_div_angle_accumulator + angle_now * motor_now->p_pid_ang_div_inv;
+	utils_norm_angle(&pos);
+	motor_now->m_pos_pid_now = pos;
 }
 
 /**

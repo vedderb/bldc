@@ -21,6 +21,7 @@
 
 #include "enc_sincos.h"
 
+#include "conf_general.h"
 #include "ch.h"
 #include "hal.h"
 #include "stm32f4xx_conf.h"
@@ -49,7 +50,27 @@ void enc_sincos_deinit(ENCSINCOS_config_t *cfg) {
 	memset(&cfg->state, 0, sizeof(ENCSINCOS_state));
 }
 
-float enc_sincos_read_deg(ENCSINCOS_config_t *cfg) {
+// The signals are outside of the valid area. Count the error and keep the last angle.
+static __attribute__((noinline, cold)) void enc_sincos_error(ENCSINCOS_config_t *cfg, bool above_max, float alpha) {
+	if (above_max) {
+		++cfg->state.signal_above_max_error_cnt;
+		ema_step(&cfg->state.signal_above_max_error_rate, 1.0, alpha);
+	} else {
+		++cfg->state.signal_below_min_error_cnt;
+		ema_step(&cfg->state.signal_low_error_rate, 1.0, alpha);
+	}
+}
+
+/**
+ * Read the encoder. In RAM, as the control loop reads it in every interrupt.
+ *
+ * @param speed_rad_s
+ * The electrical speed of the motor, to compensate for the delay of the filter.
+ *
+ * @return
+ * The angle in degrees, range 0 to 360.
+ */
+FOC_ICODERAM float enc_sincos_read_deg_speed(ENCSINCOS_config_t *cfg, float speed_rad_s) {
 	PROFILE_LINE();
 
 	float sin = (ENCODER_SIN_VOLTS - cfg->s_offset) * cfg->s_gain;
@@ -63,36 +84,30 @@ float enc_sincos_read_deg(ENCSINCOS_config_t *cfg) {
 	PROFILE_LINE();
 
 	// phase error compensation
-	cos = (cos + sin * cfg->sph) / cfg->cph;
+	cos = cos * cfg->cph_inv + sin * cfg->tph;
 
 	PROFILE_LINE();
 
 	float module = SQ(sin) + SQ(cos);
 
-	float timestep = timer_seconds_elapsed_since(cfg->state.last_update_time);
+	const uint32_t time_now = timer_time_now();
+	float timestep = (float)(time_now - cfg->state.last_update_time) * (float)(1.0 / TIMER_HZ);
+	cfg->state.last_update_time = time_now;
 	if (timestep > 1.0) {
 		timestep = 1.0;
 	}
 	const float alpha = ema_alpha_tau(1.0, timestep);
-	cfg->state.last_update_time = timer_time_now();
 
 	PROFILE_LINE();
 
-	if (module > SQ(SINCOS_MAX_AMPLITUDE) )	{
-		// signals vector outside of the valid area. Increase error count and discard measurement
-		++cfg->state.signal_above_max_error_cnt;
-		ema_step(&cfg->state.signal_above_max_error_rate, 1.0, alpha);
-	} else if (module < SQ(SINCOS_MIN_AMPLITUDE)) {
-		++cfg->state.signal_below_min_error_cnt;
-		ema_step(&cfg->state.signal_low_error_rate, 1.0, alpha);
+	if (UTILS_UNLIKELY(module > SQ(SINCOS_MAX_AMPLITUDE) || module < SQ(SINCOS_MIN_AMPLITUDE))) {
+		enc_sincos_error(cfg, module > SQ(SINCOS_MAX_AMPLITUDE), alpha);
 	} else {
 		ema_step(&cfg->state.signal_above_max_error_rate, 0.0, alpha);
 		ema_step(&cfg->state.signal_low_error_rate, 0.0, alpha);
 
 		PROFILE_LINE();
-		float delay_comp = ((1.0 - cfg->filter_constant) * RPM2RADPS_f(mcpwm_foc_get_rpm_fast()) * timestep) / (cfg->filter_constant * cfg->ratio);
-		PROFILE_LINE();
-		float angle = RAD2DEG_f(utils_fast_atan2(sin, cos) + delay_comp * cfg->delay_comp_sign) + 180.0;
+		float angle = RAD2DEG_f(utils_fast_atan2(sin, cos) + speed_rad_s * timestep * cfg->delay_comp) + 180.0;
 		PROFILE_LINE();
 		utils_norm_angle(&angle);
 		PROFILE_LINE();
@@ -101,4 +116,8 @@ float enc_sincos_read_deg(ENCSINCOS_config_t *cfg) {
 	}
 
 	return cfg->state.last_enc_angle;
+}
+
+float enc_sincos_read_deg(ENCSINCOS_config_t *cfg) {
+	return enc_sincos_read_deg_speed(cfg, RPM2RADPS_f(mcpwm_foc_get_rpm_fast()));
 }

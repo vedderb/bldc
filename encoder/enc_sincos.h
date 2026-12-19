@@ -29,5 +29,6 @@
 bool enc_sincos_init(ENCSINCOS_config_t *cfg);
 void enc_sincos_deinit(ENCSINCOS_config_t *cfg);
 float enc_sincos_read_deg(ENCSINCOS_config_t *cfg);
+float enc_sincos_read_deg_speed(ENCSINCOS_config_t *cfg, float speed_rad_s);
 
 #endif /* ENC_SINCOS_H_ */
