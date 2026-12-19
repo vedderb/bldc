@@ -31,6 +31,3 @@ USE_LDOPT := $(USE_LDOPT),--sort-section=alignment
 else
 USE_LDOPT := --sort-section=alignment
 endif
-
-# Keep shared paths together and avoid duplicating branch tails.
-$(BUILDDIR)/obj/mcpwm_foc.o: COPT += -fno-reorder-blocks
