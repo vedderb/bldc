@@ -370,11 +370,9 @@ static inline float foc_flux_interpolate(motor_all_state_t *motor, float dt) {
 // The ADC samples at a zero vector and the new compares latch at the
 // following zero vector. Lead only the voltage by the time to its centre.
 // The Park transform must keep the angle at which current was sampled.
-static inline __attribute__((always_inline)) void foc_flux_advance(motor_all_state_t *motor) {
-	motor_state_t *st = &motor->m_motor_state;
-	foc_flux_state_t *f = &motor->m_flux;
+static inline __attribute__((always_inline)) float foc_flux_lead(const motor_all_state_t *motor) {
 	mc_foc_control_sample_mode mode = motor->m_conf->foc_control_sample_mode;
-	float lead = f->speed * motor->p_dt;
+	float lead = motor->m_flux.speed * motor->p_dt;
 #ifdef HW_HAS_PHASE_SHUNTS
 	if (mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
 		lead *= 1.5f;
@@ -386,14 +384,31 @@ static inline __attribute__((always_inline)) void foc_flux_advance(motor_all_sta
 	if (UTILS_UNLIKELY(fabsf(lead) > .7f)) {
 		lead = lead > 0.f ? .7f : -.7f;
 	}
-	float u = lead * lead;
-	float s = lead * (1.f + u * (u * (1.f / 120.f) - 1.f / 6.f));
-	float c = 1.f + u * (u * (1.f / 24.f) - .5f);
-	float a = st->mod_alpha_raw, b = st->mod_beta_raw;
-	st->mod_alpha_raw = c * a - s * b;
-	st->mod_beta_raw = c * b + s * a;
+	return lead;
 }
 
+#endif
+
+/**
+ * Rotate the output voltage by the angle that the rotor turns until it is applied. That is
+ * a small angle, which the series give more exactly than the sine and cosine of the whole
+ * angle, and with much less work.
+ */
+static inline __attribute__((always_inline)) void foc_rotate_lead(float lead, float *alpha, float *beta) {
+	float s, c;
+	if (UTILS_UNLIKELY(fabsf(lead) > .7f)) {
+		utils_fast_sincos_call(lead, &s, &c);
+	} else {
+		const float u = lead * lead;
+		s = lead * (1.f + u * (u * (1.f / 120.f) - 1.f / 6.f));
+		c = 1.f + u * (u * (1.f / 24.f) - .5f);
+	}
+	const float a = *alpha, b = *beta;
+	*alpha = c * a - s * b;
+	*beta = c * b + s * a;
+}
+
+#ifdef FOC_FLUX_OBSERVER
 static inline float foc_deadtime_fraction(const mc_configuration *conf) {
 	return conf->foc_dt_us * (1e-6f * conf->foc_f_zv);
 }

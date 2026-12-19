@@ -5267,18 +5267,22 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 #endif
 
 	// Inverse Park transform: transforms the (normalized) voltages from the rotor reference frame to the stator frame
-	float s_out = s;
-	float c_out = c;
-	if (motor->m_phase_out_advance != 0.0) {
-		utils_fast_sincos_better(state_m->phase + motor->m_phase_out_advance, &s_out, &c_out);
-	}
-	state_m->mod_alpha_raw = c_out * state_m->mod_d - s_out * state_m->mod_q;
-	state_m->mod_beta_raw  = c_out * state_m->mod_q + s_out * state_m->mod_d;
+	float mod_alpha = c * state_m->mod_d - s * state_m->mod_q;
+	float mod_beta = c * state_m->mod_q + s * state_m->mod_d;
+
+	// Ahead by what the rotor turns until the voltage is applied. An encoder that gives the angle
+	// has its lead from where it is read, and the flux observer has its own when it gives the angle.
+	float lead = motor->m_phase_out_advance;
 #ifdef FOC_FLUX_OBSERVER
 	if (use_flux) {
-		foc_flux_advance(motor);
+		lead = foc_flux_lead(motor);
 	}
 #endif
+	if (lead != 0.0f) {
+		foc_rotate_lead(lead, &mod_alpha, &mod_beta);
+	}
+	state_m->mod_alpha_raw = mod_alpha;
+	state_m->mod_beta_raw = mod_beta;
 
 	FOC_PROFILE_LINE_FINE();
 
