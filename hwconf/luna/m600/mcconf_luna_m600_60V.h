@@ -3,17 +3,8 @@
 #ifndef MCCONF_LUNA_M600_H_
 #define MCCONF_LUNA_M600_H_
 
-// PWM Mode
-#define MCCONF_PWM_MODE 1
-
-// Commutation Mode
-#define MCCONF_COMM_MODE 0
-
 // Motor Type
 #define MCCONF_DEFAULT_MOTOR_TYPE 2
-
-// Sensor Mode
-#define MCCONF_SENSOR_MODE 0
 
 // Motor Current Max
 #define MCCONF_L_CURRENT_MAX 100
@@ -38,12 +29,6 @@
 
 // ERPM Limit Start
 #define MCCONF_L_RPM_START 0.8
-
-// Max ERPM Full Brake
-#define MCCONF_L_CURR_MAX_RPM_FBRAKE 300
-
-// Max ERPM Full Brake Current Control
-#define MCCONF_L_CURR_MAX_RPM_FBRAKE_CC 1500
 
 // Minimum Input Voltage
 #define MCCONF_L_MIN_VOLTAGE 30
@@ -101,54 +86,6 @@
 
 // Duty Cycle Current Limit Start
 #define MCCONF_L_DUTY_START 1
-
-// Minimum ERPM
-#define MCCONF_SL_MIN_RPM 150
-
-// Minimum ERPM Integrator
-#define MCCONF_SL_MIN_ERPM_CYCLE_INT_LIMIT 1100
-
-// Max Brake Current at Direction Change
-#define MCCONF_SL_MAX_FB_CURR_DIR_CHANGE 10
-
-// Cycle Integrator Limit
-#define MCCONF_SL_CYCLE_INT_LIMIT 62
-
-// Phase Advance at BR ERPM
-#define MCCONF_SL_PHASE_ADVANCE_AT_BR 0.8
-
-// BR ERPM
-#define MCCONF_SL_CYCLE_INT_BR 80000
-
-// BEMF Coupling
-#define MCCONF_SL_BEMF_COUPLING_K 600
-
-// Hall Table [0]
-#define MCCONF_HALL_TAB_0 -1
-
-// Hall Table [1]
-#define MCCONF_HALL_TAB_1 1
-
-// Hall Table [2]
-#define MCCONF_HALL_TAB_2 3
-
-// Hall Table [3]
-#define MCCONF_HALL_TAB_3 2
-
-// Hall Table [4]
-#define MCCONF_HALL_TAB_4 5
-
-// Hall Table [5]
-#define MCCONF_HALL_TAB_5 6
-
-// Hall Table [6]
-#define MCCONF_HALL_TAB_6 4
-
-// Hall Table [7]
-#define MCCONF_HALL_TAB_7 -1
-
-// Sensorless ERPM Hybrid
-#define MCCONF_HALL_ERPM 2000
 
 // Current KP
 #define MCCONF_FOC_CURRENT_KP 0.2025
@@ -506,12 +443,6 @@
 
 // DRV8301 OC Adjustment
 #define MCCONF_M_DRV8301_OC_ADJ 16
-
-// Minimum Switching Frequency
-#define MCCONF_M_BLDC_F_SW_MIN 3000
-
-// Maximum Switching Frequency
-#define MCCONF_M_BLDC_F_SW_MAX 35000
 
 // Switching Frequency
 #define MCCONF_M_DC_F_SW 25000

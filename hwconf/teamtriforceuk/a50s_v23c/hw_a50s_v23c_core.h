@@ -250,14 +250,6 @@
 #define MCCONF_L_IN_CURRENT_MIN		-30.0	// Input current limit in Amperes (Lower)
 #endif
 
-// Defaults for BLDC
-#ifndef MCCONF_M_BLDC_F_SW_MIN
-#define MCCONF_M_BLDC_F_SW_MIN			10000 // Minimum switching frequency in bldc mode
-#endif
-#ifndef MCCONF_SL_MIN_ERPM_CYCLE_INT_LIMIT
-#define MCCONF_SL_MIN_ERPM_CYCLE_INT_LIMIT	4000.0	// Minimum RPM to calculate the BEMF coupling from
-#endif
-
 // Don't call on boot, cal during motor config instead.
 // This significatly speeds up boot time, which is important for combat robots
 #ifndef MCCONF_FOC_OFFSETS_CAL_ON_BOOT

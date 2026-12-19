@@ -206,10 +206,6 @@
 #define MCCONF_L_IN_CURRENT_MAX		30.0	// Input current limit in Amperes (Upper)
 #define MCCONF_L_IN_CURRENT_MIN		-30.0	// Input current limit in Amperes (Lower)
 
-// Defaults for BLDC
-#define MCCONF_M_BLDC_F_SW_MIN			10000 // Minimum switching frequency in bldc mode
-#define MCCONF_SL_MIN_ERPM_CYCLE_INT_LIMIT	4000.0	// Minimum RPM to calculate the BEMF coupling from
-
 // Setting limits
 #define HW_LIM_CURRENT				-50.0, 50.0 
 #define HW_LIM_CURRENT_IN			-40.0, 40.0
