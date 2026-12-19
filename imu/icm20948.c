@@ -31,8 +31,10 @@ static bool write_reg(imu_device_t *dev, uint8_t reg, uint8_t value) {
 	return transport_write_reg(dev->transport, dev->dev_addr, reg, &value, 1);
 }
 
-static bool reset_init_icm(imu_device_t *dev) {
-	transport_recover(dev->transport);
+static bool reset_init_icm(imu_device_t *dev, bool recover_transport) {
+	if (recover_transport) {
+		transport_recover(dev->transport);
+	}
 
 	chThdSleep(1);
 
@@ -65,7 +67,7 @@ static bool configure(imu_device_t *dev, IMU_FILTER filter, bool use_mag) {
 	(void)use_mag;
 
 	dev->dev_addr = ICM20948_I2C_ADDR1;
-	return reset_init_icm(dev);
+	return reset_init_icm(dev, true);
 }
 
 static bool read_sample(imu_device_t *dev, float accel[3], float gyro[3], float mag[3]) {
@@ -92,7 +94,7 @@ static bool read_sample(imu_device_t *dev, float accel[3], float gyro[3], float 
 }
 
 static void on_read_fail(imu_device_t *dev) {
-	reset_init_icm(dev);
+	reset_init_icm(dev, false);
 	chThdSleepMilliseconds(10);
 }
 

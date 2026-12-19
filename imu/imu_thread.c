@@ -33,6 +33,10 @@
 // the loop.
 #define DRDY_TIMEOUT_PERIODS 2
 
+// Recover a failing transport at a bounded rate. The first failed sample
+// recovers immediately; consecutive failures retry every 50 ms.
+#define RECOVERY_INTERVAL_MS 50
+
 // Reads on a dead bus can still "succeed" while returning constant data. A
 // live MEMS chip always has noise, so treat this many consecutive
 // bit-identical samples as a dead bus. The limit has enough headroom over the
@@ -196,6 +200,8 @@ static THD_FUNCTION(thread_func, arg) {
 
 	uint32_t last_ts = timer_time_now();
 	systime_t deadline = chVTGetSystemTimeX();
+	systime_t last_recovery = 0;
+	bool recovery_attempted = false;
 	bool first_sample = true;
 
 	while (!chThdShouldTerminateX()) {
@@ -212,6 +218,12 @@ static THD_FUNCTION(thread_func, arg) {
 		float accel[3], gyro[3], mag[3];
 		if (!m_dev->interface->read_sample(m_dev, accel, gyro, mag)) {
 			m_read_fails++;
+		systime_t now = chVTGetSystemTimeX();
+			if (!recovery_attempted || (systime_t)(now - last_recovery) >= MS2ST(RECOVERY_INTERVAL_MS)) {
+				transport_recover(m_dev->transport);
+				last_recovery = now;
+				recovery_attempted = true;
+			}
 			if (m_dev->interface->on_read_fail) {
 				m_dev->interface->on_read_fail(m_dev);
 			}
@@ -222,6 +234,7 @@ static THD_FUNCTION(thread_func, arg) {
 			}
 			continue;
 		}
+		recovery_attempted = false;
 
 		// Detect a dead bus by a run of bit-identical samples and stop calling the
 		// callback until it changes again (mag is left out of the comparison).
