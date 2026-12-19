@@ -3663,7 +3663,7 @@ Start the I2C driver on the COMM-port on the VESC. If any app is using the I2C p
 (i2c-tx-rx addr arrTx optArrRx)
 ```
 
-Send array (or list) arrTx to the I2C-device with address addr. Optionally receive a response to opArrRx. Example:
+Send array (or list) arrTx to the I2C-device with address addr. Optionally receive a response to opArrRx. Returns 1 on success and 0 if the device does not acknowledge its address or a byte, or if the bus is stuck. Example:
 
 ```clj
 ; Create 14 byte long array
