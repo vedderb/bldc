@@ -59,7 +59,8 @@ void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m);
 // At V7 while the observer has the angle. Returns to injection at low speed.
 bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m);
 // At V0, before the observer and the Park transform.
-bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3]);
+// i is the Clarke transform of the shunt currents, see hfi_sat_clarke.
+bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, hfi_vec_t i);
 void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, float *iq);
 bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, float norm, uint32_t duty[3]);
 void hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]);

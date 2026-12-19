@@ -436,7 +436,7 @@ void foc_calibration_adc(bool v7, const float *sample) {
 			if (sample) {
 				hfi_sat_v7(s, cfg, sample);
 			}
-		} else if (!hfi_sat_v0(s, cfg, sample)) {
+		} else if (!hfi_sat_v0(s, cfg, hfi_sat_clarke(sample[0], sample[1], sample[2]))) {
 			finish(HFI_CAL_WEAK);
 			return;
 		}

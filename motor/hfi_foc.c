@@ -422,13 +422,13 @@ HFI_COLD_OS static __attribute__((noinline)) bool sample_cold(hfi_foc_t *h, moto
 }
 
 // Called before the regular observer and Park transform at V0.
-HFI_ICODE bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3]) {
+HFI_ICODE bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, hfi_vec_t i) {
 	// h->injecting and h->observer are mutually exclusive, so !h->injecting covers both.
 	if (UTILS_UNLIKELY(!h->injecting || h->transfer)) {
 		return sample_cold(h, m);
 	}
 	hfi_sat_t *s = &h->sat;
-	if (UTILS_UNLIKELY(!hfi_sat_v0(s, &h->cfg, abc))) {
+	if (UTILS_UNLIKELY(!hfi_sat_v0(s, &h->cfg, i))) {
 		return false;
 	}
 	motor_state_t *st = &m->m_motor_state;

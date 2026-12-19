@@ -3771,11 +3771,10 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		return;
 	}
 
-	float hfi_abc[3];
+	// All three shunts as they were read, before a current is replaced below
+	hfi_vec_t hfi_i = {0.0, 0.0};
 	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT) {
-		hfi_abc[0] = curr0;
-		hfi_abc[1] = curr1;
-		hfi_abc[2] = curr2;
+		hfi_i = hfi_sat_clarke(curr0, curr1, curr2);
 	}
 #endif
 
@@ -4061,7 +4060,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		{
 #ifdef HFI_SAT_FOC
 			if (use_sat) {
-				if (!hfi_foc_sample(sat_now, motor_now, hfi_abc)) {
+				if (!hfi_foc_sample(sat_now, motor_now, hfi_i)) {
 					hfi_stop(is_second_motor);
 					mc_interface_mc_timer_isr_foc(is_second_motor, dt, v_in);
 #if defined HW_HAS_DUAL_MOTORS || defined HW_HAS_DUAL_PARALLEL

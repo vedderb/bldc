@@ -38,10 +38,6 @@
 // at, so its size times the gain of the angle error stays below this.
 #define SLOT_MAX .123f
 
-static inline hfi_vec_t clarke(const float abc[3]) {
-	return (hfi_vec_t){(2.f * abc[0] - abc[1] - abc[2]) * (1.f / 3.f), (abc[1] - abc[2]) * ONE_BY_SQRT3};
-}
-
 static inline hfi_vec_t mul(hfi_vec_t a, hfi_vec_t b) {
 	return (hfi_vec_t){a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x};
 }
@@ -475,8 +471,7 @@ static inline hfi_vec_t dead_flux(const hfi_sat_t *s, const hfi_settings_t *c, h
 	return (hfi_vec_t){half * (2.f * pa - pb - pc), 1.7320508f * half * (pb - pc)};
 }
 
-HFI_ICODE bool hfi_sat_v0(hfi_sat_t *s, const hfi_settings_t *c, const float abc[3]) {
-	hfi_vec_t i = clarke(abc);
+HFI_ICODE bool hfi_sat_v0(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t i) {
 	if (UTILS_UNLIKELY(s->status != HFI_TRACKING)) {
 		return s->status == HFI_ACQUIRING && scan_sample(s, c, i);
 	}
@@ -506,7 +501,7 @@ HFI_ICODE bool hfi_sat_v0(hfi_sat_t *s, const hfi_settings_t *c, const float abc
 
 HFI_ICODE void hfi_sat_v7(hfi_sat_t *s, const hfi_settings_t *c, const float abc[3]) {
 	if (!hfi_sat_low_side(c) && s->status == HFI_TRACKING) {
-		track(s, c, clarke(abc), s->b, true);
+		track(s, c, hfi_sat_clarke(abc[0], abc[1], abc[2]), s->b, true);
 	}
 }
 

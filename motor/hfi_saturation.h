@@ -164,10 +164,16 @@ void hfi_sat_defaults(hfi_settings_t *c, float bus);
 void hfi_sat_init(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal);
 void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float angle, float speed);
 
-// At V0 pass the shunt currents, run the current controller on s->current
-// and s->angle, then ask for the voltages of the next two half periods.
-// Phase shunts also pass the V7 sample. On false the status is terminal.
-bool hfi_sat_v0(hfi_sat_t *s, const hfi_settings_t *c, const float abc[3]);
+// The Clarke transform of three phase currents
+static inline hfi_vec_t hfi_sat_clarke(float a, float b, float c) {
+	return (hfi_vec_t){(2.f * a - b - c) * (1.f / 3.f), (b - c) * .57735027f};
+}
+
+// At V0 pass the shunt currents as hfi_sat_clarke gives them, run the current
+// controller on s->current and s->angle, then ask for the voltages of the next
+// two half periods. Phase shunts also pass the V7 sample. On false the status
+// is terminal.
+bool hfi_sat_v0(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t i);
 void hfi_sat_v7(hfi_sat_t *s, const hfi_settings_t *c, const float abc[3]);
 
 // Add the carrier to the fundamental modulation (bx, by). room is the
