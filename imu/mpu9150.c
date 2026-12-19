@@ -95,15 +95,9 @@ static void reset_init_mpu(imu_device_t *dev) {
 
 	transport_recover(dev->transport);
 
-	// Set clock source to gyro x; if that address doesn't answer, try the other one.
-	if (!write_reg(dev, dev->dev_addr, MPU9150_PWR_MGMT_1, 0x01)) {
-		dev->dev_addr = (dev->dev_addr == MPU_ADDR1) ? MPU_ADDR2 : MPU_ADDR1;
-		if (!write_reg(dev, dev->dev_addr, MPU9150_PWR_MGMT_1, 0x01)) {
-			return;
-		}
-	}
-
 	bool ok =
+		// Set clock source to gyro x
+		write_reg(dev, dev->dev_addr, MPU9150_PWR_MGMT_1, 0x01) &&
 		// Accelerometer full-scale range to +/- 16g
 		write_reg(dev, dev->dev_addr, MPU9150_ACCEL_CONFIG, MPU9150_ACCEL_FS_16 << MPU9150_ACONFIG_AFS_SEL_BIT) &&
 		// Gyroscope full-scale range to +/- 2000 deg/s
@@ -128,6 +122,10 @@ static bool configure(imu_device_t *dev, IMU_FILTER filter, bool use_mag) {
 
 	dev->dev_addr = MPU_ADDR1;
 	reset_init_mpu(dev);
+	if (!st->configured) {
+		dev->dev_addr = MPU_ADDR2;
+		reset_init_mpu(dev);
+	}
 
 	uint8_t who = 0;
 	if (!st->configured || !read_reg(dev, dev->dev_addr, MPU9150_WHO_AM_I, &who, 1)) {
