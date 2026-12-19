@@ -510,7 +510,10 @@ HFI_ICODE bool hfi_sat_pulse_mod(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_
 	s->axis = u;
 	// Half the carrier volts for each unit of carrier flux.
 	float v = .5f * norm * min_f(s->volts, room);
-	s->dead = .5f * c->dead / v;
+	// Only dead_flux uses it, for low side shunts
+	if (hfi_sat_low_side(c)) {
+		s->dead = .5f * c->dead / v;
+	}
 	hfi_vec_t w, base = {0};
 	if (UTILS_UNLIKELY(s->open)) {
 		// Turn the carrier a sixth of a turn each period. The steps of

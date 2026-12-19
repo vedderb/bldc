@@ -349,11 +349,10 @@ static inline float handover_speed(const hfi_foc_t *h, const motor_all_state_t *
 	return max_f(drop, h->crossover);
 }
 
-// Decide on V7 after writing PWM. Consume the decision at the next V0.
-// With low side shunts this is part of the longest tracking interrupt.
-static inline bool transfer_ready(const hfi_foc_t *h, motor_all_state_t *m) {
+// The rest of transfer_ready, for a tracker speed above the crossover.
+HFI_COLD_OS static __attribute__((noinline)) bool transfer_ready_fast(const hfi_foc_t *h,
+		const motor_all_state_t *m, float tracker) {
 	float speed = fabsf(m->m_speed_est_fast);
-	float tracker = fabsf(h->sat.speed);
 	float threshold = handover_speed(h, m);
 	// The first angle correction after a braking handoff also appears
 	// in the differentiated speed. Let it decay before switching back.
@@ -363,6 +362,18 @@ static inline bool transfer_ready(const hfi_foc_t *h, motor_all_state_t *m) {
 	}
 	bool settled = !braking || m->m_hfi.observer_zero_time >= 4.f * HFI_SAT_SPEED_TAU;
 	return (settled && speed > threshold && tracker > threshold) || tracker > HFI_FOC_HANDOVER_LIMIT;
+}
+
+// Decide on V7 after writing PWM. Consume the decision at the next V0.
+// With low side shunts this is part of the longest tracking interrupt.
+static inline bool transfer_ready(const hfi_foc_t *h, const motor_all_state_t *m) {
+	float tracker = fabsf(h->sat.speed);
+	// Both thresholds are at least the crossover, which update_crossover keeps below
+	// HFI_FOC_HANDOVER_LIMIT, so that below it there is nothing to decide.
+	if (UTILS_LIKELY(tracker <= h->crossover)) {
+		return false;
+	}
+	return transfer_ready_fast(h, m, tracker);
 }
 
 // V7 is idle in ordinary V0 control. Seed the tracker here so the first
@@ -432,48 +443,61 @@ HFI_ICODE bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float ab
 	return true;
 }
 
+// The currents of hfi_foc_limits during the scan, while the d current rises and with the
+// phases shorted to brake. Returns the carrier voltage to leave room for.
+HFI_COLD_OS static __attribute__((noinline)) float limits_cold(hfi_foc_t *h, const motor_all_state_t *m,
+		float *id, float *iq) {
+	const motor_state_t *st = &m->m_motor_state;
+	hfi_sat_t *s = &h->sat;
+	if (!h->locked) {
+		*iq = 0.f;
+		*id = 0.f;
+		return h->cfg.startup;
+	}
+	float q = fabsf(*iq);
+	// With the phases shorted to brake, the q current is what the
+	// back-EMF drives, and the set current is its limit.
+	bool shorted = m->m_was_control_duty && !m->duty_was_pi;
+	float set = q;
+	if (shorted) {
+		q = fabsf(st->iq_filter);
+	}
+	*id = max_f(s->bias * q, h->least);
+	if (h->rising) {
+		// Until that current is there the saliency can be the wrong
+		// way round. The estimate keeps its angle, and a rotor at
+		// rest gets no torque.
+		if (!(h->least > 0.f) || st->id > .8f * h->least) {
+			h->rising = 0;
+		} else {
+			h->rising--;
+			s->hold = 2;
+			if (h->still) {
+				*iq = 0.f;
+			}
+		}
+	}
+	// The brake leaves the short once the current is as large as the
+	// set current. The d current must not be what takes it there.
+	if (shorted) {
+		*id = min_f(*id, max_f(.8f * set - q, 0.f));
+	}
+	return s->volts;
+}
+
 // Reserve modulation for the carrier before PI anti-windup. The ordinary
 // battery, thermal and current-vector limits are applied after this.
 HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, float *iq) {
 	motor_state_t *st = &m->m_motor_state;
 	hfi_sat_t *s = &h->sat;
-	float volts = s->volts;
-	if (UTILS_UNLIKELY(!h->locked)) {
-		*iq = 0.f;
-		*id = 0.f;
-		volts = h->cfg.startup;
+	float volts;
+	if (UTILS_UNLIKELY(!h->locked || h->rising || (m->m_was_control_duty && !m->duty_was_pi))) {
+		volts = limits_cold(h, m, id, iq);
 	} else {
-		// Some motors keep their saliency under load only with d current.
-		float q = fabsf(*iq);
-		// With the phases shorted to brake, the q current is what the
-		// back-EMF drives, and the set current is its limit.
-		bool shorted = m->m_was_control_duty && !m->duty_was_pi;
-		float set = q;
-		if (shorted) {
-			q = fabsf(st->iq_filter);
-		}
-		*id = s->bias * q;
-		// Some have none without d current either.
-		*id = max_f(*id, h->least);
-		if (UTILS_UNLIKELY(h->rising)) {
-			// Until that current is there the saliency can be the wrong
-			// way round. The estimate keeps its angle, and a rotor at
-			// rest gets no torque.
-			if (!(h->least > 0.f) || st->id > .8f * h->least) {
-				h->rising = 0;
-			} else {
-				h->rising--;
-				s->hold = 2;
-				if (h->still) {
-					*iq = 0.f;
-				}
-			}
-		}
-		// The brake leaves the short once the current is as large as the
-		// set current. The d current must not be what takes it there.
-		if (shorted) {
-			*id = min_f(*id, max_f(.8f * set - q, 0.f));
-		}
+		// Some motors keep their saliency under load only with d current,
+		// and some have none without d current either.
+		*id = max_f(s->bias * fabsf(*iq), h->least);
+		volts = s->volts;
 	}
 	// Ride profiles can lower the SVM limit while we are injecting. Use
 	// the same voltage budget for the current controller and both pulses.
@@ -488,24 +512,30 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, flo
 	st->max_duty = clamp_abs_f(st->max_duty, limit);
 }
 
+// A brake that shorts the phases leaves no voltage for the current
+// controller, and the d current that some motors need for their
+// saliency would be gone. Hold it with the voltage on d that its
+// resistive drop and the proportional gain of the controller ask for.
+// The q axis stays shorted.
+HFI_COLD_OS static __attribute__((noinline)) void voltage_v0_shorted(const hfi_foc_t *h,
+		const motor_all_state_t *m, float norm, float *bx, float *by) {
+	const motor_state_t *st = &m->m_motor_state;
+	const mc_configuration *c = m->m_conf;
+	// The q current turns into d voltage with the speed.
+	float vd = (c->foc_motor_r * st->id_target + c->foc_current_kp * (st->id_target - st->id) -
+			h->sat.speed * m->p_lq * st->iq) * norm;
+	// The carrier keeps the half of the voltage that it has at the least.
+	vd = clamp_abs_f(vd, .5f * h->ceiling_s3);
+	*bx += vd * st->phase_cos;
+	*by += vd * st->phase_sin;
+}
+
 // norm is 1.5 over the bus voltage, which the current controller has.
 HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, float norm, uint32_t duty[3]) {
 	const motor_state_t *st = &m->m_motor_state;
 	float bx = st->mod_alpha_raw, by = st->mod_beta_raw;
-	// A brake that shorts the phases leaves no voltage for the current
-	// controller, and the d current that some motors need for their
-	// saliency would be gone. Hold it with the voltage on d that its
-	// resistive drop and the proportional gain of the controller ask for.
-	// The q axis stays shorted.
-	if (h->locked && m->m_was_control_duty && !m->duty_was_pi) {
-		const mc_configuration *c = m->m_conf;
-		// The q current turns into d voltage with the speed.
-		float vd = (c->foc_motor_r * st->id_target + c->foc_current_kp * (st->id_target - st->id) -
-				h->sat.speed * m->p_lq * st->iq) * norm;
-		// The carrier keeps the half of the voltage that it has at the least.
-		vd = clamp_abs_f(vd, .5f * h->ceiling_s3);
-		bx += vd * st->phase_cos;
-		by += vd * st->phase_sin;
+	if (UTILS_UNLIKELY(h->locked && m->m_was_control_duty && !m->duty_was_pi)) {
+		voltage_v0_shorted(h, m, norm, &bx, &by);
 	}
 	float mag = sqrtf(bx * bx + by * by);
 	h->mod_mag = mag;
@@ -526,7 +556,8 @@ HFI_ICODE void hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 
 
 HFI_ICODE void hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3]) {
-	if (abc) {
+	// With low side shunts there is no sample at V7
+	if (abc && !hfi_sat_low_side(&h->cfg)) {
 		hfi_sat_v7(&h->sat, &h->cfg, abc);
 	}
 	m->m_hfi.observer_zero_time += h->cfg.dt;
