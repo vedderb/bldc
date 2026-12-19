@@ -3583,7 +3583,7 @@ static __attribute__((noinline)) void control_loop_calibration(
 	ADC_curr_norm_value[2 + norm_curr_ofs] = curr2;
 	ema_step(&motor_now->m_motor_state.v_bus, GET_INPUT_VOLTAGE(), motor_now->p_alpha_v_bus);
 	foc_calibration_adc(false, currents);
-	mc_interface_mc_timer_isr(is_second_motor, dt);
+	mc_interface_mc_timer_isr_foc(is_second_motor, dt, GET_INPUT_VOLTAGE());
 #if defined HW_HAS_DUAL_MOTORS || defined HW_HAS_DUAL_PARALLEL
 	m_isr_motor = 0;
 #endif
@@ -4059,7 +4059,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			if (use_sat) {
 				if (!hfi_foc_sample(sat_now, motor_now, hfi_abc)) {
 					hfi_stop(is_second_motor);
-					mc_interface_mc_timer_isr(is_second_motor, dt);
+					mc_interface_mc_timer_isr_foc(is_second_motor, dt, v_in);
 #if defined HW_HAS_DUAL_MOTORS || defined HW_HAS_DUAL_PARALLEL
 					m_isr_motor = 0;
 #endif
@@ -4302,7 +4302,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 	FOC_PROFILE_LINE();
 
-	mc_interface_mc_timer_isr(is_second_motor, dt);
+	mc_interface_mc_timer_isr_foc(is_second_motor, dt, v_in);
 
 	FOC_PROFILE_LINE();
 
