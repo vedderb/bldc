@@ -164,7 +164,7 @@
 #endif
 
 // Input voltage
-#define GET_INPUT_VOLTAGE()		((V_REG / 4095.0) * (float)ADC_Value[ADC_IND_VIN_SENS] * ((VIN_R1 + VIN_R2) / VIN_R2))
+#define GET_INPUT_VOLTAGE()		((float)ADC_Value[ADC_IND_VIN_SENS] * ((V_REG / 4095.0) * ((VIN_R1 + VIN_R2) / VIN_R2)))
 
 // 12V supply voltage
 #define GET_GATE_DRIVER_SUPPLY_VOLTAGE()	((float)ADC_VOLTS(ADC_IND_VOUT_GATE_DRV) * 11.0)
