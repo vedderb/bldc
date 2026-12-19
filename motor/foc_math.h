@@ -107,6 +107,11 @@ typedef struct {
 #ifdef FOC_FLUX_OBSERVER
 typedef struct {
 	float ld, lq, leak, knee, cross, coupling, gain, dead;
+	// From the coefficients, see publish in foc_flux.c
+	float iron0; // lq - leak
+	float cross_lq; // cross * lq
+	float dead_a, dead_b; // dead / 3 and dead / sqrt(3)
+	bool ipm;
 	float angle, speed;
 	float psi_d, psi_q;
 	float lqq; // Incremental q-axis inductance for current control

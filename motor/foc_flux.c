@@ -1,13 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Flux observer for a salient machine with magnetic saturation.
 #include "conf_general.h"
+#include "utils_sys.h"
 #include "foc_math.h"
 #include <math.h>
 #include "hfi_math.h"
 
-// Each coefficient is valid on its own, so the interrupt may see a mix
-// of two models for one sample.
-HFI_COLD_OS static void publish(foc_flux_state_t *live, const foc_flux_state_t *model) {
+// The interrupt takes the model as a whole: which of the two saturation
+// surfaces it uses is decided here, from all of the coefficients.
+HFI_COLD_OS static void publish(foc_flux_state_t *live, foc_flux_state_t *model) {
+	model->iron0 = model->lq - model->leak;
+	model->cross_lq = model->cross * model->lq;
+	model->dead_a = model->dead * (1.f / 3.f);
+	model->dead_b = model->dead * (float)ONE_BY_SQRT3;
+	// Bound d-axis saturation inside the q-axis square root on IPMs.
+	// The second inequality keeps bias above half the unloaded iron
+	// inductance.
+	model->ipm = model->leak < .5f * model->ld &&
+			model->knee * model->coupling * model->iron0 > model->cross_lq * model->cross_lq;
+	utils_sys_lock_cnt();
 	live->ld = model->ld;
 	live->lq = model->lq;
 	live->leak = model->leak;
@@ -16,6 +27,12 @@ HFI_COLD_OS static void publish(foc_flux_state_t *live, const foc_flux_state_t *
 	live->coupling = model->coupling;
 	live->gain = model->gain;
 	live->dead = model->dead;
+	live->iron0 = model->iron0;
+	live->cross_lq = model->cross_lq;
+	live->dead_a = model->dead_a;
+	live->dead_b = model->dead_b;
+	live->ipm = model->ipm;
+	utils_sys_unlock_cnt();
 }
 
 HFI_COLD_OS void foc_flux_configure(motor_all_state_t *motor) {
@@ -115,18 +132,41 @@ static inline float saturation_reciprocals(float ld, float d_dead, float s_sat, 
 	return ld * (inv_p1 * s_s1);
 }
 
+// The first update after another observer or a stop had the angle.
+HFI_COLD_OS static void start(motor_all_state_t *motor, observer_state *obs, float phase) {
+	foc_flux_state_t *f = &motor->m_flux;
+	f->angle = phase;
+	// The PLL can still have the old sign after an HFI reversal.
+	f->speed = motor->m_speed_est_fast;
+	f->z_alpha = f->z_beta = f->r_bias = 0.f;
+	obs->lambda_est = motor->m_conf->foc_motor_flux_linkage;
+}
+
+// The flux step of that first update, with the bridge off. It stays off
+// until the first timer preload takes effect. Advance open-circuit flux
+// over that interval.
+HFI_COLD_OS static void start_step(const motor_all_state_t *motor, float dt, float s, float c,
+		float *da, float *db) {
+	float turn = (.5f * dt) * motor->m_flux.speed;
+#ifdef HW_HAS_PHASE_SHUNTS
+	if (motor->m_conf->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
+		turn *= 2.f;
+	}
+#endif
+	float em = motor->m_conf->foc_motor_flux_linkage * turn;
+	*da = -em * (s + .5f * turn * c);
+	*db = em * (c - .5f * turn * s);
+}
+
 // In RAM. Of the observers this one has the most work in the interrupt.
 HFI_ICODE void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase,
 		float i_alpha, float i_beta, float dt) {
 	const mc_configuration *conf = motor->m_conf;
 	const motor_state_t *st = &motor->m_motor_state;
 	foc_flux_state_t *f = &motor->m_flux;
-	if (UTILS_UNLIKELY(!f->tracking)) {
-		f->angle = *phase;
-		// The PLL can still have the old sign after an HFI reversal.
-		f->speed = motor->m_speed_est_fast;
-		f->z_alpha = f->z_beta = f->r_bias = 0.f;
-		obs->lambda_est = conf->foc_motor_flux_linkage;
+	const bool tracking = f->tracking;
+	if (UTILS_UNLIKELY(!tracking)) {
+		start(motor, obs, *phase);
 	}
 
 	float spd = f->speed;
@@ -148,24 +188,20 @@ HFI_ICODE void foc_flux_update(motor_all_state_t *motor, observer_state *obs, fl
 	// At fixed stationary current, (Id, Iq)' = (Iq, -Id). Write
 	// psi_q = sec * Iq and Ldq = -cross_slope * Iq, including at Iq = 0.
 	// Keep the local q slope separately for the current controller.
-	float dead = f->dead;
 	float vbus_dt = st->v_bus * dt;
-	float d_dead = max_f(1e-12f, vbus_dt * dead);
+	// Above zero also without dead time
+	float d_dead = vbus_dt * f->dead + 1e-12f;
 	float knee = f->knee;
 	float iq2 = iq * iq;
 	float ld = f->ld;
-	float lq0 = f->lq;
 	float leak = f->leak;
 	float k = f->coupling;
-	float cross_lq = f->cross * lq0;
-	float iron0 = lq0 - leak;
-	float path = iron0 - cross_lq * id;
+	float cross_lq = f->cross_lq;
+	float path = f->iron0 - cross_lq * id;
 	float inv, psi_d, sec, lqq, cross_slope;
 
-	// Bound d-axis saturation inside the q-axis square root on IPMs.
-	// The second inequality keeps bias above half the unloaded iron
-	// inductance. Test the live coefficients even during a model change.
-	if (leak < .5f * ld && knee * k * iron0 > cross_lq * cross_lq) {
+	// With d-axis saturation inside the q-axis square root on IPMs, see publish
+	if (f->ipm) {
 		float load_d = id * ld * motor->p_flux_linkage_inv;
 		float z = .25f * load_d * load_d;
 		float kd = knee * k * id;
@@ -231,13 +267,12 @@ HFI_ICODE void foc_flux_update(motor_all_state_t *motor, observer_state *obs, fl
 	float rib = r_dt * i_beta;
 	float za = f->z_alpha + ria;
 	float zb = f->z_beta + rib;
-	const float third = 1.f / 3.f;
-	float half_volt = third * vbus_dt;
+	float half_volt = (1.f / 3.f) * vbus_dt;
 	float old = f->r_bias;
 	float ma = st->mod_alpha_raw;
 	float mb = st->mod_beta_raw;
-	float va_n = ma - dead * (third * (2.f * a - b - d));
-	float vb_n = mb - dead * ((float)ONE_BY_SQRT3 * (b - d));
+	float va_n = ma - f->dead_a * (2.f * a - b - d);
+	float vb_n = mb - f->dead_b * (b - d);
 	float x = obs->x1, y = obs->x2;
 	float da, db;
 	// With one update per PWM period the pulse straddles the sample.
@@ -264,21 +299,11 @@ HFI_ICODE void foc_flux_update(motor_all_state_t *motor, observer_state *obs, fl
 
 	float psi_a = c * psi_d - s * psi_q;
 	float psi_b = s * psi_d + c * psi_q;
-	if (UTILS_UNLIKELY(!f->tracking)) {
+	if (UTILS_UNLIKELY(!tracking)) {
 		x = psi_a;
 		y = psi_b;
 		if (motor->m_pwm_mode == FOC_PWM_DISABLED) {
-			// The bridge stays off until the first timer preload takes
-			// effect. Advance open-circuit flux over that interval.
-			float turn = (.5f * dt) * spd;
-#ifdef HW_HAS_PHASE_SHUNTS
-			if (conf->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
-				turn *= 2.f;
-			}
-#endif
-			float em = conf->foc_motor_flux_linkage * turn;
-			da = -em * (s + .5f * turn * c);
-			db = em * (c - .5f * turn * s);
+			start_step(motor, dt, s, c, &da, &db);
 		}
 		f->tracking = true;
 	}
@@ -316,7 +341,7 @@ HFI_ICODE void foc_flux_update(motor_all_state_t *motor, observer_state *obs, fl
 	float pm = conf->foc_motor_flux_linkage;
 	float d_load = 1.f;
 	if (do_lambda) {
-		float load = lq0 * iq * inv_pm;
+		float load = f->lq * iq * inv_pm;
 		d_load = 1.f + load * load;
 	}
 	float drop = r_iq * r_iq;
