@@ -37,18 +37,19 @@ void worker_execute(void(*func)(void *arg), void *arg) {
 	worker_wait();
 	m_wa.func = func;
 	m_wa.arg = arg;
-	chThdCreateStatic(work_thread_wa, sizeof(work_thread_wa), NORMALPRIO, work_thread, &m_wa);
+	// Kept by the caller and not by the worker: a wait that comes before
+	// the worker has run must still wait for it.
+	m_tp = chThdCreateStatic(work_thread_wa, sizeof(work_thread_wa), NORMALPRIO, work_thread, &m_wa);
 }
 
 void worker_wait(void) {
 	if (m_tp) {
 		chThdWait(m_tp);
+		m_tp = 0;
 	}
 }
 
 static THD_FUNCTION(work_thread, arg) {
 	chRegSetThreadName("Worker");
-	m_tp = chThdGetSelfX();
 	((worker_arg_t*)arg)->func(((worker_arg_t*)arg)->arg);
-	m_tp = 0;
 }

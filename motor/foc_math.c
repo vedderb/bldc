@@ -18,6 +18,9 @@
  */
 
 #include "foc_math.h"
+#ifdef HFI_SAT_FOC
+#include "hfi_saturation.h"
+#endif
 #include "ema.h"
 #include "utils_math.h"
 #include "utils_sys.h"
@@ -32,6 +35,12 @@
 #define MOD_Q_CUTOFF_HZ				500.0
 #define SPEED_FAST_CUTOFF_HZ		22.0
 #define SPEED_FASTER_CUTOFF_HZ		500.0
+
+// These PID controllers run in the PID thread, outside the ADC interrupt.
+#ifdef HFI_SAT_FOC
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
+#endif
 
 void foc_run_pid_control_pos(bool index_found, float dt, motor_all_state_t *motor) {
 	mc_configuration *conf_now = motor->m_conf;
@@ -128,16 +137,11 @@ void foc_run_pid_control_pos(bool index_found, float dt, motor_all_state_t *moto
 	float output = p_term + motor->m_pos_i_term + d_term + d_term_proc;
 	utils_truncate_number(&output, -1.0, 1.0);
 
-	if (conf_now->m_sensor_port_mode != SENSOR_PORT_MODE_HALL) {
-		if (index_found) {
-			motor->m_iq_set = output * conf_now->l_current_max * conf_now->l_current_max_scale;;
-		} else {
-			// Rotate the motor with 40 % power until the encoder index is found.
-			motor->m_iq_set = 0.4 * conf_now->l_current_max * conf_now->l_current_max_scale;;
-		}
-	} else {
-		motor->m_iq_set = output * conf_now->l_current_max * conf_now->l_current_max_scale;;
+	if (conf_now->m_sensor_port_mode != SENSOR_PORT_MODE_HALL && !index_found) {
+		// Rotate the motor with 40 % power until the encoder index is found.
+		output = 0.4f;
 	}
+	motor->m_iq_set = output * conf_now->l_current_max * conf_now->l_current_max_scale;
 }
 
 void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *motor) {
@@ -226,6 +230,18 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 	motor->m_iq_set = output * conf_now->lo_current_max;
 }
 
+#ifdef HFI_SAT_FOC
+#pragma GCC pop_options
+#endif
+
+// Angle differences include +pi. A normalized phase instead wraps
+// +pi to -pi, so the equality case must stay on the fast path here.
+static inline float hall_angle_difference(float a, float b) {
+	const float diff = a - b;
+	return UTILS_UNLIKELY(fabsf(diff) > (float)M_PI) ?
+			utils_angle_difference_rad_call(a, b) : diff;
+}
+
 float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall_val) {
 	mc_configuration *conf_now = motor->m_conf;
 	motor->m_hall_dt_diff_now += dt;
@@ -297,7 +313,7 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 			motor->m_ang_hall = ang_hall_now;
 		} else {
 			// Interpolate
-			float diff = utils_angle_difference_rad(motor->m_ang_hall, ang_hall_now);
+			float diff = hall_angle_difference(motor->m_ang_hall, ang_hall_now);
 			if (fabsf(diff) < ((2.0 * M_PI) / 12.0) || SIGN(diff) != SIGN(rad_per_sec_hall)) {
 				// Do interpolation
 				motor->m_ang_hall += rad_per_sec_hall * dt;
@@ -307,20 +323,20 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 			}
 		}
 
-		utils_norm_angle_rad((float*)&motor->m_ang_hall);
+		foc_norm_rad_fast(&motor->m_ang_hall);
 
 		// Limit hall sensor rate of change. This will reduce current spikes in the current controllers when the angle estimation
 		// changes fast.
 		const float rpm_step = (rpm_abs_hall > conf_now->foc_hall_interp_erpm) ? rpm_abs_hall : conf_now->foc_hall_interp_erpm;
 		float angle_step = RPM2RADPS_f(rpm_step) * dt * 1.5;
-		float angle_diff = utils_angle_difference_rad(motor->m_ang_hall, motor->m_ang_hall_rate_limited);
+		float angle_diff = hall_angle_difference(motor->m_ang_hall, motor->m_ang_hall_rate_limited);
 		if (fabsf(angle_diff) < angle_step) {
 			motor->m_ang_hall_rate_limited = motor->m_ang_hall;
 		} else {
 			motor->m_ang_hall_rate_limited += angle_step * SIGN(angle_diff);
 		}
 
-		utils_norm_angle_rad((float*)&motor->m_ang_hall_rate_limited);
+		foc_norm_rad_fast(&motor->m_ang_hall_rate_limited);
 
 		if (motor->m_using_hall) {
 			angle = motor->m_ang_hall_rate_limited;
@@ -349,7 +365,11 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 	return angle;
 }
 
-FOC_ICODERAM void foc_run_fw(motor_all_state_t *motor, float dt) {
+// Keep RAM for the HFI interrupt path.
+#ifndef HFI_SAT_FOC
+FOC_ICODERAM
+#endif
+void foc_run_fw(motor_all_state_t *motor, float dt) {
 	if (!motor->p_fw_enabled) {
 		return;
 	}
@@ -453,6 +473,11 @@ float foc_overmod_radius(float fund, float max_duty) {
 	return 0.5 * (lo + hi);
 }
 
+#ifdef HFI_SAT_FOC
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
+#endif
+
 void foc_precalc_values(motor_all_state_t *motor) {
 	const mc_configuration *conf_now = motor->m_conf;
 	motor->p_lq = conf_now->foc_motor_l + conf_now->foc_motor_ld_lq_diff * 0.5;
@@ -496,6 +521,13 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	motor->p_alpha_v_bus = ema_alpha(V_BUS_CUTOFF_HZ, motor->p_dt);
 	motor->p_alpha_mod_q = ema_alpha(MOD_Q_CUTOFF_HZ, motor->p_dt);
 	motor->p_alpha_speed_fast = ema_alpha(SPEED_FAST_CUTOFF_HZ, motor->p_dt);
+#ifdef HFI_SAT_FOC
+	// Limit delay through a rapid braking reversal. The previous
+	// direction can persist in the speed estimate after zero speed.
+	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT) {
+		motor->p_alpha_speed_fast = ema_alpha_tau(HFI_SAT_SPEED_TAU, motor->p_dt);
+	}
+#endif
 	motor->p_alpha_speed_faster = ema_alpha(SPEED_FASTER_CUTOFF_HZ, motor->p_dt);
 
 	// The values below replace divisions and other calculations in the interrupt. A division
@@ -533,6 +565,9 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	motor->p_fw_ramp_rate = conf_now->foc_fw_current_max / conf_now->foc_fw_ramp_time;
 
 	foc_precalc_live_values(motor);
+#ifdef FOC_FLUX_OBSERVER
+	foc_flux_configure(motor);
+#endif
 }
 
 /**
@@ -562,6 +597,13 @@ void foc_precalc_live_values(motor_all_state_t *motor) {
 			(conf_now->l_current_max + 0.01);
 	motor->p_sat_comp_gain = conf_now->foc_sat_comp / conf_now->l_current_max;
 	motor->p_flux_linkage_inv = 1.0 / conf_now->foc_motor_flux_linkage;
+#ifdef FOC_FLUX_OBSERVER
+	// A pickup angle error projects part of the magnet voltage onto d.
+	// Allow for 20% of the EMF at the configured drive current.
+	float inv_current = 1.f / MAX(1.f, conf_now->l_current_max);
+	motor->p_flux_current_inv = inv_current;
+	motor->p_flux_kp_per_rad = .20f * conf_now->foc_motor_flux_linkage * inv_current;
+#endif
 	const float l_diff = motor->p_lq - motor->p_ld;
 	motor->p_1dof_mtpv_k = fabsf(l_diff) > 1e-9 ? l_diff * motor->p_flux_linkage_inv / motor->p_lq : 0.0;
 
@@ -584,7 +626,12 @@ void foc_precalc_svm(motor_all_state_t *motor, uint32_t top) {
 	const mc_configuration *conf_now = motor->m_conf;
 
 	motor->p_svm_top = top;
+	motor->p_svm_half_top = 0.5f * (float)top;
 	motor->p_svm_alpha_gain = (-1.0 / 3.0) * (float)top;
 	motor->p_svm_beta_gain = ONE_BY_SQRT3 * (float)top;
 	motor->p_svm_t_max = (float)top * (1.0 - (1.0 - conf_now->l_max_duty) * 0.5);
 }
+
+#ifdef HFI_SAT_FOC
+#pragma GCC pop_options
+#endif

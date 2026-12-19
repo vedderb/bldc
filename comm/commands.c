@@ -55,6 +55,11 @@
 #include "main.h"
 #include "conf_custom.h"
 #include "comm_usb.h"
+#ifdef HFI_SAT_FOC
+#include "foc_calibration.h"
+#include "hfi_foc.h"
+_Static_assert(HFI_MCCONF_LEN + 3 <= PACKET_MAX_PL_LEN, "Motor configuration must fit a forwarded packet");
+#endif
 
 #include <math.h>
 #include <string.h>
@@ -71,9 +76,9 @@ static thread_t *blocking_tp;
 
 // Private variables
 static char print_buffer[PRINT_BUFFER_SIZE];
-static uint8_t blocking_thread_cmd_buffer[PACKET_MAX_PL_LEN];
+static uint8_t blocking_thread_cmd_buffer[PACKET_MAX_PL_LEN + 1];
 static volatile unsigned int blocking_thread_cmd_len = 0;
-static volatile bool is_blocking = false;
+static volatile bool is_blocking = true;
 static volatile int blocking_thread_motor = 1;
 static void(* volatile send_func)(unsigned char *data, unsigned int len) = 0;
 static void(* volatile send_func_blocking)(unsigned char *data, unsigned int len) = 0;
@@ -224,6 +229,12 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	if (!send_func_can_fwd) {
 		send_func_can_fwd = reply_func;
 	}
+
+#ifdef HFI_SAT_FOC
+	if (packet_id != COMM_HFI_SAT && !foc_calibration_allow(packet_id)) {
+		return;
+	}
+#endif
 
 	switch (packet_id) {
 	case COMM_FW_VERSION: {
@@ -538,6 +549,14 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 
 	case COMM_SET_MCCONF: {
 #ifndef	HW_MCCONF_READ_ONLY
+#ifdef HFI_SAT_FOC
+		// A tool without the HFI settings sends the shorter stock layout.
+		if (len != HFI_MCCONF_LEN) {
+			commands_printf("Not written: motor configuration of %u bytes, this firmware needs %d",
+					len, HFI_MCCONF_LEN);
+			break;
+		}
+#endif
 		mc_configuration *mcconf = mempools_alloc_mcconf();
 		volatile const mc_configuration *mcconf_old = mc_interface_get_configuration();
 		*mcconf = *mcconf_old;
@@ -571,7 +590,37 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			}
 
 			commands_apply_mcconf_hw_limits(mcconf);
+#ifdef HFI_SAT_FOC
+			// An unusable HFI setup would leave a motor that does not start.
+			if (!hfi_foc_config_ok(mcconf, FAC_CURRENT)) {
+				commands_printf("Not written: HFI Saturation needs FOC, V0 sampling at 20 to %d kHz, "
+						"detected motor parameters, a valid fit and enough drive current for the probe",
+						HFI_FOC_MAX_KHZ);
+				mempools_free_mcconf(mcconf);
+				break;
+			}
+#ifdef HW_HAS_DUAL_MOTORS
+			// Both motors share the PWM timer, so the other motor gets this rate too.
+			int motor_this = mc_interface_get_motor_thread();
+			mc_interface_select_motor_thread(motor_this == 2 ? 1 : 2);
+			const volatile mc_configuration *other = mc_interface_get_configuration();
+			mc_interface_select_motor_thread(motor_this);
+			if (other->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
+					mcconf->foc_f_zv != other->foc_f_zv &&
+					!hfi_foc_supported(other, mcconf->foc_f_zv)) {
+				commands_printf("Not written: HFI Saturation on the other motor cannot use this PWM frequency");
+				mempools_free_mcconf(mcconf);
+				break;
+			}
+#endif
+			if (!conf_general_store_mc_configuration(mcconf, mc_interface_get_motor_thread() == 2)) {
+				commands_printf("Not written: could not store the motor configuration");
+				mempools_free_mcconf(mcconf);
+				break;
+			}
+#else
 			conf_general_store_mc_configuration(mcconf, mc_interface_get_motor_thread() == 2);
+#endif
 			mc_interface_set_configuration(mcconf);
 			chThdSleepMilliseconds(200);
 
@@ -580,7 +629,11 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			send_buffer[ind++] = packet_id;
 			reply_func(send_buffer, ind);
 		} else {
+#ifdef HFI_SAT_FOC
+			commands_printf("Warning: Could not set mcconf due to wrong signature or an invalid HFI setting");
+#else
 			commands_printf("Warning: Could not set mcconf due to wrong signature");
+#endif
 		}
 
 		mempools_free_mcconf(mcconf);
@@ -697,6 +750,9 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		break;
 
 	case COMM_ALIVE:
+#ifdef HFI_SAT_FOC
+		foc_calibration_alive(reply_func);
+#endif
 		SHUTDOWN_RESET();
 		timeout_reset();
 		break;
@@ -1686,6 +1742,9 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	// Blocking commands. Only one of them runs at any given time, in their
 	// own thread. If other blocking commands come before the previous one has
 	// finished, they are discarded.
+#ifdef HFI_SAT_FOC
+	case COMM_HFI_SAT:
+#endif
 	case COMM_TERMINAL_CMD:
 	case COMM_DETECT_MOTOR_PARAM:
 	case COMM_DETECT_MOTOR_R_L:
@@ -1706,16 +1765,32 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	case COMM_BM_MEM_READ:
 	case COMM_GET_IMU_CALIBRATION:
 	case COMM_BM_MEM_WRITE:
-	case COMM_CAN_UPDATE_BAUD_ALL:
-		if (!is_blocking) {
+	case COMM_CAN_UPDATE_BAUD_ALL: {
+		if (len >= PACKET_MAX_PL_LEN) {
+			break;
+		}
+		// USB and CAN can arrive together. Claim the one slot before
+		// copying a packet or reserving the motor for calibration.
+		chSysLock();
+		bool busy = is_blocking;
+		is_blocking = true;
+		chSysUnlock();
+#ifdef HFI_SAT_FOC
+		if (packet_id == COMM_HFI_SAT && !foc_calibration_request(data, len, reply_func, busy)) {
+			if (!busy) {
+				is_blocking = false;
+			}
+			break;
+		}
+#endif
+		if (!busy) {
 			memcpy(blocking_thread_cmd_buffer, data - 1, len + 1);
 			blocking_thread_cmd_len = len + 1;
-			is_blocking = true;
 			blocking_thread_motor = mc_interface_get_motor_thread();
 			send_func_blocking = reply_func;
 			chEvtSignal(blocking_tp, (eventmask_t)1);
 		}
-		break;
+	} break;
 
 	default:
 		break;
@@ -2125,13 +2200,23 @@ static THD_FUNCTION(blocking_thread, arg) {
 		unsigned int len = blocking_thread_cmd_len;
 
 		COMM_PACKET_ID packet_id;
-		static uint8_t send_buffer[512];
+		// Reuse the command buffer for the reply: is_blocking holds off new
+		// requests until the loop restarts, and every case finishes reading
+		// data before writing send_buffer.
+		_Static_assert(sizeof(blocking_thread_cmd_buffer) >= 512,
+				"blocking_thread_cmd_buffer must fit blocking replies");
+		uint8_t *send_buffer = blocking_thread_cmd_buffer;
 
 		packet_id = data[0];
 		data++;
 		len--;
 
 		switch (packet_id) {
+#ifdef HFI_SAT_FOC
+		case COMM_HFI_SAT:
+			foc_calibration_execute(send_func_blocking);
+			break;
+#endif
 		case COMM_DETECT_MOTOR_PARAM: {
 			int32_t ind = 0;
 			float detect_current = buffer_get_float32(data, 1e3, &ind);

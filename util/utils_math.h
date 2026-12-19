@@ -32,6 +32,11 @@ int utils_middle_of_3_int(int a, int b, int c);
 float utils_fast_sin(float angle);
 float utils_fast_cos(float angle);
 void utils_fast_sincos(float angle, float *sin, float *cos);
+void utils_fast_sincos_call(float angle, float *sin, float *cos);
+float utils_fast_atan2_call(float y, float x);
+void utils_norm_angle_rad_call(float *angle);
+float utils_angle_difference_rad_call(float angle1, float angle2);
+bool utils_saturate_vector_2d_call(float *x, float *y, float max);
 void utils_byte_to_binary(int x, char *b);
 float utils_throttle_curve(float val, float curve_acc, float curve_brake, int mode);
 uint32_t utils_crc32c(uint8_t *data, uint32_t len);
@@ -357,6 +362,20 @@ static inline float utils_fast_sin_parabola(float angle) {
 	return angle * (1.27323954 - 0.405284735 * fabsf(angle));
 }
 
+// The caller has already wrapped the angle to [-pi, pi].
+static inline void utils_fast_sincos_normalized(float angle, float *sin, float *cos) {
+	// The extra precision step s + 0.225 * (s * |s| - s) is written as s * (0.775 + 0.225 * |s|)
+	float s = utils_fast_sin_parabola(angle);
+	s *= 0.775 + 0.225 * fabsf(s);
+
+	// compute cosine: sin(PI/2 - |x|) = cos(x). That angle is in range without wrapping.
+	float c = utils_fast_sin_parabola(0.5 * M_PI - fabsf(angle));
+	c *= 0.775 + 0.225 * fabsf(c);
+
+	*sin = s;
+	*cos = c;
+}
+
 /**
  * Fast sine and cosine implementation.
  *
@@ -377,16 +396,7 @@ static inline void utils_fast_sincos_better(float angle, float *sin, float *cos)
 	while (UTILS_UNLIKELY(angle < -M_PI)) { angle += 2.0 * M_PI; }
 	while (UTILS_UNLIKELY(angle > M_PI)) { angle -= 2.0 * M_PI; }
 
-	// The extra precision step s + 0.225 * (s * |s| - s) is written as s * (0.775 + 0.225 * |s|)
-	float s = utils_fast_sin_parabola(angle);
-	s *= 0.775 + 0.225 * fabsf(s);
-
-	// compute cosine: sin(PI/2 - |x|) = cos(x). That angle is in range without wrapping.
-	float c = utils_fast_sin_parabola(0.5 * M_PI - fabsf(angle));
-	c *= 0.775 + 0.225 * fabsf(c);
-
-	*sin = s;
-	*cos = c;
+	utils_fast_sincos_normalized(angle, sin, cos);
 }
 
 #endif  /* UTILS_MATH_H_ */

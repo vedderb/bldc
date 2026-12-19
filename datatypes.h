@@ -65,7 +65,10 @@ typedef enum {
 	FOC_SENSOR_MODE_HFI_V3,
 	FOC_SENSOR_MODE_HFI_V4,
 	FOC_SENSOR_MODE_HFI_V5,
-	FOC_SENSOR_MODE_ENCODER_AB
+	FOC_SENSOR_MODE_ENCODER_AB,
+#ifdef HFI_SAT_FOC
+	FOC_SENSOR_MODE_HFI_SAT
+#endif
 } mc_foc_sensor_mode;
 
 typedef enum {
@@ -133,6 +136,9 @@ typedef enum {
 	FOC_OBSERVER_MXV,
 	FOC_OBSERVER_MXV_LAMBDA_COMP,
 	FOC_OBSERVER_MXV_LAMBDA_COMP_LIN,
+#ifdef FOC_FLUX_OBSERVER
+	FOC_OBSERVER_SATURATED_FLUX,
+#endif
 } mc_foc_observer_type;
 
 typedef enum {
@@ -515,6 +521,23 @@ typedef struct {
 	uint16_t foc_hfi_start_samples;
 	float foc_hfi_obs_ovr_sec;
 	foc_hfi_samples foc_hfi_samples;
+#ifdef HFI_SAT_FOC
+	float foc_hfi_sat_current; // Calibration current. Zero without a calibration.
+	float foc_hfi_sat_load; // Largest current of the calibration under load
+	// Percent of the carrier current that crosses a carrier on the pole
+	// at that current: the part that grows with the q current and the
+	// part that grows with its square
+	float foc_hfi_sat_cross[2];
+	// Percent that the slots of the stator add to it without load, as the
+	// sine of six times the angle of the rotor
+	float foc_hfi_sat_slot;
+	uint8_t foc_hfi_sat_bias; // d current in percent of the q current
+	uint8_t foc_hfi_sat_floor; // Least d current in percent of the load current
+	uint8_t foc_hfi_sat_invert; // Keep the received byte to reject values other than 0 or 1
+#endif
+#if defined(HFI_SAT_FOC) || defined(FOC_FLUX_OBSERVER)
+	uint8_t foc_flux_lq; // Unsaturated Lq as a percentage of detected Lq (35 to 255)
+#endif
 	uint8_t foc_offsets_cal_mode;
 	float foc_offsets_current[3];
 	float foc_offsets_voltage[3];
@@ -1164,6 +1187,9 @@ typedef enum {
 	COMM_CAN_UPDATE_BAUD_ALL				= 158,
 
 	COMM_MOTOR_ESTOP						= 159,
+#ifdef HFI_SAT_FOC
+	COMM_HFI_SAT							= 160,
+#endif
 } COMM_PACKET_ID;
 
 // CAN commands

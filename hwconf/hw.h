@@ -583,7 +583,11 @@
 #endif
 
 #ifndef HW_LIM_FOC_CTRL_LOOP_FREQ
+#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
+#define HW_LIM_FOC_CTRL_LOOP_FREQ	3000.0, 30000.0
+#else
 #define HW_LIM_FOC_CTRL_LOOP_FREQ	3000.0, 40000.0
+#endif
 #endif
 
 #ifndef HW_FOC_CURRENT_FILTER_LIM

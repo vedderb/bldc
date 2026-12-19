@@ -845,6 +845,18 @@ void encoder_check_faults(volatile mc_configuration *m_conf, bool is_second_moto
 	}
 }
 
+static __attribute__((noinline)) void print_resolver_err(const char *label, const char *detail,
+		uint32_t cnt, float rate, float peak) {
+	if (detail) {
+		commands_printf("%s (%s%c error): errors: %d, error rate: %.3f %%",
+				label, detail, 0xB0, cnt, (double)(rate * 100.0f));
+	} else {
+		commands_printf("%s: errors: %d, error rate: %.3f %%",
+				label, cnt, (double)(rate * 100.0f));
+	}
+	commands_printf("%s peak error rate: %.3f %%", label, (double)(peak * 100.0f));
+}
+
 static void terminal_encoder(int argc, const char **argv) {
 	(void)argc; (void)argv;
 
@@ -930,31 +942,26 @@ static void terminal_encoder(int argc, const char **argv) {
 				(double)(encoder_cfg_ad2s1205.state.spi_error_rate * 100.0));
 		commands_printf("SPI encoder peak error rate: %.3f %%",
 					(double)encoder_cfg_ad2s1205.state.resolver_SPI_peak_error_rate * (double)100.0);
-		commands_printf("Resolver Loss Of Tracking (>5%c error): errors: %d, error rate: %.3f %%", 0xB0,
+		print_resolver_err("Resolver Loss Of Tracking", ">5",
 				encoder_cfg_ad2s1205.state.resolver_loss_of_tracking_error_cnt,
-				(double)(encoder_cfg_ad2s1205.state.resolver_loss_of_tracking_error_rate * 100.0));
-		commands_printf("Resolver Loss Of Tracking peak error rate: %.3f %%",
-				(double)encoder_cfg_ad2s1205.state.resolver_LOT_peak_error_rate * (double)100.0);
-		commands_printf("Resolver Degradation Of Signal (>33%c error): errors: %d, error rate: %.3f %%", 0xB0,
+				encoder_cfg_ad2s1205.state.resolver_loss_of_tracking_error_rate,
+				encoder_cfg_ad2s1205.state.resolver_LOT_peak_error_rate);
+		print_resolver_err("Resolver Degradation Of Signal", ">33",
 				encoder_cfg_ad2s1205.state.resolver_degradation_of_signal_error_cnt,
-				(double)(encoder_cfg_ad2s1205.state.resolver_degradation_of_signal_error_rate * 100.0));
-		commands_printf("Resolver Degradation Of Signal peak error rate: %.3f %%",
-				(double)encoder_cfg_ad2s1205.state.resolver_DOS_peak_error_rate * (double)100.0);
-		commands_printf("Resolver Loss Of Signal (>57%c error): errors: %d, error rate: %.3f %%", 0xB0,
+				encoder_cfg_ad2s1205.state.resolver_degradation_of_signal_error_rate,
+				encoder_cfg_ad2s1205.state.resolver_DOS_peak_error_rate);
+		print_resolver_err("Resolver Loss Of Signal", ">57",
 				encoder_cfg_ad2s1205.state.resolver_loss_of_signal_error_cnt,
-				(double)(encoder_cfg_ad2s1205.state.resolver_loss_of_signal_error_rate * 100.0));
-		commands_printf("Resolver Loss Of Signal peak error rate: %.3f %%",
-				(double)encoder_cfg_ad2s1205.state.resolver_LOS_peak_error_rate * (double)100.0);
-		commands_printf("Resolver SPI empty packet: errors: %d, error rate: %.3f %%",
+				encoder_cfg_ad2s1205.state.resolver_loss_of_signal_error_rate,
+				encoder_cfg_ad2s1205.state.resolver_LOS_peak_error_rate);
+		print_resolver_err("Resolver SPI empty packet", NULL,
 				encoder_cfg_ad2s1205.state.resolver_void_packet_cnt,
-				(double)encoder_cfg_ad2s1205.state.resolver_void_packet_error_rate * (double)100.0);
-		commands_printf("Resolver SPI empty packet peak error rate: %.3f %%",
-				(double)encoder_cfg_ad2s1205.state.resolver_VOIDspi_peak_error_rate * (double)100.0);
-		commands_printf("Resolver angle velocity readings: errors: %d, error rate: %.3f %%",
+				encoder_cfg_ad2s1205.state.resolver_void_packet_error_rate,
+				encoder_cfg_ad2s1205.state.resolver_VOIDspi_peak_error_rate);
+		print_resolver_err("Resolver angle velocity readings", NULL,
 				encoder_cfg_ad2s1205.state.resolver_vel_packet_cnt,
-				(double)encoder_cfg_ad2s1205.state.resolver_vel_packet_error_rate * (double)100.0);
-		commands_printf("Resolver angle velocity readings peak error rate: %.3f %%",
-				(double)encoder_cfg_ad2s1205.state.resolver_VELread_peak_error_rate * (double)100.0);
+				encoder_cfg_ad2s1205.state.resolver_vel_packet_error_rate,
+				encoder_cfg_ad2s1205.state.resolver_VELread_peak_error_rate);
 		commands_printf("\n");
 
 		break;

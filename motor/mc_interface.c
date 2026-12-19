@@ -1566,15 +1566,18 @@ void mc_interface_sample_print_data(debug_sampling_mode mode, uint16_t len, uint
 	} else if (mode == DEBUG_SAMPLING_SEND_SINGLE_SAMPLE) {
 		send_sample_block(len, m_sample_offset_last);
 	} else {
+		// The ADC interrupt can run during setup, including inside motor_now().
+		// Arm it only after the sample format and motor have been selected.
+		m_sample_mode = DEBUG_SAMPLING_OFF;
 		m_sample_trigger = -1;
 		m_sample_now = 0;
 		m_sample_len = len;
 		m_sample_int = decimation;
-		m_sample_mode = mode;
 		m_sample_raw = raw;
 #ifdef HW_HAS_DUAL_MOTORS
 		m_sample_is_second_motor = motor_now() == &m_motor_2;
 #endif
+		m_sample_mode = mode;
 	}
 }
 
@@ -1929,182 +1932,10 @@ void mc_interface_fault_stop(mc_fault_code fault, bool is_second_motor, bool is_
 	}
 }
 
-#pragma GCC pop_options
-
-// The optimize pragma above disables -falign-functions=16 for the whole file,
-// even after pop_options. Align the hot functions explicitly.
-FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor, float dt) {
-	FOC_PROFILE_LINE_FINE()
-	ledpwm_update_pwm();
-	FOC_PROFILE_LINE_FINE()
-
-#ifdef HW_HAS_DUAL_MOTORS
-	motor_if_state_t *motor = is_second_motor ? (motor_if_state_t*)&m_motor_2 : (motor_if_state_t*)&m_motor_1;
-#else
-	motor_if_state_t *motor = (motor_if_state_t*)&m_motor_1;
-	(void)is_second_motor;
-#endif
-
-	mc_configuration *conf_now = (mc_configuration*)&motor->m_conf;
-	const float input_voltage = GET_INPUT_VOLTAGE();
-	ema_step(&motor->m_input_voltage_filtered, input_voltage, ema_alpha(INPUT_VOLTAGE_CUTOFF_HZ, dt));
-
-	FOC_PROFILE_LINE_FINE()
-
-	// Check for faults that should stop the motor
-
-	FOC_CCMRAM static float wrong_voltage_integrator;
-	float voltage_diff_now = 0.0;
-
-	if (input_voltage < conf_now->l_min_vin) {
-		voltage_diff_now = conf_now->l_min_vin - input_voltage;
-	} else if (input_voltage > conf_now->l_max_vin) {
-		voltage_diff_now = input_voltage - conf_now->l_max_vin;
-	}
-
-	if (voltage_diff_now > 1.0e-3) {
-		wrong_voltage_integrator += voltage_diff_now;
-
-		const float max_voltage = (conf_now->l_max_vin * 0.05);
-		if (wrong_voltage_integrator > max_voltage) {
-			mc_interface_fault_stop(input_voltage < conf_now->l_min_vin ?
-					FAULT_CODE_UNDER_VOLTAGE : FAULT_CODE_OVER_VOLTAGE, is_second_motor, true);
-
-			// Windup protection
-			wrong_voltage_integrator = max_voltage * 2.0;
-		}
-	} else {
-		if (wrong_voltage_integrator > 1.0) {
-			wrong_voltage_integrator -= 1.0;
-		} else {
-			wrong_voltage_integrator = 0.0;
-		}
-	}
-
-	FOC_PROFILE_LINE_FINE()
-
-	// Fetch these values in a config-specific way to avoid some overhead of the general
-	// functions. That will make this interrupt run a bit faster.
-	mc_state state;
-	float current;
-	float current_filtered;
-	float current_in_filtered;
-	float abs_current;
-	float abs_current_filtered;
-	if (conf_now->motor_type == MOTOR_TYPE_FOC) {
-		const motor_all_state_t *foc = motor->m_foc;
-		const motor_state_t *foc_state = &foc->m_motor_state;
-		state = foc->m_state;
-		abs_current = foc_state->i_abs;
-		abs_current_filtered = foc_state->i_abs_filter;
-		current = SIGN(foc_state->i_bus) * abs_current;
-		// The sign from the filtered input current, as the instantaneous one flips with the ripple when the
-		// power is low, such as without load in field weakening, which made the average far too low. 50 Hz
-		// is well below that ripple and reacts within a few ms.
-		ema_step(&motor->m_i_in_sign_filter, foc_state->i_bus, 2.0 * M_PI * 50.0 * dt);
-		current_filtered = SIGN(motor->m_i_in_sign_filter) * abs_current_filtered;
-		current_in_filtered = foc_state->i_bus;
-		motor->m_motor_id_sum += foc_state->id;
-		motor->m_motor_iq_sum += foc_state->iq;
-		motor->m_motor_vd_sum += foc_state->vd;
-		motor->m_motor_vq_sum += foc_state->vq;
-	} else {
-		state = mcpwm_get_state();
-		current = mcpwm_get_tot_current();
-		current_filtered = mcpwm_get_tot_current_filtered();
-		current_in_filtered = mcpwm_get_tot_current_in_filtered();
-		abs_current = mcpwm_get_tot_current();
-		abs_current_filtered = current_filtered;
-	}
-
-	FOC_PROFILE_LINE_FINE()
-
-	if (state == MC_STATE_RUNNING) {
-		motor->m_cycles_running++;
-	} else {
-		motor->m_cycles_running = 0;
-	}
-
-	motor->m_avg_samples++;
-	motor->m_motor_current_sum += current_filtered;
-	motor->m_input_current_sum += current_in_filtered;
-
-	if (pwn_done_func) {
-		pwn_done_func();
-	}
-
-	// Current fault code
-	const float abs_current_fault = conf_now->l_slow_abs_current ? abs_current_filtered : abs_current;
-	if (fabsf(abs_current_fault) > conf_now->l_abs_current_max) {
-		mc_interface_fault_stop(FAULT_CODE_ABS_OVER_CURRENT, is_second_motor, true);
-	}
-
-	FOC_PROFILE_LINE_FINE()
-
-	// DRV fault code
-#ifdef HW_HAS_DUAL_PARALLEL
-	if (IS_DRV_FAULT() || IS_DRV_FAULT_2()) {
-		is_second_motor = IS_DRV_FAULT_2();
-#else
-	if (is_second_motor ? IS_DRV_FAULT_2() : IS_DRV_FAULT()) {
-#endif
-		mc_interface_fault_stop(FAULT_CODE_DRV, is_second_motor, true);
-	}
-
-#ifdef HW_USE_BRK
-	// BRK fault code
-	if (TIM_GetFlagStatus(TIM1, TIM_FLAG_Break) != RESET) {
-		mc_interface_fault_stop(FAULT_CODE_BRK, is_second_motor, true);
-		// latch the BRK/FAULT pin to low until next MCU reset
-		palSetPadMode(BRK_GPIO, BRK_PIN, PAL_MODE_OUTPUT_PUSHPULL);
-		palClearPad(BRK_GPIO, BRK_PIN);
-	}
-#endif
-
-#ifdef HW_HAS_GATE_DRIVER_SUPPLY_MONITOR
-	if(motor->m_gate_driver_voltage > HW_GATE_DRIVER_SUPPLY_MAX_VOLTAGE) {
-		mc_interface_fault_stop(FAULT_CODE_GATE_DRIVER_OVER_VOLTAGE, is_second_motor, true);
-	}
-
-	if(motor->m_gate_driver_voltage < HW_GATE_DRIVER_SUPPLY_MIN_VOLTAGE) {
-		mc_interface_fault_stop(FAULT_CODE_GATE_DRIVER_UNDER_VOLTAGE, is_second_motor, true);
-	}
-#endif
-
-#ifdef HW_HAS_LV_OUTPUT_PROTECTION
-	if(IS_LV_OUTPUT_FAULT()) {
-		mc_interface_fault_stop(FAULT_CODE_LV_OUTPUT_FAULT, is_second_motor, true);
-	}
-#endif
-
-	// Watt and ah counters. The per-sample step is far below the float resolution of the totals
-	// after a few Ah, so sum it separately and add that to the totals every 10 ms.
-	if (fabsf(current_filtered) > 1.0) {
-		motor->m_amp_seconds_partial += current_in_filtered * dt;
-		motor->m_watt_seconds_partial += current_in_filtered * dt * input_voltage;
-	}
-
-	motor->m_partial_time += dt;
-	if (motor->m_partial_time >= 0.01) {
-		if (motor->m_amp_seconds_partial > 0.0) {
-			motor->m_amp_seconds += motor->m_amp_seconds_partial;
-			motor->m_watt_seconds += motor->m_watt_seconds_partial;
-		} else {
-			motor->m_amp_seconds_charged -= motor->m_amp_seconds_partial;
-			motor->m_watt_seconds_charged -= motor->m_watt_seconds_partial;
-		}
-
-		motor->m_amp_seconds_partial = 0.0;
-		motor->m_watt_seconds_partial = 0.0;
-		motor->m_partial_time = 0.0;
-	}
-
+static __attribute__((noinline)) void mc_timer_isr_debug_sample(
+		motor_if_state_t *motor, const mc_configuration *conf_now, mc_state state,
+		float current, bool is_second_motor, float dt, debug_sampling_mode sample_mode) {
 	bool sample = false;
-	debug_sampling_mode sample_mode =
-			m_sample_is_second_motor == is_second_motor ?
-					m_sample_mode : DEBUG_SAMPLING_OFF;
-
-	FOC_PROFILE_LINE_FINE()
 
 	switch (sample_mode) {
 	case DEBUG_SAMPLING_NOW:
@@ -2229,9 +2060,6 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 				while (phase_steps < 0.0) { phase_steps += 250.0; }
 				while (phase_steps >= 250.0) { phase_steps -= 250.0; }
 				s->phase = (uint8_t)phase_steps;
-//				s->phase = (uint8_t)(mcpwm_foc_get_phase_observer() / 360.0 * 250.0);
-//				float ang = utils_angle_difference(mcpwm_foc_get_phase_observer(), mcpwm_foc_get_phase_encoder()) + 180.0;
-//				s->phase = (uint8_t)(ang / 360.0 * 250.0);
 			} else {
 				zero = mcpwm_vzero;
 				s->phase = 0;
@@ -2269,7 +2097,7 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 						s->curr0 = ADC_curr_norm_value[0] * (8.0 / FAC_CURRENT);
 						s->curr1 = ADC_curr_norm_value[1] * (8.0 / FAC_CURRENT);
 						s->curr2 = ADC_curr_norm_value[2] * (8.0 / FAC_CURRENT);
-					}					
+					}
 
 					s->ph1 = ADC_V_L1 - zero;
 					s->ph2 = ADC_V_L2 - zero;
@@ -2290,6 +2118,214 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 					-1.0 : mc_interface_get_last_inj_adc_isr_duration();
 		}
 	}
+}
+
+FOC_CCMRAM static float m_wrong_voltage_integrator;
+
+typedef struct {
+	mc_state state;
+	float current;
+	float current_filtered;
+	float current_in_filtered;
+} bldc_isr_vals_t;
+
+static __attribute__((noinline, cold)) void mc_timer_isr_wrong_voltage(
+		float input_voltage, const mc_configuration *conf_now,
+		bool is_second_motor, float voltage_diff_now) {
+	m_wrong_voltage_integrator += voltage_diff_now;
+
+	const float max_voltage = (conf_now->l_max_vin * 0.05);
+	if (m_wrong_voltage_integrator > max_voltage) {
+		mc_interface_fault_stop(input_voltage < conf_now->l_min_vin ?
+				FAULT_CODE_UNDER_VOLTAGE : FAULT_CODE_OVER_VOLTAGE, is_second_motor, true);
+
+		// Windup protection
+		m_wrong_voltage_integrator = max_voltage * 2.0;
+	}
+}
+
+static __attribute__((noinline)) void mc_timer_isr_bldc_vals(bldc_isr_vals_t *out) {
+	out->state = mcpwm_get_state();
+	out->current = mcpwm_get_tot_current();
+	out->current_filtered = mcpwm_get_tot_current_filtered();
+	out->current_in_filtered = mcpwm_get_tot_current_in_filtered();
+}
+
+static __attribute__((noinline)) void mc_timer_isr_flush_partial(motor_if_state_t *motor) {
+	if (motor->m_amp_seconds_partial > 0.0) {
+		motor->m_amp_seconds += motor->m_amp_seconds_partial;
+		motor->m_watt_seconds += motor->m_watt_seconds_partial;
+	} else {
+		motor->m_amp_seconds_charged -= motor->m_amp_seconds_partial;
+		motor->m_watt_seconds_charged -= motor->m_watt_seconds_partial;
+	}
+
+	motor->m_amp_seconds_partial = 0.0;
+	motor->m_watt_seconds_partial = 0.0;
+	motor->m_partial_time = 0.0;
+}
+
+#pragma GCC pop_options
+
+// The optimize pragma above disables -falign-functions=16 for the whole file,
+// even after pop_options. Align the hot functions explicitly.
+FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is_second_motor, float dt) {
+	FOC_PROFILE_LINE_FINE()
+	ledpwm_update_pwm();
+	FOC_PROFILE_LINE_FINE()
+
+#ifdef HW_HAS_DUAL_MOTORS
+	motor_if_state_t *motor = is_second_motor ? (motor_if_state_t*)&m_motor_2 : (motor_if_state_t*)&m_motor_1;
+#else
+	motor_if_state_t *motor = (motor_if_state_t*)&m_motor_1;
+	(void)is_second_motor;
+#endif
+
+	mc_configuration *conf_now = (mc_configuration*)&motor->m_conf;
+	const float input_voltage = GET_INPUT_VOLTAGE();
+	ema_step(&motor->m_input_voltage_filtered, input_voltage, ema_alpha(INPUT_VOLTAGE_CUTOFF_HZ, dt));
+
+	FOC_PROFILE_LINE_FINE()
+
+	// Check for faults that should stop the motor
+
+	float voltage_diff_now = 0.0;
+
+	if (input_voltage < conf_now->l_min_vin) {
+		voltage_diff_now = conf_now->l_min_vin - input_voltage;
+	} else if (input_voltage > conf_now->l_max_vin) {
+		voltage_diff_now = input_voltage - conf_now->l_max_vin;
+	}
+
+	if (UTILS_UNLIKELY(voltage_diff_now > 1.0e-3)) {
+		mc_timer_isr_wrong_voltage(input_voltage, conf_now, is_second_motor, voltage_diff_now);
+	} else {
+		if (m_wrong_voltage_integrator > 1.0) {
+			m_wrong_voltage_integrator -= 1.0;
+		} else {
+			m_wrong_voltage_integrator = 0.0;
+		}
+	}
+
+	FOC_PROFILE_LINE_FINE()
+
+	// Fetch these values in a config-specific way to avoid some overhead of the general
+	// functions. That will make this interrupt run a bit faster.
+	mc_state state;
+	float current;
+	float current_filtered;
+	float current_in_filtered;
+	float abs_current;
+	float abs_current_filtered;
+	if (UTILS_LIKELY(conf_now->motor_type == MOTOR_TYPE_FOC)) {
+		const motor_all_state_t *foc = motor->m_foc;
+		const motor_state_t *foc_state = &foc->m_motor_state;
+		state = foc->m_state;
+		abs_current = foc_state->i_abs;
+		abs_current_filtered = foc_state->i_abs_filter;
+		current = SIGN(foc_state->i_bus) * abs_current;
+		// The sign from the filtered input current, as the instantaneous one flips with the ripple when the
+		// power is low, such as without load in field weakening, which made the average far too low. 50 Hz
+		// is well below that ripple and reacts within a few ms.
+		ema_step(&motor->m_i_in_sign_filter, foc_state->i_bus, 2.0 * M_PI * 50.0 * dt);
+		current_filtered = SIGN(motor->m_i_in_sign_filter) * abs_current_filtered;
+		current_in_filtered = foc_state->i_bus;
+		motor->m_motor_id_sum += foc_state->id;
+		motor->m_motor_iq_sum += foc_state->iq;
+		motor->m_motor_vd_sum += foc_state->vd;
+		motor->m_motor_vq_sum += foc_state->vq;
+	} else {
+		bldc_isr_vals_t v;
+		mc_timer_isr_bldc_vals(&v);
+		state = v.state;
+		current = v.current;
+		current_filtered = v.current_filtered;
+		current_in_filtered = v.current_in_filtered;
+		abs_current = current;
+		abs_current_filtered = current_filtered;
+	}
+
+	FOC_PROFILE_LINE_FINE()
+
+	if (state == MC_STATE_RUNNING) {
+		motor->m_cycles_running++;
+	} else {
+		motor->m_cycles_running = 0;
+	}
+
+	motor->m_avg_samples++;
+	motor->m_motor_current_sum += current_filtered;
+	motor->m_input_current_sum += current_in_filtered;
+
+	if (pwn_done_func) {
+		pwn_done_func();
+	}
+
+	// Current fault code
+	const float abs_current_fault = conf_now->l_slow_abs_current ? abs_current_filtered : abs_current;
+	if (fabsf(abs_current_fault) > conf_now->l_abs_current_max) {
+		mc_interface_fault_stop(FAULT_CODE_ABS_OVER_CURRENT, is_second_motor, true);
+	}
+
+	FOC_PROFILE_LINE_FINE()
+
+	// DRV fault code
+#ifdef HW_HAS_DUAL_PARALLEL
+	if (IS_DRV_FAULT() || IS_DRV_FAULT_2()) {
+		is_second_motor = IS_DRV_FAULT_2();
+#else
+	if (is_second_motor ? IS_DRV_FAULT_2() : IS_DRV_FAULT()) {
+#endif
+		mc_interface_fault_stop(FAULT_CODE_DRV, is_second_motor, true);
+	}
+
+#ifdef HW_USE_BRK
+	// BRK fault code
+	if (TIM_GetFlagStatus(TIM1, TIM_FLAG_Break) != RESET) {
+		mc_interface_fault_stop(FAULT_CODE_BRK, is_second_motor, true);
+		// latch the BRK/FAULT pin to low until next MCU reset
+		palSetPadMode(BRK_GPIO, BRK_PIN, PAL_MODE_OUTPUT_PUSHPULL);
+		palClearPad(BRK_GPIO, BRK_PIN);
+	}
+#endif
+
+#ifdef HW_HAS_GATE_DRIVER_SUPPLY_MONITOR
+	if(motor->m_gate_driver_voltage > HW_GATE_DRIVER_SUPPLY_MAX_VOLTAGE) {
+		mc_interface_fault_stop(FAULT_CODE_GATE_DRIVER_OVER_VOLTAGE, is_second_motor, true);
+	}
+
+	if(motor->m_gate_driver_voltage < HW_GATE_DRIVER_SUPPLY_MIN_VOLTAGE) {
+		mc_interface_fault_stop(FAULT_CODE_GATE_DRIVER_UNDER_VOLTAGE, is_second_motor, true);
+	}
+#endif
+
+#ifdef HW_HAS_LV_OUTPUT_PROTECTION
+	if(IS_LV_OUTPUT_FAULT()) {
+		mc_interface_fault_stop(FAULT_CODE_LV_OUTPUT_FAULT, is_second_motor, true);
+	}
+#endif
+
+	// Watt and ah counters. The per-sample step is far below the float resolution of the totals
+	// after a few Ah, so sum it separately and add that to the totals every 10 ms.
+	if (fabsf(current_filtered) > 1.0) {
+		motor->m_amp_seconds_partial += current_in_filtered * dt;
+		motor->m_watt_seconds_partial += current_in_filtered * dt * input_voltage;
+	}
+
+	motor->m_partial_time += dt;
+	if (UTILS_UNLIKELY(motor->m_partial_time >= 0.01)) {
+		mc_timer_isr_flush_partial(motor);
+	}
+
+	debug_sampling_mode sample_mode =
+			m_sample_is_second_motor == is_second_motor ?
+					m_sample_mode : DEBUG_SAMPLING_OFF;
+
+	FOC_PROFILE_LINE_FINE()
+
+	if (UTILS_UNLIKELY(sample_mode != DEBUG_SAMPLING_OFF)) {
+		mc_timer_isr_debug_sample(motor, conf_now, state, current, is_second_motor, dt, sample_mode);
+	}
 
 	FOC_PROFILE_LINE_FINE()
 }
@@ -2308,6 +2344,11 @@ __attribute__((aligned(16))) void mc_interface_adc_inj_int_handler(void) {
 		break;
 	}
 }
+
+#ifdef HFI_SAT_FOC
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
+#endif
 
 /**
  * Update the override limits for a configuration based on MOSFET temperature etc.
@@ -3186,3 +3227,7 @@ unsigned mc_interface_calc_crc(mc_configuration* conf_in, bool is_motor_2) {
 	conf->crc = crc_old;
 	return crc_new;
 }
+
+#ifdef HFI_SAT_FOC
+#pragma GCC pop_options
+#endif

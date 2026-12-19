@@ -43,7 +43,11 @@
 
 // Threads
 static THD_FUNCTION(pas_thread, arg);
-__attribute__((section(".ram4"))) static THD_WORKING_AREA(pas_thread_wa, 512);
+// CCM RAM is full on two-motor HFI builds.
+#if !defined(HW_HAS_DUAL_MOTORS) || !defined(HFI_SAT_FOC)
+__attribute__((section(".ram4")))
+#endif
+static THD_WORKING_AREA(pas_thread_wa, 512);
 
 // Private variables
 static volatile pas_config config;

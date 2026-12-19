@@ -38,7 +38,11 @@
 
 // Threads
 static THD_FUNCTION(ppm_thread, arg);
-__attribute__((section(".ram4"))) static THD_WORKING_AREA(ppm_thread_wa, 512);
+// CCM RAM is full on two-motor HFI builds.
+#if !defined(HW_HAS_DUAL_MOTORS) || !defined(HFI_SAT_FOC)
+__attribute__((section(".ram4")))
+#endif
+static THD_WORKING_AREA(ppm_thread_wa, 512);
 static thread_t *ppm_tp;
 static volatile bool ppm_rx = false;
 

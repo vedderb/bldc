@@ -24,6 +24,9 @@
 #include "utils_math.h"
 #include "ema.h"
 #include "foc_1dof.h"
+#ifdef FOC_FLUX_OBSERVER
+#include "hw.h" // Voltage timing depends on the shunt layout.
+#endif
 
 // Types
 typedef struct {
@@ -100,6 +103,18 @@ typedef struct {
 	float l_ia_last; // L * i_alpha of the last update, as L changes with saliency and saturation
 	float l_ib_last;
 } observer_state;
+
+#ifdef FOC_FLUX_OBSERVER
+typedef struct {
+	float ld, lq, leak, knee, cross, coupling, gain, dead;
+	float angle, speed;
+	float psi_d, psi_q;
+	float lqq; // Incremental q-axis inductance for current control
+	float first_alpha, first_beta;
+	float r_bias, z_alpha, z_beta;
+	bool tracking;
+} foc_flux_state_t;
+#endif
 
 #define MC_AUDIO_CHANNELS	4
 
@@ -187,6 +202,9 @@ typedef struct {
 	float m_phase_now_encoder_no_index;
 	float m_enc_ang_deg; // Encoder angle from this control loop iteration
 	observer_state m_observer_state;
+#ifdef FOC_FLUX_OBSERVER
+	foc_flux_state_t m_flux;
+#endif
 	float m_pll_phase;
 	float m_pll_speed;
 	float m_speed_est_fast;
@@ -215,6 +233,8 @@ typedef struct {
 	float m_duty_filtered;
 	float m_duty_i_term;
 	float duty_pi_duty_last;
+	float duty_pi_iq;
+	float duty_pi_limit;
 	float m_openloop_angle;
 	float m_x1_prev;
 	float m_x2_prev;
@@ -284,10 +304,15 @@ typedef struct {
 	float p_hfi_voltage_slope; // Increase of the HFI voltage with the q-axis current in V/A
 	float p_sat_comp_gain; // foc_sat_comp / l_current_max
 	float p_flux_linkage_inv; // 1.0 / foc_motor_flux_linkage
+#ifdef FOC_FLUX_OBSERVER
+	float p_flux_current_inv; // Inverse drive current for the flux pickup gain
+	float p_flux_kp_per_rad; // Pickup gain per rad/s of electrical speed
+#endif
 	float p_1dof_mtpv_k; // (p_lq - p_ld) / (foc_motor_flux_linkage * p_lq), 0 without saliency
 
 	// Values for foc_svm, see foc_precalc_svm
 	uint32_t p_svm_top; // Top value of the PWM timer
+	float p_svm_half_top;
 	float p_svm_alpha_gain; // -1/3 * p_svm_top
 	float p_svm_beta_gain; // ONE_BY_SQRT3 * p_svm_top
 	int p_svm_t_max; // Highest compare value, from l_max_duty
@@ -311,8 +336,84 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 bool foc_1dof_enter(motor_all_state_t *motor, float dt, float v_lin, float *voltage_normalize);
 void foc_precalc_live_values(motor_all_state_t *motor);
 void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
+#ifdef FOC_FLUX_OBSERVER
+void foc_flux_configure(motor_all_state_t *motor);
+void foc_flux_update(motor_all_state_t *motor, observer_state *state, float *phase,
+		float i_alpha, float i_beta, float dt);
+void foc_flux_stop(motor_all_state_t *motor);
+
+static inline bool foc_flux_controls_angle(const motor_all_state_t *motor) {
+	return motor->m_flux.tracking && !motor->m_using_encoder &&
+			!motor->m_using_hall && !motor->m_phase_override;
+}
+
+// The observer needs both voltage vectors even while a sensor supplies
+// the control angle. Save the first just before interpolation replaces it.
+static inline float foc_flux_interpolate(motor_all_state_t *motor, float dt) {
+	const motor_state_t *st = &motor->m_motor_state;
+	motor->m_flux.first_alpha = st->mod_alpha_raw;
+	motor->m_flux.first_beta = st->mod_beta_raw;
+	if (foc_flux_controls_angle(motor)) {
+		return st->phase + 1.25f * motor->m_flux.speed * motor->p_dt;
+	}
+	return st->phase + motor->m_speed_est_fast * dt * 0.5f;
+}
+
+// The ADC samples at a zero vector and the new compares latch at the
+// following zero vector. Lead only the voltage by the time to its centre.
+// The Park transform must keep the angle at which current was sampled.
+static inline __attribute__((always_inline)) void foc_flux_advance(motor_all_state_t *motor) {
+	motor_state_t *st = &motor->m_motor_state;
+	foc_flux_state_t *f = &motor->m_flux;
+	mc_foc_control_sample_mode mode = motor->m_conf->foc_control_sample_mode;
+	float lead = f->speed * motor->p_dt;
+#ifdef HW_HAS_PHASE_SHUNTS
+	if (mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
+		lead *= 1.5f;
+	}
+#endif
+	if (mode == FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL) {
+		lead *= .75f;
+	}
+	if (UTILS_UNLIKELY(fabsf(lead) > .7f)) {
+		lead = lead > 0.f ? .7f : -.7f;
+	}
+	float u = lead * lead;
+	float s = lead * (1.f + u * (u * (1.f / 120.f) - 1.f / 6.f));
+	float c = 1.f + u * (u * (1.f / 24.f) - .5f);
+	float a = st->mod_alpha_raw, b = st->mod_beta_raw;
+	st->mod_alpha_raw = c * a - s * b;
+	st->mod_beta_raw = c * b + s * a;
+}
+
+static inline float foc_deadtime_fraction(const mc_configuration *conf) {
+	return conf->foc_dt_us * (1e-6f * conf->foc_f_zv);
+}
+
+// Fundamental of the bridge drop as a fraction of the DC link. The
+// phase-current sign has a 4/pi fundamental, and modulation maps to
+// phase voltage with a factor of 2/3.
+static inline float foc_deadtime_fundamental(float dead) {
+	return (8.f / (3.f * (float)M_PI)) * dead;
+}
+#endif
 
 // The functions below are inlined as they are small and called from the FOC interrupt
+
+// Speed is least reliable around an HFI reversal. Below the electrical
+// pole, let the current controller supply more of the back-EMF voltage.
+// Coast and catch must subtract the same amount from the PI preload.
+static inline float foc_bemf(const mc_configuration *conf, float speed) {
+	float emf = speed * conf->foc_motor_flux_linkage;
+#ifdef HFI_SAT_FOC
+	if (conf->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
+			conf->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
+		float x = fabsf(speed) * conf->foc_motor_l;
+		emf *= x / (x + conf->foc_motor_r);
+	}
+#endif
+	return emf;
+}
 
 /**
  * Run 1-DOF control instead of the current controllers when they have saturated at the
@@ -409,7 +510,7 @@ static inline void foc_svm(float alpha, float beta, const motor_all_state_t *mot
 	if (!(middle >= middle_min)) {
 		middle = middle_min;
 	}
-	const float offset = 0.5 * ((float)motor->p_svm_top + middle);
+	const float offset = motor->p_svm_half_top + 0.5f * middle;
 
 	// PWM timings
 	int tA = va + offset;
@@ -485,10 +586,25 @@ static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_stat
 
 // See http://cas.ensmp.fr/~praly/Telechargement/Journaux/2010-IEEE_TPEL-Lee-Hong-Nam-Ortega-Praly-Astolfi.pdf
 //
-// This one is not small, so the compiler has to be told to inline it. Otherwise it
-// would be a function in flash that the control loop calls from RAM.
+// With the flux observer built in, the other observers are one function,
+// built for size, that the running and the coasting control loop share.
+// The flux observer is selected inline before that call.
+#ifdef FOC_FLUX_OBSERVER
+#ifdef FOC_ICODERAM
+// Keep RAM for the HFI interrupt path.
+#ifndef HFI_SAT_FOC
+FOC_ICODERAM
+#endif
+static __attribute__((unused, noinline, optimize("Os")))
+#else
+static inline
+#endif
+void foc_observer_update_legacy(float v_alpha, float v_beta,
+		float i_alpha, float i_beta, float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
+#else
 static inline __attribute__((always_inline)) void foc_observer_update(float v_alpha, float v_beta,
 		float i_alpha, float i_beta, float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
+#endif
 
 	mc_configuration *conf_now = motor->m_conf;
 
@@ -556,6 +672,9 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 	float x2 = state->x2;
 
 	switch (conf_now->foc_observer_type) {
+#ifdef FOC_FLUX_OBSERVER
+	case FOC_OBSERVER_SATURATED_FLUX:
+#endif
 	case FOC_OBSERVER_ORTEGA_ORIGINAL: {
 		float err = SQ(lambda) - (SQ(x1 - L_ia) + SQ(x2 - L_ib));
 
@@ -692,6 +811,46 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 	// The d flux each time would have a residual after transform from ab to dq. This can be used as an input to the flux estimator
 }
 
+#ifdef FOC_FLUX_OBSERVER
+static inline __attribute__((always_inline)) void foc_observer_update(float v_alpha, float v_beta,
+		float i_alpha, float i_beta, float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
+	const mc_configuration *conf_now = motor->m_conf;
+	if (conf_now->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
+		bool forced = motor->m_phase_observer_override || motor->m_cc_was_hfi;
+#ifdef HFI_SAT_FOC
+		// The open-loop timer runs in every sensor mode. Saturation
+		// HFI skips this call during injection and owns the handover.
+		forced = forced && conf_now->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT;
+#endif
+		if (phase && motor->m_flux.lq > 0.0f && motor->m_control_mode < CONTROL_MODE_HANDBRAKE && !forced) {
+			foc_flux_update(motor, state, phase, i_alpha, i_beta, dt);
+			return;
+		}
+		// Off-state voltage sensing and forced angles use the ordinary flux integrator.
+		if (motor->m_flux.tracking) {
+			foc_flux_stop(motor);
+		}
+	}
+	foc_observer_update_legacy(v_alpha, v_beta, i_alpha, i_beta, dt, state, phase, motor);
+}
+#endif
+
+static inline void foc_norm_rad_fast(float *angle) {
+	if (UTILS_UNLIKELY(fabsf(*angle) >= (float)M_PI)) {
+		// Only the wrap path needs an address. Keep the PLL state in registers.
+		float wrapped = *angle;
+		utils_norm_angle_rad_call(&wrapped);
+		*angle = wrapped;
+	}
+}
+
+// Return the wrapped angle as well so callers can reuse it.
+static inline float foc_sincos_fast(float angle, float *s_out, float *c_out) {
+	foc_norm_rad_fast(&angle);
+	utils_fast_sincos_normalized(angle, s_out, c_out);
+	return angle;
+}
+
 static inline void foc_pll_run(float phase, float dt, float *phase_var,
 					float *speed_var, mc_configuration *conf) {
 	// Work on local copies of the state so that it can stay in registers
@@ -700,10 +859,10 @@ static inline void foc_pll_run(float phase, float dt, float *phase_var,
 
 	UTILS_NAN_ZERO(phase_now);
 	float delta_theta = phase - phase_now;
-	utils_norm_angle_rad(&delta_theta);
+	foc_norm_rad_fast(&delta_theta);
 	UTILS_NAN_ZERO(speed_now);
 	phase_now += (speed_now + conf->foc_pll_kp * delta_theta) * dt;
-	utils_norm_angle_rad(&phase_now);
+	foc_norm_rad_fast(&phase_now);
 	speed_now += conf->foc_pll_ki * delta_theta * dt;
 
 	*phase_var = phase_now;
