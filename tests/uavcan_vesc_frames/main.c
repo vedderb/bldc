@@ -50,6 +50,7 @@ static uint8_t STM32_UUID_8[12];
 static app_configuration appconf;
 static mc_configuration mcconf;
 static int flash_erase_count = 0;
+static uint16_t flash_erase_ret = FLASH_COMPLETE;
 static int flash_write_count = 0;
 static int flash_write_fail_on_call = 0;
 static int set_current_rel_count = 0;
@@ -98,7 +99,7 @@ void commands_printf(const char* format, ...) { (void)format; }
 void terminal_register_command_callback(const char* command, const char *help, const char *arg_names,
 		void(*cbf)(int argc, const char **argv)) { (void)command; (void)help; (void)arg_names; (void)cbf; }
 void timeout_reset(void) {}
-uint16_t flash_helper_erase_new_app(uint32_t new_app_size) { (void)new_app_size; flash_erase_count++; return FLASH_COMPLETE; }
+uint16_t flash_helper_erase_new_app(uint32_t new_app_size) { (void)new_app_size; flash_erase_count++; return flash_erase_ret; }
 uint16_t flash_helper_write_new_app_data(uint32_t offset, uint8_t *data, uint32_t len) {
 	(void)offset;
 	(void)data;
@@ -149,6 +150,7 @@ static void reset_state(void) {
 	restart_pending = false;
 	test_reset_count = 0;
 	flash_erase_count = 0;
+	flash_erase_ret = FLASH_COMPLETE;
 	flash_write_count = 0;
 	flash_write_fail_on_call = 0;
 	set_current_rel_count = 0;
@@ -327,6 +329,26 @@ static void test_fw_read_abort_on_flash_error(void) {
 	CHECK(fw_update.last_ms == 0);
 	CHECK(fw_update.ofs == 6);
 	CHECK(!jump_to_bootloader);
+
+	// Erase failure aborts update before starting file.Read requests
+	reset_state();
+	flash_erase_ret = FLASH_ERROR_OPERATION;
+	CanardRxTransfer begin_transfer;
+	memset(&begin_transfer, 0, sizeof(begin_transfer));
+	uint8_t begin_payload[4] = {REMOTE_NODE_ID, 'a', '.', 'b'};
+	begin_transfer.payload_head = begin_payload;
+	begin_transfer.payload_len = sizeof(begin_payload);
+	begin_transfer.source_node_id = REMOTE_NODE_ID;
+	begin_transfer.transfer_id = 2;
+
+	handle_begin_firmware_update(&canard_ins, &begin_transfer);
+	CHECK(flash_erase_count == 1);
+	CHECK(fw_update.node_id == 0);
+	CHECK(fw_update.last_ms == 0);
+	CHECK(!jump_to_bootloader);
+	CHECK(canardPeekTxQueue(&canard_ins) != NULL);
+	canardPopTxQueue(&canard_ins);
+	CHECK(canardPeekTxQueue(&canard_ins) == NULL);
 }
 
 int main(void) {

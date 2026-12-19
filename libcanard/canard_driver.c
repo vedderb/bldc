@@ -1300,7 +1300,12 @@ static void handle_begin_firmware_update(CanardInstance* ins, CanardRxTransfer* 
 						   total_size);
 
 	// Erase the reserved flash for new app
-	flash_helper_erase_new_app(RESERVED_FLASH_SPACE_SIZE);
+	uint16_t flash_res = flash_helper_erase_new_app(RESERVED_FLASH_SPACE_SIZE);
+	if (flash_res != FLASH_COMPLETE) {
+		fw_update.node_id = 0;
+		fw_update.last_ms = 0;
+		return;
+	}
 
 	last_read_file_req = chVTGetSystemTimeX();
 
