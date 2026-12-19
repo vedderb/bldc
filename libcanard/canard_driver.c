@@ -140,7 +140,7 @@ static struct {
 
 systime_t last_read_file_req = 0;
 systime_t jump_delay_start = 0;
-bool jump_to_bootloader = false;
+volatile bool jump_to_bootloader = false;
 
 static systime_t restart_request_time = 0;
 static bool restart_pending = false;
@@ -1233,12 +1233,11 @@ static void handle_file_read_response(CanardInstance* ins, CanardRxTransfer* tra
 
 		if (debug_level == 8) {
 			commands_printf("Jumping to Bootloader in 500ms!");
-			jump_delay_start = chVTGetSystemTimeX();
 		}
 
 		// Do not jump directly to the bootloader after finising the transfer in case we need time
-		// to allow other things to finish. Currently it only delays if it needs to print the debug
-		// data.
+		// to allow other things to finish.
+		jump_delay_start = chVTGetSystemTimeX();
 		jump_to_bootloader = true;
 	}
 
@@ -1265,6 +1264,7 @@ static void handle_begin_firmware_update(CanardInstance* ins, CanardRxTransfer* 
 	}
 
 	if (fw_update.node_id == 0) {
+		jump_to_bootloader = false;
 		uint32_t offset = 0;
 		canardDecodeScalar(transfer, 0, 8, false, (void*)&fw_update.node_id);
 		offset += 8;
@@ -1486,6 +1486,7 @@ static THD_FUNCTION(canard_thread, arg) {
 			if (was_running) {
 				chMtxLock(&canard_mtx);
 				canard_ready = false;
+				jump_to_bootloader = false;
 				chMtxUnlock(&canard_mtx);
 			}
 
