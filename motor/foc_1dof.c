@@ -33,7 +33,80 @@
 #define ESC_AMPLITUDE		0.015
 #define TORQUE_FILTER_FREQ	500.0
 #define ESC_TRIM_RATE		(0.05 * 2.0 * M_PI * ESC_FREQ) // Well below the dither to average the gradient
-#define MTPV_FIT_T			0.305 // See mtpv_fit
+
+/*
+ * The constants of the control step that do not fit into an instruction. The step runs from flash, as
+ * the code is too large for the RAM that is left, and there a constant in a literal pool has to wait
+ * for the flash whenever it is not in the cache of 8 lines. That took about 80 cycles of the step on
+ * the STM32F405, so they are loaded from this table in RAM instead.
+ */
+typedef struct {
+	float zero;
+	float pi;
+	float pi_half;
+	float one_sixth;
+	float one_24th;
+	float in_to_p; // 1 / 1.5, battery current to power per volt
+	float overmod_max_cc;
+	float v_leave; // Part of the voltage limit below which the MTPA voltage leaves 1-DOF control
+	float w_hp; // High-pass of the damping, in parts of the speed
+	float bw_max; // Bandwidth limit, in parts of the speed
+	float torque_filter; // 2 * pi * TORQUE_FILTER_FREQ
+	float deg_to_rad;
+	float lim_trim_min;
+	float flux_gain;
+	float esc_filter; // 2 * pi * ESC_FREQ / 2
+	float esc_amplitude;
+	float esc_grad_gain; // 2 / ESC_AMPLITUDE
+	float esc_trim_gain; // ESC_TRIM_RATE / esc_filter
+	float i_trim_margin;
+	float i_trim_max;
+	float damp_max;
+	float sin_a; // utils_fast_sincos_better
+	float sin_b;
+	float sin_c;
+	float sin_d;
+	float mtpv_t; // See mtpv_fit
+	float mtpv[6];
+} foc_1dof_consts;
+
+static foc_1dof_consts m_consts = {
+	.zero = 0.0,
+	.pi = M_PI,
+	.pi_half = M_PI / 2.0,
+	.one_sixth = 1.0 / 6.0,
+	.one_24th = 1.0 / 24.0,
+	.in_to_p = 1.0 / 1.5,
+	.overmod_max_cc = FOC_OVERMOD_MAX_CURRENT_CTRL,
+	.v_leave = 0.95,
+	.w_hp = 0.35,
+	.bw_max = 0.2,
+	.torque_filter = 2.0 * M_PI * TORQUE_FILTER_FREQ,
+	.deg_to_rad = M_PI / 180.0,
+	.lim_trim_min = -0.35,
+	.flux_gain = 0.2,
+	.esc_filter = 2.0 * M_PI * 0.5 * ESC_FREQ,
+	.esc_amplitude = ESC_AMPLITUDE,
+	.esc_grad_gain = 2.0 / ESC_AMPLITUDE,
+	.esc_trim_gain = ESC_TRIM_RATE / (2.0 * M_PI * 0.5 * ESC_FREQ),
+	.i_trim_margin = 0.05,
+	.i_trim_max = 0.2,
+	.damp_max = 0.2,
+	.sin_a = 1.27323954,
+	.sin_b = 0.405284735,
+	.sin_c = 0.775,
+	.sin_d = 0.225,
+	.mtpv_t = 0.305,
+	.mtpv = {0.30179659, 0.37565446, -0.25345924, 1.72651589, -2.15580869, 0.79074371},
+};
+
+// The table is read through this pointer. The empty assembly hides where it points from the compiler,
+// which would otherwise copy the constants that are used into literal pools.
+static inline const foc_1dof_consts *consts(void) {
+	const foc_1dof_consts *k = &m_consts;
+	__asm__("" : "+r"(k));
+	return k;
+}
 
 // The voltage is applied p_out_delay after the currents are sampled, so it lags the current frame by
 // this angle unless the output phase is advanced, which is only done with some encoders. Delta is the
@@ -48,21 +121,21 @@ static inline bool mode_allowed(mc_control_mode mode) {
 			mode == CONTROL_MODE_SPEED || mode == CONTROL_MODE_POS;
 }
 
-// The sine of utils_fast_sincos_better. For -pi to pi.
-static inline float sin_fast(float angle) {
-	const float s = angle * (1.27323954 - 0.405284735 * fabsf(angle));
-	return s * (0.775 + 0.225 * fabsf(s));
+// The sine of utils_fast_sincos_better, with the constants from the table. For -pi to pi.
+static inline float sin_fast(const foc_1dof_consts *k, float angle) {
+	const float s = angle * (k->sin_a - k->sin_b * fabsf(angle));
+	return s * (k->sin_c + k->sin_d * fabsf(s));
 }
 
 /*
  * How far the MTPV angle of the model without resistance is from pi / 2. The angle is
  * acos((a - sqrt(a^2 + 8 * x^2)) / (4 * x)) with a = lambda * lq and x = (lq - ld) * psi. With
  * t = |x| / a that is pi / 2 + asin(2 * t / (1 + sqrt(1 + 8 * t^2))) for x > 0 and pi / 2 minus the
- * asin for x < 0. This is a fit of the asin in w = t / (MTPV_FIT_T + t), which goes from 0 to 1
+ * asin for x < 0. This is a fit of the asin in w = t / (mtpv_t + t), which goes from 0 to 1
  * for all t. The error is below 5e-5 rad, which is less than that of utils_fast_acos.
  */
-static inline float mtpv_fit(float w) {
-	return w * (0.30179659 + w * (0.37565446 + w * (-0.25345924 + w * (1.72651589 + w * (-2.15580869 + w * 0.79074371)))));
+static inline float mtpv_fit(const foc_1dof_consts *k, float w) {
+	return w * (k->mtpv[0] + w * (k->mtpv[1] + w * (k->mtpv[2] + w * (k->mtpv[3] + w * (k->mtpv[4] + w * k->mtpv[5])))));
 }
 
 /*
@@ -70,7 +143,7 @@ static inline float mtpv_fit(float w) {
  * 1.5 * pole pairs. Returns the power with the battery current limit, which is not above 0 when it
  * is not motoring. iq_set is the current with its limits.
  */
-static inline float power_set(const motor_all_state_t *motor, float *iq_set, float *p_mtpa) {
+static inline float power_set(const motor_all_state_t *motor, const foc_1dof_consts *k, float *iq_set, float *p_mtpa) {
 	const foc_1dof_state *st = &motor->m_1dof;
 	const mc_configuration *conf = motor->m_conf;
 	const float speed = motor->m_speed_est_fast;
@@ -98,11 +171,11 @@ static inline float power_set(const motor_all_state_t *motor, float *iq_set, flo
 	// That is also what the battery current estimate from the modulation gives. The limit of the
 	// current controllers on iq * mod_q leaves out the d axis current, which is large here.
 	const float p_loss = conf->foc_motor_r * SQ(motor->m_motor_state.i_abs_filter);
-	const float p_max = conf->lo_in_current_max * motor->m_motor_state.v_bus * (1.0 / 1.5) - p_loss;
+	const float p_max = conf->lo_in_current_max * motor->m_motor_state.v_bus * k->in_to_p - p_loss;
 	if (p > p_max) {
 		return p_max;
 	}
-	const float p_min = conf->lo_in_current_min * motor->m_motor_state.v_bus * (1.0 / 1.5) - p_loss;
+	const float p_min = conf->lo_in_current_min * motor->m_motor_state.v_bus * k->in_to_p - p_loss;
 	return UTILS_UNLIKELY(p < p_min) ? p_min : p;
 }
 
@@ -183,6 +256,7 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 	foc_1dof_state *st = &motor->m_1dof;
 	motor_state_t *state_m = &motor->m_motor_state;
 	const mc_configuration *conf = motor->m_conf;
+	const foc_1dof_consts *k = consts();
 
 	const float speed = motor->m_speed_est_fast;
 	const float speed_abs = fabsf(speed);
@@ -196,7 +270,7 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 	// at the voltage limit. Leaving at once, as the torque request is not noisy as the voltage is. Braking and
 	// speed control below their minimum speed set the voltage to 0, where the model would divide by it.
 	float iq_set, p_mtpa;
-	const float p_set = power_set(motor, &iq_set, &p_mtpa);
+	const float p_set = power_set(motor, k, &iq_set, &p_mtpa);
 	if (UTILS_UNLIKELY(!(p_set > 0.0) || !(v_lin > 0.0))) {
 		return leave(motor, v_lin);
 	}
@@ -205,7 +279,7 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 	// controllers have, or at low back-EMF, as the flux estimate divides by the speed and there is voltage
 	// left anyway. That is lower than for entering, as the voltage is still at the limit right after leaving.
 	const float overmod = MAX(conf->foc_overmod_factor, 1.0);
-	const float v_leave = 0.95 * v_lin * MIN(overmod, FOC_OVERMOD_MAX_CURRENT_CTRL);
+	const float v_leave = k->v_leave * v_lin * MIN(overmod, k->overmod_max_cc);
 	bool stay = conf->foc_1dof_mode != FOC_1DOF_MODE_OFF && !motor->m_cc_was_hfi &&
 			!motor->m_phase_override && mode_allowed(motor->m_control_mode);
 	// Most of the time the back-EMF part of the q axis voltage alone is above v_leave, which is above
@@ -228,7 +302,7 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 	const float v_out = v_lin * motor->p_1dof_radius;
 	const float v_bus = state_m->v_bus;
 	// High-pass of the damping below
-	const float hp_div = 1.0 + MAX(0.35 * speed_abs, r * motor->p_inv_ld) * dt;
+	const float hp_div = 1.0 + MAX(k->w_hp * speed_abs, r * motor->p_inv_ld) * dt;
 
 	// The reciprocals of all that is divided by, with one division, as that takes 14 cycles and a
 	// multiplication one. Each one is the reciprocal of the product times the others.
@@ -238,16 +312,16 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 	float inv; // 1.0 / all
 
 	// MTPV angle of the model without resistance, see mtpv_fit
-	float lim = M_PI / 2.0;
+	float lim = k->pi_half;
 	const float mtpv_k = motor->p_1dof_mtpv_k;
 	if (mtpv_k != 0.0) {
 		// t of the fit times speed_abs, as the flux is v_fund / speed_abs. The divisor of w is
 		// one more of the reciprocals.
 		const float t_speed = fabsf(mtpv_k) * v_fund;
-		const float w_div = MTPV_FIT_T * speed_abs + t_speed;
+		const float w_div = k->mtpv_t * speed_abs + t_speed;
 		const float inv_all = 1.0 / (all * w_div);
 		inv = inv_all * w_div;
-		const float lim_diff = mtpv_fit(t_speed * (inv_all * all));
+		const float lim_diff = mtpv_fit(k, t_speed * (inv_all * all));
 		lim += mtpv_k > 0.0 ? lim_diff : -lim_diff;
 	} else {
 		inv = 1.0 / all;
@@ -273,12 +347,12 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 	if (UTILS_UNLIKELY(isnan(torque_est))) {
 		torque_est = torque_now;
 	}
-	torque_est += MIN(1.0, 2.0 * M_PI * TORQUE_FILTER_FREQ * dt) * (torque_now - torque_est);
+	torque_est += MIN(1.0, k->torque_filter * dt) * (torque_now - torque_est);
 	st->torque_est = torque_est;
 
 	// Gains from the slope of the torque and the current over delta near delta = 0. The
 	// bandwidth must stay well below the stator resonance at the electrical frequency.
-	const float bw_dt = MIN(motor->p_1dof_bandwidth, 0.2 * speed_abs) * dt;
+	const float bw_dt = MIN(motor->p_1dof_bandwidth, k->bw_max * speed_abs) * dt;
 	const float lq_by_psi = lq * inv_psi_eff;
 	const float k_slope = lq_by_psi * motor->p_flux_linkage_inv;
 	const float k_torque_dt = bw_dt * k_slope;
@@ -287,7 +361,7 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 
 	float delta = st->delta;
 	if (conf->foc_1dof_mode == FOC_1DOF_MODE_MTPV_MODEL) {
-		lim -= DEG2RAD_f(conf->foc_1dof_angle_margin);
+		lim -= conf->foc_1dof_angle_margin * k->deg_to_rad;
 	} else {
 		float lim_trim = st->lim_trim;
 		if (st->at_limit) {
@@ -298,7 +372,7 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 				const float inv_ld = motor->p_inv_ld;
 				const float inv_lq = inv_ld + motor->p_inv_ld_lq;
 				const float slope = SQ(psi_d) * inv_lq + SQ(psi_q) * inv_ld - (psi_d * id + psi_q * iq);
-				lim_trim += 0.2 * k_torque_dt * slope;
+				lim_trim += k->flux_gain * k_torque_dt * slope;
 			} else if (conf->foc_1dof_mode == FOC_1DOF_MODE_MTPV_ESC) {
 				float torque_lp = st->esc_torque_lp;
 				if (UTILS_UNLIKELY(isnan(torque_lp))) {
@@ -306,26 +380,26 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 				}
 
 				// The filters are at half the frequency of the dither
-				const float filter = 2.0 * M_PI * 0.5 * ESC_FREQ * dt;
+				const float filter = k->esc_filter * dt;
 				float phase = st->esc_phase + 2.0 * filter;
-				if (phase > M_PI) {
-					phase -= 2.0 * M_PI;
+				if (phase > k->pi) {
+					phase -= 2.0 * k->pi;
 				}
 				st->esc_phase = phase;
-				const float s = sin_fast(phase);
+				const float s = sin_fast(k, phase);
 
 				torque_lp += filter * (torque_est - torque_lp);
 				st->esc_torque_lp = torque_lp;
 				// The dither moves the magnitude of delta, so the sign of delta gives the direction of the torque
-				const float grad = SIGN(delta) * (torque_est - torque_lp) * s * (2.0 / ESC_AMPLITUDE);
+				const float grad = SIGN(delta) * (torque_est - torque_lp) * s * k->esc_grad_gain;
 				const float esc_grad = st->esc_grad + filter * (grad - st->esc_grad);
 				st->esc_grad = esc_grad;
-				lim_trim += ESC_TRIM_RATE * dt * k_slope * esc_grad;
-				lim += ESC_AMPLITUDE * s;
+				lim_trim += k->esc_trim_gain * filter * k_slope * esc_grad;
+				lim += k->esc_amplitude * s;
 			}
 
 			// It only changes at the limit
-			utils_truncate_number(&lim_trim, -0.35, 0.25);
+			utils_truncate_number(&lim_trim, k->lim_trim_min, 0.25);
 			st->lim_trim = lim_trim;
 		}
 		lim += lim_trim;
@@ -352,18 +426,19 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 	i_trim += trim_step;
 	// Keep the limit just above delta, as otherwise the trim has to wind through the gap from the MTPV angle
 	// before limiting anything. That gap is large on motors that reach the current limit far below MTPV.
-	const float i_trim_min = MAX(lim - fabsf(delta) - 0.05, 0.0);
+	const float zero = k->zero;
+	const float i_trim_min = MAX(lim - fabsf(delta) - k->i_trim_margin, zero);
 	if (i_trim < i_trim_min) {
 		i_trim = i_trim_min;
-	} else if (UTILS_UNLIKELY(i_trim > lim + 0.2)) {
-		i_trim = lim + 0.2;
+	} else if (UTILS_UNLIKELY(i_trim > lim + k->i_trim_max)) {
+		i_trim = lim + k->i_trim_max;
 	}
 	st->i_trim = i_trim;
 	// Proportional part, as without load the limit acts through the speed of the motor, which makes the
 	// integral alone oscillate. Limited, as large steps at the late exit with saturation give current peaks.
-	float i_prop = 0.0;
+	float i_prop = zero;
 	if (i_err > 0.0) {
-		i_prop = MIN(0.5 * lq_by_psi * i_err, 0.05);
+		i_prop = MIN(0.5 * lq_by_psi * i_err, k->i_trim_margin);
 	}
 	const float lim_mtpv = lim;
 	lim -= i_trim + i_prop;
@@ -396,12 +471,13 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 	// The stator poles are lightly damped at the voltage limit. A change of delta moves the
 	// voltage along -(cos(delta), sin(delta)), so feedback of the high-passed current in that
 	// direction acts like a resistance there without changing the steady state.
+	k = consts(); // Faster than keeping it in a register until here
 	float angle = delta;
-	if (UTILS_UNLIKELY(fabsf(angle) > M_PI)) {
+	if (UTILS_UNLIKELY(fabsf(angle) > k->pi)) {
 		utils_norm_angle_rad(&angle);
 	}
-	const float s = sin_fast(angle);
-	const float c = sin_fast(M_PI / 2.0 - fabsf(angle));
+	const float s = sin_fast(k, angle);
+	const float c = sin_fast(k, k->pi_half - fabsf(angle));
 	const float i_proj = id * c + iq * s;
 	const float i_hp = (st->i_hp + i_proj - st->i_proj_last) * inv_hp_div;
 	st->i_hp = i_hp;
@@ -412,7 +488,7 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 	const float i_damp = st->i_damp + MIN(1.0, 3.0 * speed_abs * dt) * (i_hp - st->i_damp);
 	st->i_damp = i_damp;
 	float damp = s_w * conf->foc_1dof_damping * ld * inv_psi_eff * i_damp;
-	utils_truncate_number_abs(&damp, 0.2);
+	utils_truncate_number_abs(&damp, k->damp_max);
 	st->delta_out = delta + damp;
 
 	// Rotated by damp with a series instead of another sincos, which is accurate to 1e-4 up to the clamp.
@@ -422,9 +498,9 @@ bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltag
 	const float damp_sq = SQ(damp);
 	const float lag_sq = SQ(lag);
 	const float c_damp = 1.0 - 0.5 * damp_sq;
-	const float s_damp = damp * (1.0 - damp_sq * (1.0 / 6.0));
-	const float c_lag = 1.0 - lag_sq * (0.5 - lag_sq * (1.0 / 24.0));
-	const float s_lag = lag * (1.0 - lag_sq * (1.0 / 6.0));
+	const float s_damp = damp * (1.0 - damp_sq * k->one_sixth);
+	const float c_lag = 1.0 - lag_sq * (0.5 - lag_sq * k->one_24th);
+	const float s_lag = lag * (1.0 - lag_sq * k->one_sixth);
 
 	const float s_out = s * c_damp + c * s_damp;
 	const float c_out = c * c_damp - s * s_damp;
@@ -452,7 +528,7 @@ bool foc_1dof_enter(motor_all_state_t *motor, float dt, float v_lin, float *volt
 	float iq_set, p_mtpa;
 	float p_set = 0.0;
 	if (!motor->m_cc_was_hfi && !motor->m_phase_override && mode_allowed(motor->m_control_mode)) {
-		p_set = power_set(motor, &iq_set, &p_mtpa);
+		p_set = power_set(motor, consts(), &iq_set, &p_mtpa);
 	}
 
 	if (!(p_set > 0.0) || v_mtpa_below(motor, iq_set, p_mtpa, p_set, 0.97 * v_fund_cc)) {
