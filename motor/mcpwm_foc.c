@@ -3566,7 +3566,7 @@ static __attribute__((noinline)) void shunt_pick_high_current(
 }
 #endif
 
-static __attribute__((noinline)) void control_loop_tacho_step(motor_all_state_t *motor_now, int step, int diff) {
+static inline __attribute__((always_inline)) void control_loop_tacho_step(motor_all_state_t *motor_now, int step, int diff) {
 	motor_now->m_tacho_step_last = step;
 	if (diff > 3) diff -= 6; else if (diff < -2) diff += 6;
 	motor_now->m_tachometer += diff;
