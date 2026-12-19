@@ -829,10 +829,14 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 #endif
 
 static inline void foc_norm_rad_fast(float *angle) {
-	if (UTILS_UNLIKELY(fabsf(*angle) >= (float)M_PI)) {
-		// Only the wrap path needs an address. Keep the PLL state in registers.
-		float wrapped = *angle;
-		utils_norm_angle_rad_call(&wrapped);
+	float wrapped = *angle;
+	if (UTILS_UNLIKELY(fabsf(wrapped) >= (float)M_PI)) {
+		// One turn is the usual wrap, once in every electrical turn.
+		wrapped += wrapped < 0.0f ? (float)(2.0 * M_PI) : (float)(-2.0 * M_PI);
+		if (UTILS_UNLIKELY(fabsf(wrapped) >= (float)M_PI)) {
+			// Only this path needs an address. Keep the PLL state in registers.
+			utils_norm_angle_rad_call(&wrapped);
+		}
 		*angle = wrapped;
 	}
 }
