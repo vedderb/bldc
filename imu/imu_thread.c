@@ -217,10 +217,13 @@ static THD_FUNCTION(thread_func, arg) {
 			}
 			// Always yield at least a tick so a lightweight on_read_fail can't busy-spin.
 			chThdSleep(1);
+			if (!m_drdy_active) {
+				deadline = chVTGetSystemTimeX();
+			}
 			continue;
 		}
 
-		// Detect a dead bus by a run of bit-identical samples and calling the
+		// Detect a dead bus by a run of bit-identical samples and stop calling the
 		// callback until it changes again (mag is left out of the comparison).
 		if (memcmp(m_prev_sample, accel, sizeof(accel)) == 0 &&
 				memcmp(m_prev_sample + 3, gyro, sizeof(gyro)) == 0) {
@@ -236,7 +239,7 @@ static THD_FUNCTION(thread_func, arg) {
 
 		// An edge stamp can be older than the previous iteration's timeout-fallback stamp
 		// (edge fired right after the timeout expired), keep dt from wrapping to negative.
-		if ((int32_t)(ts - last_ts) <= 0) {
+		if (!first_sample && (int32_t)(ts - last_ts) <= 0) {
 			ts = timer_time_now();
 		}
 
