@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Flux observer for a salient machine with magnetic saturation.
+#include "conf_general.h"
 #include "foc_math.h"
 #include <math.h>
 #include "hfi_math.h"
@@ -114,7 +115,8 @@ static inline float saturation_reciprocals(float ld, float d_dead, float s_sat, 
 	return ld * (inv_p1 * s_s1);
 }
 
-void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase,
+// In RAM. Of the observers this one has the most work in the interrupt.
+HFI_ICODE void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase,
 		float i_alpha, float i_beta, float dt) {
 	const mc_configuration *conf = motor->m_conf;
 	const motor_state_t *st = &motor->m_motor_state;

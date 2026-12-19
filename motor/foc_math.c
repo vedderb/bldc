@@ -365,6 +365,13 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 	return angle;
 }
 
+#ifdef FOC_FLUX_OBSERVER
+void foc_observer_update_legacy_call(float v_alpha, float v_beta, float i_alpha, float i_beta,
+		float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
+	foc_observer_update_legacy(v_alpha, v_beta, i_alpha, i_beta, dt, state, phase, motor);
+}
+#endif
+
 // In RAM. Field weakening is part of the slowest control loop.
 FOC_ICODERAM void foc_run_fw(motor_all_state_t *motor, float dt) {
 	if (!motor->p_fw_enabled) {

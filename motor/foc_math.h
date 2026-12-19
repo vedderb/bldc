@@ -339,6 +339,8 @@ void foc_precalc_live_values(motor_all_state_t *motor);
 void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
 #ifdef FOC_FLUX_OBSERVER
 void foc_flux_configure(motor_all_state_t *motor);
+void foc_observer_update_legacy_call(float v_alpha, float v_beta, float i_alpha, float i_beta,
+		float dt, observer_state *state, float *phase, motor_all_state_t *motor);
 void foc_flux_update(motor_all_state_t *motor, observer_state *state, float *phase,
 		float i_alpha, float i_beta, float dt);
 void foc_flux_stop(motor_all_state_t *motor);
@@ -588,9 +590,8 @@ static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_stat
 // See http://cas.ensmp.fr/~praly/Telechargement/Journaux/2010-IEEE_TPEL-Lee-Hong-Nam-Ortega-Praly-Astolfi.pdf
 //
 // With the flux observer built in, the other observers are one function
-// that the flux observer is selected before. It is part of the control
-// loop, as without the flux observer: a call from RAM to flash is the
-// slowest way to reach it, and it is on the path of the slowest setups.
+// that the flux observer is selected before. Without it they are part of
+// the control loop, which runs from RAM.
 #ifdef FOC_FLUX_OBSERVER
 static inline __attribute__((unused, always_inline))
 void foc_observer_update_legacy(float v_alpha, float v_beta,
@@ -825,7 +826,9 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 			foc_flux_stop(motor);
 		}
 	}
-	foc_observer_update_legacy(v_alpha, v_beta, i_alpha, i_beta, dt, state, phase, motor);
+	// The RAM for the interrupt code holds the flux observer, which is the one with the most work.
+	// The other observers are a call into flash, so that the slowest of them stays faster than it.
+	foc_observer_update_legacy_call(v_alpha, v_beta, i_alpha, i_beta, dt, state, phase, motor);
 }
 #endif
 
