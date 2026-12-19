@@ -156,25 +156,36 @@ static void run(motor_all_state_t *motor, float dt, float torque_set, float v_fu
 	const float i_max = fabsf(utils_max_abs(conf->lo_current_max, conf->lo_current_min));
 	st->i_abs_filter += MIN(1.0, bw * dt) * (state_m->i_abs - st->i_abs_filter);
 	// The field weakening current beyond MTPA is limited as with the current controllers, as
-	// otherwise the speed would rise until the current limit without load. Only when motoring, as
-	// any torque at the voltage limit needs more negative id, so braking would be blocked otherwise.
-	float i_err = st->i_abs_filter - i_max;
-	if (torque_set * speed > 0.0) {
-		i_err = MAX(i_err, st->id_set - conf->foc_fw_current_max - state_m->id_filter);
+	// otherwise the speed would rise until the current limit without load.
+	const float i_err = MAX(st->i_abs_filter - i_max, st->id_set - conf->foc_fw_current_max - state_m->id_filter);
+	// The limit can go past delta = 0, as without load the field weakening limit is close
+	// to delta = 0 and an angle error of the observer can leave torque there. Near six-step the speed then
+	// rose until id was far beyond the limit. Only as far as there is torque, as when the motor is driven
+	// above the limit, braking only adds current.
+	const float s_t = SIGN(torque_set);
+	float trim_step = k_current * i_err * dt;
+	if (st->i_trim > lim && s_t * st->torque_est <= 0.0) {
+		trim_step = -fabsf(trim_step);
 	}
-	st->i_trim += k_current * i_err * dt;
+	st->i_trim += trim_step;
 	// Keep the limit just above delta, as otherwise the trim has to wind through the gap from the MTPV angle
 	// before limiting anything. That gap is large on motors that reach the current limit far below MTPV.
-	utils_truncate_number(&st->i_trim, MAX(0.0, lim - fabsf(st->delta) - 0.05), lim);
+	utils_truncate_number(&st->i_trim, MAX(0.0, lim - fabsf(st->delta) - 0.05), lim + 0.2);
 	// Proportional part, as without load the limit acts through the speed of the motor, which makes the
 	// integral alone oscillate. Limited, as large steps at the late exit with saturation give current peaks.
 	float i_prop = 0.5 * lq * inv_psi_eff * i_err;
 	utils_truncate_number(&i_prop, 0.0, 0.05);
+	const float lim_mtpv = lim;
 	lim -= st->i_trim + i_prop;
 
+	// Only the side of the torque is limited, as delta moves away from the other side
 	st->delta += k_torque * (torque_set - st->torque_est) * dt;
-	utils_truncate_number(&st->delta, -lim, lim);
-	st->at_limit = fabsf(st->delta) >= lim && (torque_set - st->torque_est) * st->delta > 0.0;
+	if (s_t > 0.0) {
+		utils_truncate_number(&st->delta, -lim_mtpv, lim);
+	} else {
+		utils_truncate_number(&st->delta, -lim, lim_mtpv);
+	}
+	st->at_limit = s_t * st->delta >= lim && (torque_set - st->torque_est) * st->delta > 0.0;
 
 	// The stator poles are lightly damped at the voltage limit. A change of delta moves the
 	// voltage along -(cos(delta), sin(delta)), so feedback of the high-passed current in that
@@ -271,14 +282,20 @@ static __attribute__((noinline)) bool update(motor_all_state_t *motor, float dt,
 	const float vq_mtpa = conf->foc_motor_r * iq_mtpa + speed * (motor->p_ld * id_mtpa + conf->foc_motor_flux_linkage);
 	const float v_mtpa_sq = SQ(vd_mtpa) + SQ(vq_mtpa);
 
+	// Only when motoring, as braking in 1-DOF diverged on hardware, while the current controllers can brake
+	// at the voltage limit. Leaving at once, as the torque request is not noisy as the voltage is.
+	const bool motoring = torque_set * speed > 0.0;
 	if (st->active) {
 		st->cnt = (!allowed || v_mtpa_sq < SQ(0.95 * v_fund_cc)) ? st->cnt + 1 : 0;
-		if (st->cnt >= 8 || v_lin <= 0.0) {
+		if (st->cnt >= 8 || !motoring || v_lin <= 0.0) {
 			// The current controllers continue from the last voltage angle
 			float s, c;
 			utils_fast_sincos_better(st->delta_out + out_lag(motor), &s, &c);
 			state_m->vd_int = -SIGN(speed) * max_v_mag * s;
 			state_m->vq_int = SIGN(speed) * max_v_mag * c;
+			// Field weakening continues from the d axis current of 1-DOF, as it was held at 0 there. Ramping
+			// up from 0 after leaving gave a current spike when braking at high speed.
+			motor->m_i_fw_set = MIN(MAX(-state_m->id_filter, 0.0), conf->foc_fw_current_max);
 			st->active = false;
 			st->cnt = 0;
 			return false;
@@ -286,7 +303,7 @@ static __attribute__((noinline)) bool update(motor_all_state_t *motor, float dt,
 	} else {
 		// The integrators wind up to the voltage limit when the current controllers saturate
 		const float v_int_sq = SQ(state_m->vd_int) + SQ(state_m->vq_int);
-		st->cnt = (v_int_sq >= SQ(0.98 * max_v_mag) && v_mtpa_sq >= SQ(0.97 * v_fund_cc)) ? st->cnt + 1 : 0;
+		st->cnt = (motoring && v_int_sq >= SQ(0.98 * max_v_mag) && v_mtpa_sq >= SQ(0.97 * v_fund_cc)) ? st->cnt + 1 : 0;
 		if (st->cnt < 8) {
 			return false;
 		}
