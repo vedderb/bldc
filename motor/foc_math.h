@@ -586,19 +586,12 @@ static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_stat
 
 // See http://cas.ensmp.fr/~praly/Telechargement/Journaux/2010-IEEE_TPEL-Lee-Hong-Nam-Ortega-Praly-Astolfi.pdf
 //
-// With the flux observer built in, the other observers are one function,
-// built for size, that the running and the coasting control loop share.
-// The flux observer is selected inline before that call.
+// With the flux observer built in, the other observers are one function
+// that the flux observer is selected before. It is part of the control
+// loop, as without the flux observer: a call from RAM to flash is the
+// slowest way to reach it, and it is on the path of the slowest setups.
 #ifdef FOC_FLUX_OBSERVER
-#ifdef FOC_ICODERAM
-// Keep RAM for the HFI interrupt path.
-#ifndef HFI_SAT_FOC
-FOC_ICODERAM
-#endif
-static __attribute__((unused, noinline, optimize("Os")))
-#else
-static inline
-#endif
+static inline __attribute__((unused, always_inline))
 void foc_observer_update_legacy(float v_alpha, float v_beta,
 		float i_alpha, float i_beta, float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
 #else
