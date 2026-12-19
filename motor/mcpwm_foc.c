@@ -66,6 +66,8 @@ FOC_CCMRAM static volatile int m_isr_motor;
 
 // Leave the interrupt path optimized for speed. The motor setup and
 // secondary helpers can share the size optimization of the rest of FOC.
+// That goes for the helpers of the interrupt that are in RAM as well:
+// RAM is short, and what they save is the calls into flash.
 #ifdef HFI_SAT_FOC
 #define FOC_AUX __attribute__((optimize("Os", "no-align-functions")))
 #else
@@ -97,10 +99,10 @@ FOC_AUX static __attribute__((noinline)) float sensor_mode_other(motor_all_state
 		const mc_configuration *conf_now, float dt, float iq_set_tmp);
 static __attribute__((noinline)) float sensor_openloop_assist(motor_all_state_t *motor_now,
 		const mc_configuration *conf_now, float iq_set_tmp);
-FOC_ICODERAM static __attribute__((noinline)) void read_encoder_phase(motor_all_state_t *motor_now,
+FOC_ICODERAM FOC_AUX static __attribute__((noinline)) void read_encoder_phase(motor_all_state_t *motor_now,
 		const mc_configuration *conf_now, encoder_type_t type);
 FOC_ICODERAM static __attribute__((noinline)) void update_pos_pid_div(motor_all_state_t *motor_now, float angle_now);
-FOC_ICODERAM static __attribute__((noinline)) void audio_inject(motor_all_state_t *motor, float dt,
+FOC_ICODERAM FOC_AUX static __attribute__((noinline)) void audio_inject(motor_all_state_t *motor, float dt,
 		float voltage_normalize, float s, float c);
 FOC_AUX static __attribute__((noinline)) void hfi_inject_v1(motor_all_state_t *motor, float hfi_voltage,
 		float hfi_mod, float *mod_alpha, float *mod_beta);

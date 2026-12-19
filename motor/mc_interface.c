@@ -1999,8 +1999,6 @@ static __attribute__((noinline, cold)) void mc_timer_isr_debug_detect(adc_sample
 	s->ph3 = (int16_t)mcpwm_detect_voltages[2];
 }
 
-#pragma GCC pop_options
-
 // Every 10 ms, and in RAM so that the interrupt in which it falls is not slower than a call into flash.
 FOC_ICODERAM static __attribute__((noinline)) void mc_timer_isr_flush_partial(motor_if_state_t *motor) {
 	if (motor->m_amp_seconds_partial > 0.0) {
@@ -2018,6 +2016,8 @@ FOC_ICODERAM static __attribute__((noinline)) void mc_timer_isr_flush_partial(mo
 
 // In RAM as a whole. A capture that waits for its trigger samples for as long as it is armed, which can
 // be all the time, so that it is part of the slowest interrupt as much as a capture that runs now.
+// Built for size as the rest of this part of the file: RAM is short, and here it is the calls into
+// flash that take the time.
 FOC_ICODERAM static __attribute__((noinline)) void mc_timer_isr_debug_sample(
 		motor_if_state_t *motor, const mc_configuration *conf_now, mc_state state,
 		float current, bool is_second_motor, float dt) {
@@ -2152,6 +2152,8 @@ FOC_ICODERAM static __attribute__((noinline)) void mc_timer_isr_debug_sample(
 	// mc_interface_get_last_inj_adc_isr_duration returns, without the call.
 	m_last_adc_duration_sample = is_foc ? -1.0f : mc_interface_get_last_inj_adc_isr_duration();
 }
+
+#pragma GCC pop_options
 
 // What the interrupt of every motor type does once it has its currents: the filtered input voltage, the
 // faults that stop the motor, the sums for the averages, the Ah and Wh counters and the debug sampling.
