@@ -22,22 +22,36 @@
 #include "ch.h"
 
 /*
- * Anti-alias 3 dB cutoffs (poll mode only, DRDY interrupt support not implemented). The ODR
- * is pinned at max (accel 1600 Hz, gyro 3200 Hz) and IMU_FILTER selects the oversampling ratio
- * (acc_bwp/gyr_bwp); with the ODR fixed this acts as a fixed-cutoff selector. Datasheet table 12
- * (accel) and the gyroscope cutoff table.
+ * Anti-alias 3 dB cutoffs (poll mode only, DRDY interrupt support not implemented).
+ * fs = Sample Rate (the poll frequency)
  *
- * The datasheet only lists these for the normal mode. The OSR2 and OSR4 values are derived from
- * its description of those modes (the normal mode filter at half and a quarter of the ODR), so
- * they're approximate.
+ * IMU_FILTER selects the oversampling ratio (acc_bwp/gyr_bwp). Datasheet table 12 (accel) and the
+ * gyroscope cutoff table.
  *
- * poll:
- *   ODR: accel 1600 Hz, gyro 3200 Hz
+ * fs < 800 Hz:
+ *   ODR: both fs rounded up to the next ODR
  *
- *   filter          accel          gyro
+ *   filter           ODR [Hz]  25    50    100   200   400   800
+ *   LOW    (normal)  accel     10    20    41    80    162   324
+ *                    gyro      11    21    40    75    137   255
+ *   MEDIUM (OSR2)    accel     5     10    20    41    80    162
+ *                    gyro      5     11    21    40    75    137
+ *   HIGH   (OSR4)    accel     2.5   5     10    20    41    80
+ *                    gyro      2.7   5.2   11    21    40    75
+ *
+ *   When fs is an ODR, all cutoffs are below fs/2. Between ODRs LOW can exceed it, e.g. 250 Hz
+ *   runs at 400 Hz with a 137 Hz gyro cutoff.
+ *
+ * fs >= 800 Hz:
+ *   ODR: accel 1600 Hz, gyro 3200 Hz (max)
+ *
+ *   filter           accel          gyro
  *   LOW    (normal)  684 Hz         890 Hz
  *   MEDIUM (OSR2)    ~324 Hz        ~524 Hz
  *   HIGH   (OSR4)    ~162 Hz        ~255 Hz
+ *
+ * The datasheet only lists the cutoffs for the normal mode. The OSR2 and OSR4 values are derived
+ * from its description of those modes, so they're approximate.
  */
 
 static struct bmi160_dev m_sensor;
@@ -58,26 +72,30 @@ static void user_delay_ms(uint32_t ms) {
 	chThdSleepMilliseconds(ms);
 }
 
-static bool reset_init_bmi(struct bmi160_dev *sensor, IMU_FILTER filter) {
+static bool reset_init_bmi(struct bmi160_dev *sensor, uint16_t rate_hz, IMU_FILTER filter) {
 	sensor->delay_ms = user_delay_ms;
 
 	bmi160_init(sensor);
 
-	// Poll scheme (mirrors the LSM6DS3 non-DRDY path): run both sensors at their max ODR so the
-	// asynchronous poll always reads the freshest sample.
-	// Unlike the LSM6DS3 the BMI160 has no absolute-Hz anti-alias filter: acc_bwp/gyr_bwp only pick
-	// an oversampling ratio whose 3dB cutoff is a fixed fraction of the ODR (normal power mode).
-	// With the ODR pinned at max, that ratio acts as a fixed-cutoff selector, so IMU_FILTER maps
-	// straight onto it. The narrowest cutoff is tied to the max ODR (the gyro's ~255 Hz is the
-	// binding constraint), so a sample rate below ~510 Hz cannot be fully anti-aliased (a limit of
-	// using this approach).
 	sensor->accel_cfg.range = BMI160_ACCEL_RANGE_16G;
 	sensor->accel_cfg.power = BMI160_ACCEL_NORMAL_MODE;
-	sensor->accel_cfg.odr = BMI160_ACCEL_ODR_1600HZ;
 
 	sensor->gyro_cfg.range = BMI160_GYRO_RANGE_2000_DPS;
 	sensor->gyro_cfg.power = BMI160_GYRO_NORMAL_MODE;
-	sensor->gyro_cfg.odr = BMI160_GYRO_ODR_3200HZ;
+
+	// ODR selection, see the top of the file
+	if (rate_hz >= 800) {
+		sensor->accel_cfg.odr = BMI160_ACCEL_ODR_1600HZ;
+		sensor->gyro_cfg.odr = BMI160_GYRO_ODR_3200HZ;
+	} else {
+		// The accel and gyro share the ODR codes, consecutive doublings from 25 Hz
+		uint8_t odr = BMI160_GYRO_ODR_25HZ;
+		for (uint16_t hz = 25; hz < rate_hz; hz *= 2) {
+			odr++;
+		}
+		sensor->accel_cfg.odr = odr;
+		sensor->gyro_cfg.odr = odr;
+	}
 
 	if (filter == IMU_FILTER_HIGH) {
 		sensor->accel_cfg.bw = BMI160_ACCEL_BW_OSR4_AVG1;
@@ -109,7 +127,7 @@ static bool configure(imu_device_t *dev, IMU_FILTER filter, bool use_mag) {
 	sensor->read = bmi_read;
 	sensor->write = bmi_write;
 
-	return reset_init_bmi(sensor, filter);
+	return reset_init_bmi(sensor, dev->sample_rate_hz, filter);
 }
 
 static bool read_sample(imu_device_t *dev, float accel[3], float gyro[3], float mag[3]) {
