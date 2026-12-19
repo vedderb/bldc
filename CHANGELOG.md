@@ -25,6 +25,9 @@
 * The motor current sign in the realtime data comes from the filtered input current. Without load in field weakening it used to flip with the ripple, which made the motor current far too low.
 * FOC battery current limit from the power balance of the current targets, which includes the d axis current from MTPA and field weakening. Holds the limit when braking and at low speed, and a slow trim from the measured input current corrects motor parameter errors.
 * Removed the input current map (l_in_current_map_start and l_in_current_map_filter), as the new battery current limit replaces it.
+* Removed BLDC (six-step) motor mode, including its sensorless and hall commutation and the BLDC parameter detection: the terminal commands param_detect, rpm_dep and measure_linkage, and COMM_DETECT_MOTOR_PARAM and COMM_DETECT_MOTOR_FLUX_LINKAGE, which are no longer answered.
+* DC motor mode has its own small drive. The current is sampled in the same interrupt as the control loop, and starting while the motor coasts follows its direction.
+* Motor type numbers stay DC 1 and FOC 2. 0, which was BLDC, and any other number run FOC.
 
 ### 7.00
 #### 2026-05-15

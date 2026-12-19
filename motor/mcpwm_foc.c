@@ -4282,7 +4282,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 	FOC_PROFILE_LINE_FINE();
 
-	// Update tachometer (resolution = 60 deg as for BLDC)
+	// Update tachometer (resolution = 60 deg)
 	// phase_wrapped + pi is never negative here, so truncating is the same as floorf
 	int step = (int)((phase_wrapped + M_PI) * (6.0 / (2.0 * M_PI)));
 	utils_truncate_number_int(&step, 0, 5);
