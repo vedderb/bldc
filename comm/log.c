@@ -33,7 +33,8 @@ void log_start(
 		float rate_hz,
 		bool append_time,
 		bool append_gnss,
-		bool append_gnss_time) {
+		bool append_gnss_time,
+		bool binary) {
 
 	int32_t ind = 0;
 	uint8_t buffer[20];
@@ -44,6 +45,7 @@ void log_start(
 	buffer[ind++] = append_time;
 	buffer[ind++] = append_gnss;
 	buffer[ind++] = append_gnss_time;
+	buffer[ind++] = binary; // Flags, bit 0: binary log
 
 	if (can_id >= 0 && can_id < 255) {
 		comm_can_send_buffer(can_id, buffer, ind, 0);
