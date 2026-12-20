@@ -338,11 +338,21 @@ HFI_COLD_OS bool hfi_foc_catch_rotor(const hfi_foc_t *h, motor_all_state_t *m) {
 	return true;
 }
 
-// Duty control can use the current limit as a placeholder target.
+// Duty control without the downramp PI sets the current limit as a
+// placeholder target and limits the voltage with max_duty instead.
+static inline bool duty_clamped(const motor_all_state_t *m) {
+	return m->m_was_control_duty && !m->duty_was_pi;
+}
+
+// At zero duty that shorts the phases to brake. A small duty from an
+// input deadband counts as zero.
+static inline bool duty_short(const motor_all_state_t *m) {
+	return duty_clamped(m) && fabsf(m->m_motor_state.max_duty) < .001f;
+}
+
 // Use measured torque current while duty is clamped.
 static inline float torque_current(const motor_all_state_t *m) {
-	return m->m_was_control_duty && !m->duty_was_pi ?
-			m->m_motor_state.iq_filter : m->m_motor_state.iq_target;
+	return duty_clamped(m) ? m->m_motor_state.iq_filter : m->m_motor_state.iq_target;
 }
 
 // Keep HFI until the back-EMF is comparable with the winding voltage drop.
@@ -475,11 +485,11 @@ HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA void limits_cold(hfi_foc_
 		volts = h->cfg.startup;
 	} else {
 		float q = fabsf(*iq);
-		// With the phases shorted to brake, the q current is what the
-		// back-EMF drives, and the set current is its limit.
-		bool shorted = m->m_was_control_duty && !m->duty_was_pi;
+		// With duty clamped the set current is a limit, and the q current is
+		// what the duty, or with the phases shorted the back-EMF, drives.
+		bool clamped = duty_clamped(m);
 		float set = q;
-		if (shorted) {
+		if (clamped) {
 			q = fabsf(st->iq_filter);
 		}
 		*id = max_f(s->bias * q, h->least);
@@ -499,7 +509,7 @@ HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA void limits_cold(hfi_foc_
 		}
 		// The brake leaves the short once the current is as large as the
 		// set current. The d current must not be what takes it there.
-		if (shorted) {
+		if (clamped && duty_short(m)) {
 			*id = min_f(*id, max_f(.8f * set - q, 0.f));
 		}
 		volts = s->volts;
@@ -510,7 +520,7 @@ HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA void limits_cold(hfi_foc_
 // Reserve modulation for the carrier before PI anti-windup. The ordinary
 // battery, thermal and current-vector limits are applied after this.
 HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, float *iq) {
-	if (UTILS_UNLIKELY(!h->locked || h->rising || (m->m_was_control_duty && !m->duty_was_pi))) {
+	if (UTILS_UNLIKELY(!h->locked || h->rising || duty_clamped(m))) {
 		limits_cold(h, m, id, iq);
 		return;
 	}
@@ -525,19 +535,23 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, flo
 // controller, and the d current that some motors need for their
 // saliency would be gone. Hold it with the voltage on d that its
 // resistive drop and the proportional gain of the controller ask for.
-// The q axis stays shorted. Tail-called from voltage_v0_core so the hot path
+// The q axis stays shorted. Other duty control takes the ordinary path.
+// Tail-called from voltage_v0_core with duty clamped, so the hot path
 // needs no stack frame or callee-saved registers.
-HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA bool voltage_v0_shorted_mod(
+HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA bool voltage_v0_clamped_mod(
 		hfi_foc_t *h, motor_all_state_t *m, float norm, hfi_vec_t *mod) {
 	const motor_state_t *st = &m->m_motor_state;
-	const mc_configuration *c = m->m_conf;
-	// The q current turns into d voltage with the speed.
-	float vd = (c->foc_motor_r * st->id_target + c->foc_current_kp * (st->id_target - st->id) -
-			h->sat.speed * m->p_lq * st->iq) * norm;
-	// The carrier keeps the half of the voltage that it has at the least.
-	vd = clamp_abs_f(vd, .5f * h->ceiling_s3);
-	float bx = st->mod_alpha_raw + vd * st->phase_cos;
-	float by = st->mod_beta_raw + vd * st->phase_sin;
+	float bx = st->mod_alpha_raw, by = st->mod_beta_raw;
+	if (duty_short(m)) {
+		const mc_configuration *c = m->m_conf;
+		// The q current turns into d voltage with the speed.
+		float vd = (c->foc_motor_r * st->id_target + c->foc_current_kp * (st->id_target - st->id) -
+				h->sat.speed * m->p_lq * st->iq) * norm;
+		// The carrier keeps the half of the voltage that it has at the least.
+		vd = clamp_abs_f(vd, .5f * h->ceiling_s3);
+		bx += vd * st->phase_cos;
+		by += vd * st->phase_sin;
+	}
 	float mag = sqrtf(bx * bx + by * by);
 	h->mod_mag = mag;
 	float inv_norm = st->v_bus * (2.f / 3.f);
@@ -548,8 +562,8 @@ HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA bool voltage_v0_shorted_m
 
 static inline __attribute__((always_inline)) bool voltage_v0_core(hfi_foc_t *h, motor_all_state_t *m,
 		float norm, hfi_vec_t *mod) {
-	if (UTILS_UNLIKELY(h->locked && m->m_was_control_duty && !m->duty_was_pi)) {
-		return voltage_v0_shorted_mod(h, m, norm, mod);
+	if (UTILS_UNLIKELY(h->locked && duty_clamped(m))) {
+		return voltage_v0_clamped_mod(h, m, norm, mod);
 	}
 	const foc_consts_t *fk = &g_foc_k;
 	const motor_state_t *st = &m->m_motor_state;
