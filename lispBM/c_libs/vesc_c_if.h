@@ -688,6 +688,15 @@ typedef struct {
 	// Functions below were added in firmware 8.00
 	// Sets id in place of MTPA and field weakening until disabled, iq as usual with mc_set_current
 	void (*foc_set_id_override)(bool enabled, float id);
+	// Unfiltered d and q axis currents of the last control cycle, unlike foc_get_id and foc_get_iq
+	float (*foc_get_id_raw)(void);
+	float (*foc_get_iq_raw)(void);
+	// Changes the current and phase of an open loop phase command that foc_set_openloop_phase started.
+	// Never starts the motor, and is safe to call from the PWM callback.
+	void (*foc_update_openloop_phase)(float current, float phase);
+	// The motor of the running control loop interrupt, 1 or 2, or 0 outside of it and on hardware with one
+	// motor. On hardware with two motors the PWM callback runs for both.
+	int (*mc_isr_motor)(void);
 } vesc_c_if;
 
 typedef struct {

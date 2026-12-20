@@ -997,6 +997,36 @@ void mcpwm_foc_set_openloop_phase(float current, float phase) {
 }
 
 /**
+ * Change the current and phase of a running open loop phase command, such as for a current profile that
+ * steps every control cycle from the PWM callback. Unlike mcpwm_foc_set_openloop_phase this never starts
+ * the motor: it does nothing unless the motor already runs in that mode, so that a fault or a release in
+ * between stays. It only writes the set values, so it can be called from the control loop interrupt.
+ * Currents below cc_min_current release the motor as usual, unless the current off delay is set.
+ *
+ * @param current
+ * The current to use.
+ *
+ * @param phase
+ * The phase to use in degrees
+ */
+void mcpwm_foc_update_openloop_phase(float current, float phase) {
+	volatile motor_all_state_t *motor = get_motor_now();
+
+	if (motor->m_state != MC_STATE_RUNNING || motor->m_control_mode != CONTROL_MODE_OPENLOOP_PHASE) {
+		return;
+	}
+
+	const float i_max = motor->m_conf->l_current_max * motor->m_conf->l_current_max_scale;
+	utils_truncate_number(&current, -i_max, i_max);
+
+	float phase_rad = DEG2RAD_f(phase);
+	utils_norm_angle_rad(&phase_rad);
+
+	motor->m_id_set = current;
+	motor->m_openloop_phase = phase_rad;
+}
+
+/**
  * Get current offsets,
  * this is used by the virtual motor to save the current offsets,
  * when it is connected

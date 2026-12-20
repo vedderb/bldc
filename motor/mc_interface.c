@@ -894,6 +894,21 @@ void mc_interface_set_openloop_phase(float current, float phase){
 
 	events_add("set_openloop_phase", phase);
 }
+
+/**
+ * Change the current and phase of an open loop phase command that mc_interface_set_openloop_phase started,
+ * without starting the motor. Safe to call from the PWM callback in the control loop interrupt, as it logs no
+ * event and takes no lock. Ignored while the motor is locked.
+ */
+void mc_interface_update_openloop_phase(float current, float phase) {
+	if (motor_now()->m_lock_enabled) {
+		return;
+	}
+
+	if (motor_now()->m_conf.motor_type == MOTOR_TYPE_FOC) {
+		mcpwm_foc_update_openloop_phase(current, DIR_MULT * phase);
+	}
+}
 void mc_interface_set_openloop_duty(float dutyCycle, float rpm){
 	if (fabsf(dutyCycle) > 0.001) {
 		SHUTDOWN_RESET();

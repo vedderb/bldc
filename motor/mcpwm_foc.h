@@ -48,6 +48,7 @@ void mcpwm_foc_set_brake_current(float current);
 void mcpwm_foc_set_handbrake(float current);
 void mcpwm_foc_set_openloop_current(float current, float rpm);
 void mcpwm_foc_set_openloop_phase(float current, float phase);
+void mcpwm_foc_update_openloop_phase(float current, float phase);
 void mcpwm_foc_set_openloop_duty(float dutyCycle, float rpm);
 void mcpwm_foc_set_openloop_duty_phase(float dutyCycle, float phase);
 void mcpwm_foc_set_fw_override(float current);
