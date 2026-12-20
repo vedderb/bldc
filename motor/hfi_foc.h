@@ -24,6 +24,7 @@ typedef struct {
 	bool injecting, observer, locked, scanned, transfer, flux_obs;
 	uint16_t rising; // Periods left for it to rise before the estimate goes on
 	bool still; // Started with a scan, at rest
+	bool over; // A scan sample above the absolute current limit
 	hfi_settings_t cfg;
 	hfi_vec_t next; // V7 preload while injecting
 	hfi_vec_t lag, terminal[3]; // Terminal voltages while coasting

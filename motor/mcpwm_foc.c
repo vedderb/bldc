@@ -3898,7 +3898,15 @@ FOC_AUX static __attribute__((noinline, cold)) void control_loop_no_sat_cold(
 
 FOC_AUX static __attribute__((noinline, cold)) void control_loop_hfi_abort(
 		bool is_second_motor, float dt, float v_in) {
+#ifdef HW_HAS_DUAL_MOTORS
+	bool over = m_sat[is_second_motor].over;
+#else
+	bool over = m_sat.over;
+#endif
 	hfi_stop(is_second_motor);
+	if (over) {
+		mc_interface_fault_stop(FAULT_CODE_ABS_OVER_CURRENT, is_second_motor, true);
+	}
 	mc_interface_mc_timer_isr_foc(is_second_motor, dt, v_in);
 #if defined HW_HAS_DUAL_MOTORS || defined HW_HAS_DUAL_PARALLEL
 	m_isr_motor = 0;

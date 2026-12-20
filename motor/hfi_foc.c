@@ -63,7 +63,7 @@ HFI_COLD_OS bool hfi_foc_config_ok(const volatile mc_configuration *c, float amp
 }
 
 HFI_COLD_OS static void release(hfi_foc_t *h) {
-	h->injecting = h->observer = h->locked = false;
+	h->injecting = h->observer = h->locked = h->over = false;
 	h->coast_time = 0.f;
 	h->coast_turn = 0.f;
 	h->lag = (hfi_vec_t){0};
@@ -433,11 +433,40 @@ HFI_COLD_OS static __attribute__((noinline)) bool sample_cold(hfi_foc_t *h, moto
 	return true;
 }
 
+// The scan, until the pole is found. The current controller holds zero
+// volts and sees no current, and neither does the filtered overcurrent
+// check. A pulse above the absolute limit means another motor than the
+// calibrated one.
+HFI_COLD_OS static __attribute__((noinline)) bool sample_scan(hfi_foc_t *h, motor_all_state_t *m, float ix, float iy) {
+	hfi_sat_t *s = &h->sat;
+	float limit = m->m_conf->l_abs_current_max;
+	if (ix * ix + iy * iy > limit * limit) {
+		h->over = true;
+		return false;
+	}
+	if (!hfi_sat_v0(s, &h->cfg, (hfi_vec_t){ix, iy})) {
+		return false;
+	}
+	motor_state_t *st = &m->m_motor_state;
+	st->i_alpha = s->current.x;
+	st->i_beta = s->current.y;
+	if (s->status == HFI_TRACKING) {
+		// Finding the pole is a change of coordinates, not a speed step.
+		set_pll(m, s->angle, s->speed);
+		h->locked = h->scanned = true;
+	}
+	m->m_phase_now_observer = s->angle;
+	return true;
+}
+
 // Called before the regular observer and Park transform at V0.
 HFI_ICODE bool hfi_foc_sample_xy(hfi_foc_t *h, motor_all_state_t *m, float ix, float iy) {
 	// h->injecting and h->observer are mutually exclusive, so !h->injecting covers both.
 	if (UTILS_UNLIKELY(!h->injecting || h->transfer)) {
 		return sample_cold(h, m);
+	}
+	if (UTILS_UNLIKELY(!h->locked)) {
+		return sample_scan(h, m, ix, iy);
 	}
 	hfi_sat_t *s = &h->sat;
 	if (UTILS_UNLIKELY(!hfi_sat_v0(s, &h->cfg, (hfi_vec_t){ix, iy}))) {
@@ -446,11 +475,6 @@ HFI_ICODE bool hfi_foc_sample_xy(hfi_foc_t *h, motor_all_state_t *m, float ix, f
 	motor_state_t *st = &m->m_motor_state;
 	st->i_alpha = s->current.x;
 	st->i_beta = s->current.y;
-	if (UTILS_UNLIKELY(!h->locked) && s->status == HFI_TRACKING) {
-		// Finding the pole is a change of coordinates, not a speed step.
-		set_pll(m, s->angle, s->speed);
-		h->locked = h->scanned = true;
-	}
 	m->m_phase_now_observer = s->angle;
 	return true;
 }
