@@ -1133,9 +1133,7 @@ typedef enum {
 	COMM_CAN_UPDATE_BAUD_ALL				= 158,
 
 	COMM_MOTOR_ESTOP						= 159,
-#ifdef HFI_SAT_FOC
 	COMM_HFI_SAT							= 160,
-#endif
 } COMM_PACKET_ID;
 
 // CAN commands

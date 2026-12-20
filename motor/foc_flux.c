@@ -6,6 +6,8 @@
 #include <math.h>
 #include "hfi_math.h"
 
+#ifdef FOC_FLUX_OBSERVER
+
 // Update dt-scaled fields in model or live state.
 HFI_COLD_OS static void fill_dt_terms(foc_flux_state_t *f, const motor_all_state_t *motor, float dt) {
 	f->dt = dt;
@@ -549,3 +551,5 @@ HFI_ICODE void foc_flux_update(motor_all_state_t *motor, observer_state *obs, fl
 	}
 	foc_flux_step(motor, obs, phase, i_alpha, i_beta, dt, true);
 }
+
+#endif

@@ -15,13 +15,6 @@
 #include "stm32f4xx_conf.h"
 #include <string.h>
 
-// Qualified on one motor with phase shunts (60 MK3) and on two motors
-// with low-side shunts (DUET XS60).
-#if !defined(HW_HAS_3_SHUNTS) || defined(DISABLE_HW_LIMITS) || defined(HW_HAS_DUAL_PARALLEL) || \
-	defined(HW_HAS_DUAL_MOTORS) == defined(HW_HAS_PHASE_SHUNTS)
-#error "Calibration needs three shunts and hardware limits, on one phase-shunt or two low-side motors"
-#endif
-
 #ifdef HW_HAS_PHASE_SHUNTS
 #define CAL_LOW_SIDE false
 #else

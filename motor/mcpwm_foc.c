@@ -65,7 +65,7 @@ FOC_CCMRAM static volatile motor_all_state_t m_motor_2;
 static motor_pid_state_t m_pid_2;
 #endif
 #ifndef HFI_SAT_FOC
-// Keep legacy HFI FFT buffers in SRAM1 .bss on stock builds to preserve CCM headroom.
+// Without LC-HFI, keep the legacy HFI FFT buffers in SRAM1 .bss to preserve CCM headroom.
 static float m_hfi_buf_1[32];
 static float m_hfi_buf_curr_1[32];
 #ifdef HW_HAS_DUAL_MOTORS
@@ -256,6 +256,9 @@ void mcpwm_foc_hfi_duty(const motor_all_state_t *m, uint32_t a, uint32_t b, uint
 	(void)m;
 #endif
 	TIMER_UPDATE_DUTY_M1(a, b, c);
+#ifdef HW_HAS_DUAL_PARALLEL
+	TIMER_UPDATE_DUTY_M2(a, b, c);
+#endif
 }
 
 void mcpwm_foc_hfi_switch(motor_all_state_t *m, bool run) {
@@ -4547,7 +4550,7 @@ mtpa_control_current:
 // Private functions
 
 // The functions from here to pid_thread run in threads, not in the
-// interrupt. HFI builds compile them for size to make room for the estimator.
+// interrupt. With LC-HFI they are compiled for size to make room for the estimator.
 #ifdef HFI_SAT_FOC
 #pragma GCC push_options
 #pragma GCC optimize ("Os")

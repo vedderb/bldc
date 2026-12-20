@@ -1037,7 +1037,7 @@ release:
  * The fault code
  */
 // The .text2 sector has no room for this and the next function on
-// two-motor HFI builds.
+// two-motor controllers with LC-HFI.
 #if !defined(HW_HAS_DUAL_MOTORS) || !defined(HFI_SAT_FOC)
 __attribute__((section(".text2")))
 #endif
