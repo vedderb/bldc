@@ -697,6 +697,10 @@ typedef struct {
 	// The motor of the running control loop interrupt, 1 or 2, or 0 outside of it and on hardware with one
 	// motor. On hardware with two motors the PWM callback runs for both.
 	int (*mc_isr_motor)(void);
+	// The dead time compensated d and q axis voltages that the last control cycle set. Unlike foc_get_vd and
+	// foc_get_vq they are not filtered, which those are at low speed for the observer.
+	float (*foc_get_vd_raw)(void);
+	float (*foc_get_vq_raw)(void);
 } vesc_c_if;
 
 typedef struct {

@@ -1578,6 +1578,21 @@ float mcpwm_foc_get_vq(void) {
 	return get_motor_now()->m_motor_state.vq;
 }
 
+/**
+ * The dead time compensated d and q axis voltages that the last control cycle set, from the modulation
+ * before the filter that v_alpha and v_beta, and so vd and vq, have at low speed for the observer. That
+ * filter makes the integral of vd and vq lag the flux by milliseconds at standstill.
+ */
+float mcpwm_foc_get_vd_raw(void) {
+	volatile motor_state_t *s = &get_motor_now()->m_motor_state;
+	return (2.0 / 3.0) * s->v_bus * (s->phase_cos * s->mod_alpha_measured + s->phase_sin * s->mod_beta_measured);
+}
+
+float mcpwm_foc_get_vq_raw(void) {
+	volatile motor_state_t *s = &get_motor_now()->m_motor_state;
+	return (2.0 / 3.0) * s->v_bus * (s->phase_cos * s->mod_beta_measured - s->phase_sin * s->mod_alpha_measured);
+}
+
 float mcpwm_foc_get_mod_alpha_raw(void) {
 	return get_motor_now()->m_motor_state.mod_alpha_raw;
 }

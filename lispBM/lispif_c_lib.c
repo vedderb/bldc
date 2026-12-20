@@ -1125,6 +1125,8 @@ lbm_value ext_load_native_lib(lbm_value *args, lbm_uint argn) {
 		cif.cif.foc_get_iq_raw = mcpwm_foc_get_iq;
 		cif.cif.foc_update_openloop_phase = mc_interface_update_openloop_phase;
 		cif.cif.mc_isr_motor = mcpwm_foc_isr_motor;
+		cif.cif.foc_get_vd_raw = mcpwm_foc_get_vd_raw;
+		cif.cif.foc_get_vq_raw = mcpwm_foc_get_vq_raw;
 
 		lib_init_done = true;
 	}
