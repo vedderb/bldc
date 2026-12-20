@@ -1410,6 +1410,37 @@ Run FOC in open loop in phase mode. Phase is the electrical position of the open
 
 ---
 
+#### foc-set-id-override
+
+| Platforms | Firmware |
+|---|---|
+| ESC | 8.00+ |
+
+```clj
+(foc-set-id-override id)
+```
+
+Set the d axis current to id in A in place of MTPA, for example to find the current angle with the most torque on a dyno. With nil MTPA is used again. The q axis current is the one set with set-current and the other current commands, so for a total current I it has to be set to sqrt(I^2 - id^2). When the total current is above the motor current limit, the q axis current is reduced. Field weakening is off while the override is active. The override stays active after the script stops, so set it to nil when done.
+
+```clj
+; Sweep the current angle from 0 to 70 degrees at 100 A, two seconds per step, to read the torque on the dyno
+(looprange i 0 15 {
+        (var ang (* i 5))
+        (var id (* -100.0 (sin (deg2rad ang))))
+        (foc-set-id-override id)
+        (print ang)
+        ; set-current is repeated as it times out
+        (looprange j 0 200 {
+                (set-current (sqrt (- 10000.0 (* id id))))
+                (sleep 0.01)
+        })
+})
+(set-current 0)
+(foc-set-id-override nil)
+```
+
+---
+
 #### set-kill-sw
 
 | Platforms | Firmware |
@@ -4292,7 +4323,7 @@ The following selection of app and motor parameters can be read and set from Lis
 'foc-1dof-angle-margin  ; Margin below the model-based MTPV angle in degrees (Added in FW 8.00)
 'foc-1dof-damping       ; 1-DOF damping, virtual resistance relative to speed * Ld (Added in FW 8.00)
 'foc-sat-comp-mode      ; Saturation compensation, bits of what uses the saturation model of
-                        ; foc-sat-iq, foc-sat-ik, foc-sat-id and foc-sat-ix (Added in FW 8.00)
+                        ; foc-sat-iq, foc-sat-ik, foc-sat-id, foc-sat-ix and foc-sat-ixx (Added in FW 8.00)
                         ;    Bit 0: Observer
                         ;    Bit 1: MTPA
                         ;    Bit 2: Current controller decoupling
@@ -4300,6 +4331,7 @@ The following selection of app and motor parameters can be read and set from Lis
 'foc-sat-iq             ; Saturation model q axis current in A, where Lq halves, 0 is off (Added in FW 8.00)
 'foc-sat-id             ; Saturation model d axis current in A, where Ld halves, 0 is off (Added in FW 8.00)
 'foc-sat-ix             ; Saturation model cross saturation current in A, the id where Lq halves, 0 is off (Added in FW 8.00)
+'foc-sat-ixx            ; Saturation model quadratic cross saturation current in A, the |id| where Lq halves, 0 is off (Added in FW 8.00)
 'foc-sat-ik             ; Saturation model knee current in A, below which Lq stays nearly flat, 0 is off (Added in FW 8.00)
 'min-speed              ; Minimum speed in meters per second (a negative value)
 'max-speed              ; Maximum speed in meters per second

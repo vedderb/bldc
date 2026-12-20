@@ -564,7 +564,8 @@ void foc_precalc_live_values(motor_all_state_t *motor) {
 	motor->p_sat_iq_inv = fabsf(conf_now->foc_sat_iq) > 0.01 ? 1.0 / conf_now->foc_sat_iq : 0.0;
 	motor->p_sat_id_inv = fabsf(conf_now->foc_sat_id) > 0.01 ? 1.0 / conf_now->foc_sat_id : 0.0;
 	motor->p_sat_ix_inv = fabsf(conf_now->foc_sat_ix) > 0.01 ? 1.0 / conf_now->foc_sat_ix : 0.0;
-	motor->p_sat_cross = motor->p_lq > 1e-12 ? motor->p_sat_ix_inv / (4.0 * motor->p_lq) : 0.0;
+	motor->p_sat_ixx_inv2 = fabsf(conf_now->foc_sat_ixx) > 0.01 ? 1.0 / SQ(conf_now->foc_sat_ixx) : 0.0;
+	motor->p_sat_cross = motor->p_lq > 1e-12 ? 0.25 / motor->p_lq : 0.0;
 	motor->p_cc_l_inv = (conf_now->foc_sat_comp_mode & SAT_COMP_CC_KP) && conf_now->foc_motor_l > 1e-9 &&
 			motor->p_ld > 1e-9 ? 1.0 / conf_now->foc_motor_l : 0.0;
 	motor->p_flux_linkage_inv = 1.0 / conf_now->foc_motor_flux_linkage;

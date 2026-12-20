@@ -397,6 +397,9 @@
 #ifndef MCCONF_FOC_SAT_IX
 #define MCCONF_FOC_SAT_IX				0.0		// Saturation model cross saturation current, 0 is off
 #endif
+#ifndef MCCONF_FOC_SAT_IXX
+#define MCCONF_FOC_SAT_IXX				0.0		// Saturation model quadratic cross saturation current, 0 is off
+#endif
 #ifndef MCCONF_FOC_SAT_IK
 #define MCCONF_FOC_SAT_IK				0.0		// Saturation model knee current, 0 is off
 #endif

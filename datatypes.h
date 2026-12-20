@@ -392,10 +392,10 @@ typedef enum {
 	S_PID_SPEED_SRC_FASTER,
 } S_PID_SPEED_SRC;
 
-// Bits of foc_sat_comp_mode, what uses the saturation model of foc_sat_iq, foc_sat_ik, foc_sat_id and
-// foc_sat_ix, see foc_sat_update. 0 is no saturation compensation.
+// Bits of foc_sat_comp_mode, what uses the saturation model of foc_sat_iq, foc_sat_ik, foc_sat_id,
+// foc_sat_ix and foc_sat_ixx, see foc_sat_update. 0 is no saturation compensation.
 #define SAT_COMP_OBSERVER			(1 << 0) // The observer uses Lq and the active flux of the model
-#define SAT_COMP_MTPA				(1 << 1) // MTPA uses Lq - Ld of the model
+#define SAT_COMP_MTPA				(1 << 1) // MTPA at the maximum torque of the model
 #define SAT_COMP_DECOUPLING			(1 << 2) // The current controller decoupling uses the flux of the model
 #define SAT_COMP_CC_KP				(1 << 3) // Kp of each current controller axis from its incremental inductance
 
@@ -500,6 +500,7 @@ typedef struct {
 	float foc_sat_iq; // q axis saturation current in A, Lq halves at |iq| = foc_sat_iq
 	float foc_sat_id; // d axis saturation current in A, Ld halves at id = foc_sat_id
 	float foc_sat_ix; // Cross saturation current in A, Lq halves at id = foc_sat_ix
+	float foc_sat_ixx; // Quadratic cross saturation current in A, Lq halves at |id| = foc_sat_ixx
 	float foc_sat_ik; // Knee current in A, below which Lq stays nearly flat with iq
 	float foc_temp_comp_base_temp;
 	float foc_current_filter_const;

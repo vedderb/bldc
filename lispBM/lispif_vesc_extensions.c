@@ -237,6 +237,7 @@ typedef struct {
 	lbm_uint foc_sat_iq;
 	lbm_uint foc_sat_id;
 	lbm_uint foc_sat_ix;
+	lbm_uint foc_sat_ixx;
 	lbm_uint foc_sat_ik;
 	lbm_uint m_invert_direction;
 	lbm_uint m_out_aux_mode;
@@ -667,6 +668,8 @@ static bool compare_symbol(lbm_uint sym, lbm_uint *comp) {
 			lbm_add_symbol_const("foc-sat-id", comp);
 		} else if (comp == &syms_vesc.foc_sat_ix) {
 			lbm_add_symbol_const("foc-sat-ix", comp);
+		} else if (comp == &syms_vesc.foc_sat_ixx) {
+			lbm_add_symbol_const("foc-sat-ixx", comp);
 		} else if (comp == &syms_vesc.foc_sat_ik) {
 			lbm_add_symbol_const("foc-sat-ik", comp);
 		} else if (comp == &syms_vesc.m_invert_direction) {
@@ -2040,6 +2043,18 @@ static lbm_value ext_foc_openloop_phase(lbm_value *args, lbm_uint argn) {
 	LBM_CHECK_ARGN_NUMBER(2);
 	timeout_reset();
 	mc_interface_set_openloop_phase(lbm_dec_as_float(args[0]), lbm_dec_as_float(args[1]));
+	return ENC_SYM_TRUE;
+}
+
+static lbm_value ext_foc_set_id_override(lbm_value *args, lbm_uint argn) {
+	LBM_CHECK_ARGN(1);
+	if (lbm_is_symbol_nil(args[0])) {
+		mcpwm_foc_set_id_override(false, 0.0);
+	} else if (lbm_is_number(args[0])) {
+		mcpwm_foc_set_id_override(true, lbm_dec_as_float(args[0]));
+	} else {
+		return ENC_SYM_TERROR;
+	}
 	return ENC_SYM_TRUE;
 }
 
@@ -4057,6 +4072,10 @@ static lbm_value ext_conf_set(lbm_value *args, lbm_uint argn) {
 		changed_mc = 1;
 	} else if (compare_symbol(name, &syms_vesc.foc_sat_ix)) {
 		mcconf->foc_sat_ix = lbm_dec_as_float(args[1]);
+		changed_mc = 1;
+	} else if (compare_symbol(name, &syms_vesc.foc_sat_ixx)) {
+		mcconf->foc_sat_ixx = lbm_dec_as_float(args[1]);
+		changed_mc = 1;
 	} else if (compare_symbol(name, &syms_vesc.foc_sat_ik)) {
 		mcconf->foc_sat_ik = lbm_dec_as_float(args[1]);
 		changed_mc = 1;
@@ -4651,6 +4670,8 @@ static lbm_value ext_conf_get(lbm_value *args, lbm_uint argn) {
 		res = lbm_enc_float(mcconf->foc_sat_id);
 	} else if (compare_symbol(name, &syms_vesc.foc_sat_ix)) {
 		res = lbm_enc_float(mcconf->foc_sat_ix);
+	} else if (compare_symbol(name, &syms_vesc.foc_sat_ixx)) {
+		res = lbm_enc_float(mcconf->foc_sat_ixx);
 	} else if (compare_symbol(name, &syms_vesc.foc_sat_ik)) {
 		res = lbm_enc_float(mcconf->foc_sat_ik);
 	} else if (compare_symbol(name, &syms_vesc.m_invert_direction)) {
@@ -6917,6 +6938,7 @@ void lispif_load_vesc_extensions(bool main_found) {
 		lbm_add_extension("set-pos", ext_set_pos);
 		lbm_add_extension("foc-openloop", ext_foc_openloop);
 		lbm_add_extension("foc-openloop-phase", ext_foc_openloop_phase);
+		lbm_add_extension("foc-set-id-override", ext_foc_set_id_override);
 //		lbm_add_extension("foc-set-fw-override", ext_foc_set_fw_override);
 		lbm_add_extension("set-kill-sw", ext_set_kill_sw);
 

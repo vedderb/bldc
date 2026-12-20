@@ -69,7 +69,8 @@ void buffer_append_uint64(uint8_t* buffer, uint64_t number, int32_t *index) {
 
 
 void buffer_append_float16(uint8_t* buffer, float number, float scale, int32_t *index) {
-    buffer_append_int16(buffer, (int16_t)(number * scale), index);
+    // Rounded as VESC Tool does, so that a value read back and stored again keeps its step
+    buffer_append_int16(buffer, (int16_t)roundf(number * scale), index);
 }
 
 void buffer_append_float32(uint8_t* buffer, float number, float scale, int32_t *index) {

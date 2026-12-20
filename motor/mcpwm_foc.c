@@ -3728,22 +3728,41 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			id_set_tmp = motor_now->m_id_override;
 		} else if (conf_now->foc_mtpa_mode != MTPA_MODE_OFF && (ld_lq_diff != 0.0 || sat_mtpa) &&
 				control_mode != CONTROL_MODE_OPENLOOP_PHASE) {
-			const float lambda = conf_now->foc_motor_flux_linkage;
+			// The maximum torque along the current circle is where
+			// (Lq - Ldd) * iq^2 + (Ld - Lqq) * id^2 + 2 * Ldq * id * iq + (lambda - psi_x) * id = 0,
+			// with the apparent and incremental inductances of the saturation model at the measured
+			// currents with SAT_COMP_MTPA, see foc_sat_update, and else with Lq - Ld = ld_lq_diff and
+			// no saturation. It is solved for id at the total current with iq^2 = i^2 - id^2, so that
+			// the measured currents only set the inductances. Solved at the measured iq it settles
+			// through the currents, and that only converges below 45 degrees, where strongly saturated
+			// motors have their MTPA above 50 degrees at peak current. The total current is at most the
+			// measured one, and zero until the measured iq has the sign of the target, so that a torque
+			// reversal passes through zero current. Holding the d axis current through it raises the
+			// current peak.
+			const float i_meas_sq = SQ(state_now->id_filter) + SQ(state_now->iq_filter);
+			const float i_sq = iq_set_tmp * state_now->iq_filter > 0.0 ? MIN(SQ(iq_set_tmp), i_meas_sq) : 0.0;
+			float a = ld_lq_diff;
+			float b = ld_lq_diff;
+			float lambda = conf_now->foc_motor_flux_linkage;
+			if (sat_mtpa) {
+				a = motor_now->m_sat.lq - motor_now->m_sat.ldd;
+				b = motor_now->m_sat.lqq - motor_now->m_sat.ld;
+				lambda += 2.0 * motor_now->m_sat.ldq * state_now->iq_filter - motor_now->m_sat.psi_x;
+			}
 
-			const float iq_ref = utils_min_abs(iq_set_tmp, state_now->iq_filter);
-
-			// With SAT_COMP_MTPA Lq - Ld of the saturation model at the measured currents, see
-			// foc_sat_update, and else ld_lq_diff. The formula is the maximum of a motor without
-			// saturation, and through the measured currents it runs as a fixed point iteration that
-			// settles within a few cycles. That is not the maximum torque of the model, but close to it
-			// in torque, as the torque is flat around the maximum.
-			const float l_diff = sat_mtpa ? motor_now->m_sat.lq - motor_now->m_sat.ld : ld_lq_diff;
-
-			// (lambda - sqrt(lambda^2 + 8 * l_diff^2 * iq^2)) / (4 * l_diff), rearranged without the
-			// cancellation and the division by l_diff, so that id goes to zero with l_diff, and becomes
-			// positive when Lq has saturated below Ld.
-			const float root_sum = lambda + sqrtf(SQ(lambda) + 8.0 * SQ(l_diff * iq_ref));
-			id_set_tmp = root_sum > 1e-9 ? -2.0 * l_diff * SQ(iq_ref) / root_sum : 0.0;
+			// (lambda - sqrt(lambda^2 + 4 * a * (a + b) * i^2)) / (2 * (a + b)), rearranged without the
+			// cancellation and the division by a + b, so that id goes to zero with a, and becomes positive
+			// when Lq has saturated below Ld. The term under the root is negative only far beyond the
+			// measured currents.
+			const float root_sq = SQ(lambda) + 4.0 * a * (a + b) * i_sq;
+			const float root_sum = lambda + sqrtf(root_sq > 0.0 ? root_sq : 0.0);
+			id_set_tmp = root_sum > 1e-9 ? -2.0 * a * i_sq / root_sum : 0.0;
+			// Beyond the measured currents the model can ask for nearly all of the current on the d axis,
+			// which leaves little torque. 0.9 of the current is 64 degrees from the q axis, above the MTPA
+			// angle of strongly saturated motors at their peak current.
+			if (SQ(id_set_tmp) > 0.81 * i_sq) {
+				id_set_tmp = SIGN(id_set_tmp) * 0.9 * sqrtf(i_sq);
+			}
 			iq_set_tmp = SIGN(iq_set_tmp) * sqrtf(SQ(iq_set_tmp) - SQ(id_set_tmp));
 		}
 

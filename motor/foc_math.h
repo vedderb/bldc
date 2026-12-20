@@ -151,9 +151,10 @@ typedef struct {
 	float ld; // The change of psi_d with id around the flux linkage, without the cross term
 	float psi_x; // The drop of psi_d with iq from cross saturation
 	float lambda; // The active flux psi_d - lq * id, the flux linkage that the observer sees with lq
-	// The incremental inductances, that the current controllers see
+	// The incremental inductances, that the current controllers see, and for MTPA
 	float lqq; // d psi_q / d iq
 	float ldd; // d psi_d / d id
+	float ldq; // d psi_q / d id, which by reciprocity is d psi_d / d iq
 } foc_sat_state_t;
 
 typedef struct {
@@ -298,7 +299,8 @@ typedef struct {
 	float p_sat_iq_inv; // 1.0 / foc_sat_iq, 0 when off
 	float p_sat_id_inv; // 1.0 / foc_sat_id, 0 when off
 	float p_sat_ix_inv; // 1.0 / foc_sat_ix, 0 when off
-	float p_sat_cross; // p_sat_ix_inv / (4 * p_lq), for the drop of psi_d with iq
+	float p_sat_ixx_inv2; // 1.0 / foc_sat_ixx^2, 0 when off
+	float p_sat_cross; // 1.0 / (4 * p_lq), for the drop of psi_d with iq
 	float p_cc_l_inv; // 1.0 / foc_motor_l with SAT_COMP_CC_KP, else 0
 	float p_flux_linkage_inv; // 1.0 / foc_motor_flux_linkage
 	float p_1dof_mtpv_k; // (p_lq - p_ld) / (foc_motor_flux_linkage * p_lq), 0 without saliency
@@ -506,19 +508,21 @@ static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_stat
  * of foc_sat_comp_mode is set from the saturation model of the configuration, and each bit selects
  * what uses it, see SAT_COMP_OBSERVER and the others:
  *
- * Lq    = Lq0 / (1 + (sqrt(iq^2 + Ik^2) - Ik) / foc_sat_iq + id / foc_sat_ix)
+ * Lq    = Lq0 / (1 + (sqrt(iq^2 + Ik^2) - Ik) / foc_sat_iq + id / foc_sat_ix + (id / foc_sat_ixx)^2)
  * Ld    = Ld0 / (1 + id / foc_sat_id)
  * psi_q = Lq * iq
- * psi_d = lambda + Ld * id - psi_q * (psi_q + Lq0 * iq) / (4 * Lq0 * foc_sat_ix)
+ * psi_d = lambda + Ld * id - psi_q * (psi_q + Lq0 * iq) * (1 / foc_sat_ix + 2 * id / foc_sat_ixx^2) / (4 * Lq0)
  *
  * Lq0 and Ld0 are the inductances at zero current, from foc_motor_l and foc_motor_ld_lq_diff,
  * and each saturation current is 0 when off. Ik is the knee current foc_sat_ik: below it Lq
  * stays nearly flat, and above it 1 / Lq grows about linearly with |iq|, which many motors
  * follow better than saturation from zero current. With Ik = 0, 1 / Lq grows linearly with |iq|
  * from zero. Ik should be below foc_sat_iq, as otherwise d psi_q / d iq becomes negative at high
- * current. 1 / Lq grows linearly with id, and as the flux is reciprocal, d psi_d / d iq =
- * d psi_q / d id, that cross term of Lq sets the drop of psi_d with iq. The exact integral of that has a log, which the last term is within 4 % of
- * until Lq has halved. The denominators are limited, as beyond the measured currents they can
+ * current. 1 / Lq grows linearly with id, and with id^2, as on motors where id of either sign
+ * saturates the iron of the q axis. As the flux is reciprocal, d psi_d / d iq = d psi_q / d id,
+ * the change of those cross terms of Lq with id sets the drop of psi_d with iq, which with the
+ * id^2 term also makes Ld fall with iq. The exact integral of that has a log, which the last term
+ * is within 4 % of until Lq has halved. The denominators are limited, as beyond the measured currents they can
  * reach zero, and where they are the inductance is constant. The Standstill Saturation package
  * measures the parameters.
  *
@@ -538,7 +542,10 @@ static inline __attribute__((always_inline)) void foc_sat_update(motor_all_state
 		// Below 1 mA the knee is off, so that iq_knee stays well above zero with it
 		const float ik = conf_now->foc_sat_ik > 1e-3 ? conf_now->foc_sat_ik : 0.0;
 		const float iq_knee = ik > 0.0 ? sqrtf(SQ(iq) + SQ(ik)) : fabsf(iq);
-		const float den_q = 1.0 + (iq_knee - ik) * motor->p_sat_iq_inv + id * motor->p_sat_ix_inv;
+		// The id terms of den_q are id * x_id, and their change with id is cross
+		const float x_id = motor->p_sat_ix_inv + id * motor->p_sat_ixx_inv2;
+		const float cross = x_id + id * motor->p_sat_ixx_inv2;
+		const float den_q = 1.0 + (iq_knee - ik) * motor->p_sat_iq_inv + id * x_id;
 		const float den_d = 1.0 + id * motor->p_sat_id_inv;
 		// The limits are compared directly, as fmaxf is a function call that takes as long as several
 		// divisions. A NaN gives the limit, as with fmaxf.
@@ -558,7 +565,8 @@ static inline __attribute__((always_inline)) void foc_sat_update(motor_all_state
 
 		const float lq = motor->p_lq * den_q_inv;
 		const float ld = motor->p_ld * den_d_inv;
-		const float psi_x = SQ(iq) * lq * (lq + motor->p_lq) * motor->p_sat_cross;
+		const float psi_x_unit = SQ(iq) * lq * (lq + motor->p_lq) * motor->p_sat_cross;
+		const float psi_x = psi_x_unit * cross;
 		const float lambda = conf_now->foc_motor_flux_linkage;
 		const float lambda_act = lambda + (ld - lq) * id - psi_x;
 		const float lambda_min = 0.1 * lambda;
@@ -568,15 +576,17 @@ static inline __attribute__((always_inline)) void foc_sat_update(motor_all_state
 		sat->psi_x = psi_x;
 		sat->lambda = lambda_act > lambda_min ? lambda_act : lambda_min;
 
-		// d psi_q / d iq = Lq * (1 + id / foc_sat_ix - Ik * (iq_knee - Ik) / (iq_knee * foc_sat_iq)) / den_q,
-		// d (Ld * id) / d id = Ld / den_d, and d Lq / d id = -Lq * p_sat_ix_inv / den_q for the change
-		// of psi_x with id
+		// d psi_q / d iq = Lq * (1 + id * x_id - Ik * (iq_knee - Ik) / (iq_knee * foc_sat_iq)) / den_q,
+		// d (Ld * id) / d id = Ld / den_d, and psi_x changes with id through d Lq / d id =
+		// -Lq * cross / den_q and through d cross / d id = 2 * p_sat_ixx_inv2
 		const bool q_lin = den_q > 0.5;
 		const float knee = ik * (iq_knee - ik) * motor->p_sat_iq_inv * iq_knee_inv;
-		const float dlq_did = q_lin ? -lq * motor->p_sat_ix_inv * den_q_inv : 0.0;
-		sat->lqq = q_lin ? lq * (1.0 + id * motor->p_sat_ix_inv - knee) * den_q_inv : lq;
+		const float dlq_did = q_lin ? -lq * cross * den_q_inv : 0.0;
+		sat->lqq = q_lin ? lq * (1.0 + id * x_id - knee) * den_q_inv : lq;
 		sat->ldd = (den_d > 0.5 ? ld * den_d_inv : ld) -
-				SQ(iq) * (2.0 * lq + motor->p_lq) * motor->p_sat_cross * dlq_did;
+				SQ(iq) * (2.0 * lq + motor->p_lq) * motor->p_sat_cross * cross * dlq_did -
+				2.0 * motor->p_sat_ixx_inv2 * psi_x_unit;
+		sat->ldq = iq * dlq_did;
 	} else {
 		sat->lq = motor->p_lq;
 		sat->ld = motor->p_ld;
@@ -584,6 +594,7 @@ static inline __attribute__((always_inline)) void foc_sat_update(motor_all_state
 		sat->lambda = conf_now->foc_motor_flux_linkage;
 		sat->lqq = motor->p_lq;
 		sat->ldd = motor->p_ld;
+		sat->ldq = 0.0;
 	}
 }
 
@@ -625,6 +636,13 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 	const float R_ia = R * i_alpha;
 	const float R_ib = R * i_beta;
 	const float gamma_half = motor->m_gamma_now * 0.5;
+	const float lambda_conf = conf_now->foc_motor_flux_linkage;
+
+	// lambda_est of the observers with lambda compensation is the flux linkage, and with
+	// SAT_COMP_OBSERVER the change of the active flux with the current is added from the model.
+	// Otherwise lambda_est has to follow the active flux, and on a salient motor the lag of it
+	// lets a small angle error grow.
+	const float lambda_act_diff = lambda - lambda_conf;
 
 	// Work on local copies of the state so that it can stay in registers
 	float x1 = state->x1;
@@ -669,12 +687,13 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 		x2 += (v_beta - R_ib) * dt - (L_ib - state->l_ib_last);
 
 		if (conf_now->foc_observer_type == FOC_OBSERVER_MXLEMMING_LAMBDA_COMP) {
-			float err = SQ(state->lambda_est) - (SQ(x1) + SQ(x2));
-			state->lambda_est += 0.1 * gamma_half * state->lambda_est * -err * dt;
-			utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
+			const float lambda_act = state->lambda_est + lambda_act_diff;
+			float err = SQ(lambda_act) - (SQ(x1) + SQ(x2));
+			state->lambda_est += 0.1 * gamma_half * lambda_act * -err * dt;
+			utils_truncate_number(&(state->lambda_est), lambda_conf * 0.3, lambda_conf * 2.5);
 
-			utils_truncate_number_abs(&x1, state->lambda_est);
-			utils_truncate_number_abs(&x2, state->lambda_est);
+			utils_truncate_number_abs(&x1, state->lambda_est + lambda_act_diff);
+			utils_truncate_number_abs(&x2, state->lambda_est + lambda_act_diff);
 		} else {
 			utils_truncate_number_abs(&x1, lambda);
 			utils_truncate_number_abs(&x2, lambda);
@@ -686,14 +705,15 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 		break;
 
 	case FOC_OBSERVER_ORTEGA_LAMBDA_COMP: {
-		float err = SQ(state->lambda_est) - (SQ(x1 - L_ia) + SQ(x2 - L_ib));
+		const float lambda_act = state->lambda_est + lambda_act_diff;
+		float err = SQ(lambda_act) - (SQ(x1 - L_ia) + SQ(x2 - L_ib));
 
 		// FLux linkage observer. See:
 		// https://cas.mines-paristech.fr/~praly/Telechargement/Conferences/2017_IFAC_Bernard-Praly.pdf
-		state->lambda_est += 0.2 * gamma_half * state->lambda_est * -err * dt;
+		state->lambda_est += 0.2 * gamma_half * lambda_act * -err * dt;
 
 		// Clamp the observed flux linkage (not sure if this is needed)
-		utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
+		utils_truncate_number(&(state->lambda_est), lambda_conf * 0.3, lambda_conf * 2.5);
 
 		if (err > 0.0) {
 			err = 0.0;
@@ -718,14 +738,16 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 		float lambda_limit = lambda;
 
 		if (conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
-			ema_step(&state->lambda_est, sqrtf(mag_sq), 0.1 * gamma_half * dt * SQ(state->lambda_est));
-			utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
-			lambda_limit = state->lambda_est;
+			const float lambda_act = state->lambda_est + lambda_act_diff;
+			ema_step(&state->lambda_est, sqrtf(mag_sq) - lambda_act_diff, 0.1 * gamma_half * dt * SQ(lambda_act));
+			utils_truncate_number(&(state->lambda_est), lambda_conf * 0.3, lambda_conf * 2.5);
+			lambda_limit = state->lambda_est + lambda_act_diff;
 		} else if (conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP) {
-			float err = SQ(state->lambda_est) - mag_sq;
-			state->lambda_est += 0.2 * gamma_half * state->lambda_est * -err * dt;
-			utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
-			lambda_limit = state->lambda_est;
+			const float lambda_act = state->lambda_est + lambda_act_diff;
+			float err = SQ(lambda_act) - mag_sq;
+			state->lambda_est += 0.2 * gamma_half * lambda_act * -err * dt;
+			utils_truncate_number(&(state->lambda_est), lambda_conf * 0.3, lambda_conf * 2.5);
+			lambda_limit = state->lambda_est + lambda_act_diff;
 		}
 
 		if (mag_sq > SQ(lambda_limit)) {
