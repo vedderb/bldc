@@ -4360,6 +4360,10 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			id_set_tmp = motor_now->m_id_override;
 		} else if (UTILS_UNLIKELY(conf_now->foc_mtpa_mode != MTPA_MODE_OFF &&
 				(conf_now->foc_motor_ld_lq_diff != 0.0 || sat_mtpa) &&
+#ifdef HFI_SAT_FOC
+				// LC-HFI sets the d current while it injects. MTPA would only take q current away.
+				!sat_now->injecting &&
+#endif
 				motor_now->m_control_mode != CONTROL_MODE_OPENLOOP_PHASE)) {
 			// Compute tachometer step before VSQRT #1 so its integer clamp/compare hides behind it.
 			int tacho_step = (int)((phase_wrapped + fk->pi) *
