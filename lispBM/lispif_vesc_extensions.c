@@ -233,6 +233,11 @@ typedef struct {
 	lbm_uint foc_1dof_mode;
 	lbm_uint foc_1dof_angle_margin;
 	lbm_uint foc_1dof_damping;
+	lbm_uint foc_sat_comp_mode;
+	lbm_uint foc_sat_iq;
+	lbm_uint foc_sat_id;
+	lbm_uint foc_sat_ix;
+	lbm_uint foc_sat_ik;
 	lbm_uint m_invert_direction;
 	lbm_uint m_out_aux_mode;
 	lbm_uint m_motor_temp_sens_type;
@@ -654,6 +659,16 @@ static bool compare_symbol(lbm_uint sym, lbm_uint *comp) {
 			lbm_add_symbol_const("foc-1dof-angle-margin", comp);
 		} else if (comp == &syms_vesc.foc_1dof_damping) {
 			lbm_add_symbol_const("foc-1dof-damping", comp);
+		} else if (comp == &syms_vesc.foc_sat_comp_mode) {
+			lbm_add_symbol_const("foc-sat-comp-mode", comp);
+		} else if (comp == &syms_vesc.foc_sat_iq) {
+			lbm_add_symbol_const("foc-sat-iq", comp);
+		} else if (comp == &syms_vesc.foc_sat_id) {
+			lbm_add_symbol_const("foc-sat-id", comp);
+		} else if (comp == &syms_vesc.foc_sat_ix) {
+			lbm_add_symbol_const("foc-sat-ix", comp);
+		} else if (comp == &syms_vesc.foc_sat_ik) {
+			lbm_add_symbol_const("foc-sat-ik", comp);
 		} else if (comp == &syms_vesc.m_invert_direction) {
 			lbm_add_symbol_const("m-invert-direction", comp);
 		} else if (comp == &syms_vesc.m_out_aux_mode) {
@@ -4031,6 +4046,20 @@ static lbm_value ext_conf_set(lbm_value *args, lbm_uint argn) {
 	} else if (compare_symbol(name, &syms_vesc.foc_1dof_damping)) {
 		mcconf->foc_1dof_damping = lbm_dec_as_float(args[1]);
 		changed_mc = 1;
+	} else if (compare_symbol(name, &syms_vesc.foc_sat_comp_mode)) {
+		mcconf->foc_sat_comp_mode = lbm_dec_as_i32(args[1]);
+		changed_mc = 1;
+	} else if (compare_symbol(name, &syms_vesc.foc_sat_iq)) {
+		mcconf->foc_sat_iq = lbm_dec_as_float(args[1]);
+		changed_mc = 1;
+	} else if (compare_symbol(name, &syms_vesc.foc_sat_id)) {
+		mcconf->foc_sat_id = lbm_dec_as_float(args[1]);
+		changed_mc = 1;
+	} else if (compare_symbol(name, &syms_vesc.foc_sat_ix)) {
+		mcconf->foc_sat_ix = lbm_dec_as_float(args[1]);
+	} else if (compare_symbol(name, &syms_vesc.foc_sat_ik)) {
+		mcconf->foc_sat_ik = lbm_dec_as_float(args[1]);
+		changed_mc = 1;
 	} else if (compare_symbol(name, &syms_vesc.controller_id)) {
 		appconf->controller_id = lbm_dec_as_i32(args[1]);
 		changed_app = 1;
@@ -4614,6 +4643,16 @@ static lbm_value ext_conf_get(lbm_value *args, lbm_uint argn) {
 		res = lbm_enc_float(mcconf->foc_1dof_angle_margin);
 	} else if (compare_symbol(name, &syms_vesc.foc_1dof_damping)) {
 		res = lbm_enc_float(mcconf->foc_1dof_damping);
+	} else if (compare_symbol(name, &syms_vesc.foc_sat_comp_mode)) {
+		res = lbm_enc_i(mcconf->foc_sat_comp_mode);
+	} else if (compare_symbol(name, &syms_vesc.foc_sat_iq)) {
+		res = lbm_enc_float(mcconf->foc_sat_iq);
+	} else if (compare_symbol(name, &syms_vesc.foc_sat_id)) {
+		res = lbm_enc_float(mcconf->foc_sat_id);
+	} else if (compare_symbol(name, &syms_vesc.foc_sat_ix)) {
+		res = lbm_enc_float(mcconf->foc_sat_ix);
+	} else if (compare_symbol(name, &syms_vesc.foc_sat_ik)) {
+		res = lbm_enc_float(mcconf->foc_sat_ik);
 	} else if (compare_symbol(name, &syms_vesc.m_invert_direction)) {
 		res = lbm_enc_i(mcconf->m_invert_direction);
 	} else if (compare_symbol(name, &syms_vesc.m_out_aux_mode)) {

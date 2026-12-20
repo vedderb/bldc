@@ -282,12 +282,6 @@
 // Current Sample Mode
 #define MCCONF_FOC_CURRENT_SAMPLE_MODE 1
 
-// Saturation Compensation Mode
-#define MCCONF_FOC_SAT_COMP_MODE 2
-
-// Saturation Compensation Factor
-#define MCCONF_FOC_SAT_COMP 0
-
 // Temp Comp
 #define MCCONF_FOC_TEMP_COMP 0
 

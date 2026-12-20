@@ -273,9 +273,6 @@
 // High Current Sampling Mode
 #define MCCONF_FOC_SAMPLE_HIGH_CURRENT 0
 
-// Stator Saturation Compensation
-#define MCCONF_FOC_SAT_COMP 0.2
-
 // Temp Comp
 #define MCCONF_FOC_TEMP_COMP 1
 

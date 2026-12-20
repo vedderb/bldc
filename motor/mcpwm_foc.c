@@ -1678,11 +1678,14 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 	float inverted_old = motor->m_conf->foc_encoder_inverted;
 	float ratio_old = motor->m_conf->foc_encoder_ratio;
 	float ldiff_old = motor->m_conf->foc_motor_ld_lq_diff;
+	uint8_t sat_comp_mode_old = motor->m_conf->foc_sat_comp_mode;
 
 	motor->m_conf->foc_encoder_offset = 0.0;
 	motor->m_conf->foc_encoder_inverted = false;
 	motor->m_conf->foc_encoder_ratio = 1.0;
+	// No MTPA, which also runs with the saturation model
 	motor->m_conf->foc_motor_ld_lq_diff = 0.0;
+	motor->m_conf->foc_sat_comp_mode = 0;
 
 	// Find index
 	int cnt = 0;
@@ -1903,6 +1906,7 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 	motor->m_conf->foc_encoder_offset = offset_old;
 	motor->m_conf->foc_encoder_ratio = ratio_old;
 	motor->m_conf->foc_motor_ld_lq_diff = ldiff_old;
+	motor->m_conf->foc_sat_comp_mode = sat_comp_mode_old;
 
 	// Enable timeout
 	timeout_configure(tout, tout_c, tout_ksw);
@@ -3616,6 +3620,9 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 		FOC_PROFILE_LINE_FINE();
 
+		// The inductances and the flux at the present currents
+		foc_sat_update(motor_now, state_now->id_filter, state_now->iq_filter);
+
 		// Set motor phase
 		{
 			if (!motor_now->m_phase_override) {
@@ -3700,16 +3707,28 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		FOC_PROFILE_LINE_FINE();
 
 		// Apply MTPA. See: https://github.com/vedderb/bldc/pull/179
+		const bool sat_mtpa = conf_now->foc_sat_comp_mode & SAT_COMP_MTPA;
 		const float ld_lq_diff = conf_now->foc_motor_ld_lq_diff;
 		if (motor_now->m_id_override_en) {
 			id_set_tmp = motor_now->m_id_override;
-		} else if (conf_now->foc_mtpa_mode != MTPA_MODE_OFF && ld_lq_diff != 0.0 &&
+		} else if (conf_now->foc_mtpa_mode != MTPA_MODE_OFF && (ld_lq_diff != 0.0 || sat_mtpa) &&
 				control_mode != CONTROL_MODE_OPENLOOP_PHASE) {
 			const float lambda = conf_now->foc_motor_flux_linkage;
 
 			const float iq_ref = utils_min_abs(iq_set_tmp, state_now->iq_filter);
 
-			id_set_tmp = (lambda - sqrtf(SQ(lambda) + 8.0 * SQ(ld_lq_diff * iq_ref))) / (4.0 * ld_lq_diff);
+			// With SAT_COMP_MTPA Lq - Ld of the saturation model at the measured currents, see
+			// foc_sat_update, and else ld_lq_diff. The formula is the maximum of a motor without
+			// saturation, and through the measured currents it runs as a fixed point iteration that
+			// settles within a few cycles. That is not the maximum torque of the model, but close to it
+			// in torque, as the torque is flat around the maximum.
+			const float l_diff = sat_mtpa ? motor_now->m_sat.lq - motor_now->m_sat.ld : ld_lq_diff;
+
+			// (lambda - sqrt(lambda^2 + 8 * l_diff^2 * iq^2)) / (4 * l_diff), rearranged without the
+			// cancellation and the division by l_diff, so that id goes to zero with l_diff, and becomes
+			// positive when Lq has saturated below Ld.
+			const float root_sum = lambda + sqrtf(SQ(lambda) + 8.0 * SQ(l_diff * iq_ref));
+			id_set_tmp = root_sum > 1e-9 ? -2.0 * l_diff * SQ(iq_ref) / root_sum : 0.0;
 			iq_set_tmp = SIGN(iq_set_tmp) * sqrtf(SQ(iq_set_tmp) - SQ(id_set_tmp));
 		}
 
@@ -4485,15 +4504,41 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 	state_m->vd_int += Ierr_d * ki * dt;
 	state_m->vq_int += Ierr_q * ki * dt;
 
-	// Feedback (PI controller). No D action needed because the plant is a first order system (tf = 1/(Ls+R))
-	state_m->vd = state_m->vd_int + Ierr_d * conf_now->foc_current_kp;
-	state_m->vq = state_m->vq_int + Ierr_q * conf_now->foc_current_kp;
+	// Feedback (PI controller). No D action needed because the plant is a first order system (tf = 1/(Ls+R)).
+	// With SAT_COMP_CC_KP Kp of each axis follows its incremental inductance, see foc_sat_update,
+	// over the motor inductance that Kp is tuned for, and Ki stays, so that Ki / Kp follows R / L and the
+	// bandwidth stays. At most Kp at zero current, so that the saturation model beyond the measured
+	// currents cannot raise it, and at least a quarter of that. Compared directly, as fmaxf and fminf
+	// are function calls, and in the order of fminf(fmaxf(l, l_min), l_max), so that a NaN gives the
+	// lower limit.
+	float kp_d = conf_now->foc_current_kp;
+	float kp_q = kp_d;
+	if (motor->p_cc_l_inv > 0.0) {
+		const float kp_per_l = kp_d * motor->p_cc_l_inv;
+		const float ld_min = 0.25 * motor->p_ld;
+		const float lq_min = 0.25 * motor->p_lq;
+		float ldd = motor->m_sat.ldd;
+		float lqq = motor->m_sat.lqq;
+		ldd = ldd > ld_min ? ldd : ld_min;
+		lqq = lqq > lq_min ? lqq : lq_min;
+		ldd = ldd < motor->p_ld ? ldd : motor->p_ld;
+		lqq = lqq < motor->p_lq ? lqq : motor->p_lq;
+		kp_d = ldd * kp_per_l;
+		kp_q = lqq * kp_per_l;
+	}
+	state_m->vd = state_m->vd_int + Ierr_d * kp_d;
+	state_m->vq = state_m->vq_int + Ierr_q * kp_q;
 
 	// Decoupling. Using feedforward this compensates for the fact that the equations of a PMSM
 	// are not really decoupled (the d axis current has impact on q axis voltage and visa-versa):
 	//      Resistance  Inductance   Cross terms   Back-EMF   (see www.mathworks.com/help/physmod/sps/ref/pmsm.html)
 	// vd = Rs*id   +   Ld*did/dt −  ωe*iq*Lq
 	// vq = Rs*iq   +   Lq*diq/dt +  ωe*id*Ld     + ωe*ψm
+	// With SAT_COMP_DECOUPLING Lq and Ld are the apparent inductances of the saturation model at the
+	// present currents, and the cross term of vq has the drop of psi_d with iq, see foc_sat_update.
+	const bool sat_dec = conf_now->foc_sat_comp_mode & SAT_COMP_DECOUPLING;
+	const float dec_lq = sat_dec ? motor->m_sat.lq : motor->p_lq;
+	const float dec_psi_d = sat_dec ? state_m->id * motor->m_sat.ld - motor->m_sat.psi_x : state_m->id * motor->p_ld;
 	float dec_vd = 0.0;
 	float dec_vq = 0.0;
 	float dec_bemf = 0.0;
@@ -4503,8 +4548,8 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 	if (motor->m_control_mode < CONTROL_MODE_HANDBRAKE && conf_now->foc_cc_decoupling != FOC_CC_DECOUPLING_DISABLED) {
 		switch (conf_now->foc_cc_decoupling) {
 		case FOC_CC_DECOUPLING_CROSS:
-			dec_vd = state_m->iq * motor->m_speed_est_fast * motor->p_lq; // m_speed_est_fast is ωe in [rad/s]
-			dec_vq = state_m->id * motor->m_speed_est_fast * motor->p_ld;
+			dec_vd = state_m->iq * motor->m_speed_est_fast * dec_lq; // m_speed_est_fast is ωe in [rad/s]
+			dec_vq = dec_psi_d * motor->m_speed_est_fast;
 			break;
 
 		case FOC_CC_DECOUPLING_BEMF:
@@ -4512,8 +4557,8 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 			break;
 
 		case FOC_CC_DECOUPLING_CROSS_BEMF:
-			dec_vd = state_m->iq * motor->m_speed_est_fast * motor->p_lq;
-			dec_vq = state_m->id * motor->m_speed_est_fast * motor->p_ld;
+			dec_vd = state_m->iq * motor->m_speed_est_fast * dec_lq;
+			dec_vq = dec_psi_d * motor->m_speed_est_fast;
 			dec_bemf = motor->m_speed_est_fast * conf_now->foc_motor_flux_linkage;
 			break;
 
@@ -5236,6 +5281,7 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 	update_valpha_vbeta(motor_now, 0.0, 0.0, 1.5 / state_now->v_bus, false);
 
 	// Run observer
+	foc_sat_update(motor_now, state_now->id_filter, state_now->iq_filter);
 	float phase_shorted = 0.0;
 	foc_observer_update(state_now->v_alpha, state_now->v_beta,
 					state_now->i_alpha, state_now->i_beta,
@@ -5335,7 +5381,10 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 
 		// Field weakening starts from the d axis current of the short when the motor is driven again, as
 		// otherwise the current controllers would remove it at the voltage limit and charge the input.
-		motor_now->m_i_fw_set = fminf(fmaxf(-state_now->id_filter, 0.0), conf_now->foc_fw_current_max);
+		// Compared directly, as fmaxf and fminf are function calls, in their order so that a NaN gives 0.
+		float i_fw = -state_now->id_filter;
+		i_fw = i_fw > 0.0 ? i_fw : 0.0;
+		motor_now->m_i_fw_set = i_fw < conf_now->foc_fw_current_max ? i_fw : conf_now->foc_fw_current_max;
 
 		// Switched off once the line back-EMF is below the input voltage, where the body diodes no
 		// longer rectify. Below that the short only brakes.

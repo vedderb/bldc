@@ -144,6 +144,18 @@ typedef struct {
 	float beta;
 } foc_dt_comp_t;
 
+// The inductances and the flux at the present currents, see foc_sat_update
+typedef struct {
+	// The apparent inductances, for the observer, MTPA and the decoupling
+	float lq; // psi_q / iq
+	float ld; // The change of psi_d with id around the flux linkage, without the cross term
+	float psi_x; // The drop of psi_d with iq from cross saturation
+	float lambda; // The active flux psi_d - lq * id, the flux linkage that the observer sees with lq
+	// The incremental inductances, that the current controllers see
+	float lqq; // d psi_q / d iq
+	float ldd; // d psi_d / d id
+} foc_sat_state_t;
+
 typedef struct {
 	mc_configuration *m_conf;
 	mc_state m_state;
@@ -187,6 +199,7 @@ typedef struct {
 	float m_phase_now_encoder_no_index;
 	float m_enc_ang_deg; // Encoder angle from this control loop iteration
 	observer_state m_observer_state;
+	foc_sat_state_t m_sat; // Updated every control cycle, see foc_sat_update
 	float m_pll_phase;
 	float m_pll_speed;
 	float m_speed_est_fast;
@@ -282,7 +295,11 @@ typedef struct {
 	float p_fw_duty_start; // Duty cycle where field weakening starts, 2.0 when foc_fw_duty_start turns it off
 	float p_fw_duty_span_inv; // 1.0 / (l_max_duty - p_fw_duty_start)
 	float p_hfi_voltage_slope; // Increase of the HFI voltage with the q-axis current in V/A
-	float p_sat_comp_gain; // foc_sat_comp / l_current_max
+	float p_sat_iq_inv; // 1.0 / foc_sat_iq, 0 when off
+	float p_sat_id_inv; // 1.0 / foc_sat_id, 0 when off
+	float p_sat_ix_inv; // 1.0 / foc_sat_ix, 0 when off
+	float p_sat_cross; // p_sat_ix_inv / (4 * p_lq), for the drop of psi_d with iq
+	float p_cc_l_inv; // 1.0 / foc_motor_l with SAT_COMP_CC_KP, else 0
 	float p_flux_linkage_inv; // 1.0 / foc_motor_flux_linkage
 	float p_1dof_mtpv_k; // (p_lq - p_ld) / (foc_motor_flux_linkage * p_lq), 0 without saliency
 
@@ -483,6 +500,93 @@ static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_stat
 	return !(t1 * top >= 1.0 || t2 * top >= 1.0);
 }
 
+/**
+ * Updates the inductances and the flux in motor->m_sat at the currents id and iq, once every
+ * control cycle, for the observer, MTPA, the decoupling and the current controllers. When any bit
+ * of foc_sat_comp_mode is set from the saturation model of the configuration, and each bit selects
+ * what uses it, see SAT_COMP_OBSERVER and the others:
+ *
+ * Lq    = Lq0 / (1 + (sqrt(iq^2 + Ik^2) - Ik) / foc_sat_iq + id / foc_sat_ix)
+ * Ld    = Ld0 / (1 + id / foc_sat_id)
+ * psi_q = Lq * iq
+ * psi_d = lambda + Ld * id - psi_q * (psi_q + Lq0 * iq) / (4 * Lq0 * foc_sat_ix)
+ *
+ * Lq0 and Ld0 are the inductances at zero current, from foc_motor_l and foc_motor_ld_lq_diff,
+ * and each saturation current is 0 when off. Ik is the knee current foc_sat_ik: below it Lq
+ * stays nearly flat, and above it 1 / Lq grows about linearly with |iq|, which many motors
+ * follow better than saturation from zero current. With Ik = 0, 1 / Lq grows linearly with |iq|
+ * from zero. Ik should be below foc_sat_iq, as otherwise d psi_q / d iq becomes negative at high
+ * current. 1 / Lq grows linearly with id, and as the flux is reciprocal, d psi_d / d iq =
+ * d psi_q / d id, that cross term of Lq sets the drop of psi_d with iq. The exact integral of that has a log, which the last term is within 4 % of
+ * until Lq has halved. The denominators are limited, as beyond the measured currents they can
+ * reach zero, and where they are the inductance is constant. The Standstill Saturation package
+ * measures the parameters.
+ *
+ * With Lq as the inductance of the observer its angle is on the rotor d axis, also with saliency
+ * and saturation, and the flux linkage that it sees is the active flux psi_d - Lq * id. That is
+ * kept positive, as the observers limit and check their flux with it. The current controllers
+ * see the incremental inductances, the change of the flux with the current, which with
+ * saturation fall faster than the apparent ones.
+ *
+ * Without the model the inductances are those of the configuration at all currents.
+ */
+static inline __attribute__((always_inline)) void foc_sat_update(motor_all_state_t *motor, float id, float iq) {
+	const mc_configuration *conf_now = motor->m_conf;
+	foc_sat_state_t *sat = &motor->m_sat;
+
+	if (conf_now->foc_sat_comp_mode != 0) {
+		// Below 1 mA the knee is off, so that iq_knee stays well above zero with it
+		const float ik = conf_now->foc_sat_ik > 1e-3 ? conf_now->foc_sat_ik : 0.0;
+		const float iq_knee = ik > 0.0 ? sqrtf(SQ(iq) + SQ(ik)) : fabsf(iq);
+		const float den_q = 1.0 + (iq_knee - ik) * motor->p_sat_iq_inv + id * motor->p_sat_ix_inv;
+		const float den_d = 1.0 + id * motor->p_sat_id_inv;
+		// The limits are compared directly, as fmaxf is a function call that takes as long as several
+		// divisions. A NaN gives the limit, as with fmaxf.
+		const float den_q_lim = den_q > 0.5 ? den_q : 0.5;
+		const float den_d_lim = den_d > 0.5 ? den_d : 0.5;
+
+		// The reciprocals of den_q_lim, den_d_lim and iq_knee from one division, as each one takes as
+		// long as several multiplications. iq_knee is only needed with the knee, and is 1 in the
+		// product without it, as it can be zero then.
+		const float knee_div = ik > 0.0 ? iq_knee : 1.0;
+		const float den_qd = den_q_lim * den_d_lim;
+		const float inv_all = 1.0 / (den_qd * knee_div);
+		const float inv_den_qd = inv_all * knee_div;
+		const float den_q_inv = inv_den_qd * den_d_lim;
+		const float den_d_inv = inv_den_qd * den_q_lim;
+		const float iq_knee_inv = inv_all * den_qd;
+
+		const float lq = motor->p_lq * den_q_inv;
+		const float ld = motor->p_ld * den_d_inv;
+		const float psi_x = SQ(iq) * lq * (lq + motor->p_lq) * motor->p_sat_cross;
+		const float lambda = conf_now->foc_motor_flux_linkage;
+		const float lambda_act = lambda + (ld - lq) * id - psi_x;
+		const float lambda_min = 0.1 * lambda;
+
+		sat->lq = lq;
+		sat->ld = ld;
+		sat->psi_x = psi_x;
+		sat->lambda = lambda_act > lambda_min ? lambda_act : lambda_min;
+
+		// d psi_q / d iq = Lq * (1 + id / foc_sat_ix - Ik * (iq_knee - Ik) / (iq_knee * foc_sat_iq)) / den_q,
+		// d (Ld * id) / d id = Ld / den_d, and d Lq / d id = -Lq * p_sat_ix_inv / den_q for the change
+		// of psi_x with id
+		const bool q_lin = den_q > 0.5;
+		const float knee = ik * (iq_knee - ik) * motor->p_sat_iq_inv * iq_knee_inv;
+		const float dlq_did = q_lin ? -lq * motor->p_sat_ix_inv * den_q_inv : 0.0;
+		sat->lqq = q_lin ? lq * (1.0 + id * motor->p_sat_ix_inv - knee) * den_q_inv : lq;
+		sat->ldd = (den_d > 0.5 ? ld * den_d_inv : ld) -
+				SQ(iq) * (2.0 * lq + motor->p_lq) * motor->p_sat_cross * dlq_did;
+	} else {
+		sat->lq = motor->p_lq;
+		sat->ld = motor->p_ld;
+		sat->psi_x = 0.0;
+		sat->lambda = conf_now->foc_motor_flux_linkage;
+		sat->lqq = motor->p_lq;
+		sat->ldd = motor->p_ld;
+	}
+}
+
 // See http://cas.ensmp.fr/~praly/Telechargement/Journaux/2010-IEEE_TPEL-Lee-Hong-Nam-Ortega-Praly-Astolfi.pdf
 //
 // This one is not small, so the compiler has to be told to inline it. Otherwise it
@@ -496,40 +600,6 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 	float L = conf_now->foc_motor_l;
 	float lambda = conf_now->foc_motor_flux_linkage;
 
-	// Saturation compensation
-	switch(conf_now->foc_sat_comp_mode) {
-	case SAT_COMP_LAMBDA:
-		// Here we assume that the inductance drops by the same amount as the flux linkage. I have
-		// no idea if this is a valid or even a reasonable assumption.
-		if (conf_now->foc_observer_type >= FOC_OBSERVER_ORTEGA_LAMBDA_COMP ||
-				conf_now->foc_observer_type >= FOC_OBSERVER_MXLEMMING_LAMBDA_COMP ||
-				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP ||
-				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
-			L = L * state->lambda_est * motor->p_flux_linkage_inv;
-		}
-		break;
-
-	case SAT_COMP_FACTOR: {
-		const float comp_fact = motor->m_motor_state.i_abs_filter * motor->p_sat_comp_gain;
-		L -= L * comp_fact;
-		lambda -= lambda * comp_fact;
-	} break;
-
-	case SAT_COMP_LAMBDA_AND_FACTOR: {
-		if (conf_now->foc_observer_type >= FOC_OBSERVER_ORTEGA_LAMBDA_COMP ||
-				conf_now->foc_observer_type >= FOC_OBSERVER_MXLEMMING_LAMBDA_COMP ||
-				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP ||
-				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
-			L = L * state->lambda_est * motor->p_flux_linkage_inv;
-		}
-		const float comp_fact = motor->m_motor_state.i_abs_filter * motor->p_sat_comp_gain;
-		L -= L * comp_fact;
-	} break;
-
-	default:
-		break;
-	}
-
 	// Temperature compensation
 	if (conf_now->foc_temp_comp) {
 		R = motor->m_res_temp_comp;
@@ -539,9 +609,14 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 	float id = motor->m_motor_state.id;
 	float iq = motor->m_motor_state.iq;
 
-	// Adjust inductance for saliency. This has no effect without saliency,
-	// so the division is skipped in that case.
-	if (ld_lq_diff != 0.0 && (fabsf(id) > 0.1 || fabsf(iq) > 0.1)) {
+	if (conf_now->foc_sat_comp_mode & SAT_COMP_OBSERVER) {
+		// Saturation compensation. The q axis inductance of the model puts x - L * i on the rotor
+		// d axis, also with saliency and saturation, and its magnitude is then the active flux.
+		L = motor->m_sat.lq;
+		lambda = motor->m_sat.lambda;
+	} else if (ld_lq_diff != 0.0 && (fabsf(id) > 0.1 || fabsf(iq) > 0.1)) {
+		// Adjust inductance for saliency. This has no effect without saliency,
+		// so the division is skipped in that case.
 		L = L - ld_lq_diff / 2.0 + ld_lq_diff * SQ(iq) / (SQ(id) + SQ(iq));
 	}
 

@@ -106,7 +106,10 @@ int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *
 	buffer[ind++] = conf->foc_control_sample_mode;
 	buffer[ind++] = conf->foc_current_sample_mode;
 	buffer[ind++] = conf->foc_sat_comp_mode;
-	buffer_append_float16(buffer, conf->foc_sat_comp, 1000, &ind);
+	buffer_append_float16(buffer, conf->foc_sat_iq, 10, &ind);
+	buffer_append_float16(buffer, conf->foc_sat_id, 10, &ind);
+	buffer_append_float16(buffer, conf->foc_sat_ix, 10, &ind);
+	buffer_append_float16(buffer, conf->foc_sat_ik, 10, &ind);
 	buffer[ind++] = conf->foc_temp_comp;
 	buffer_append_float16(buffer, conf->foc_temp_comp_base_temp, 100, &ind);
 	buffer_append_float16(buffer, conf->foc_current_filter_const, 10000, &ind);
@@ -459,7 +462,10 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 	conf->foc_control_sample_mode = buffer[ind++];
 	conf->foc_current_sample_mode = buffer[ind++];
 	conf->foc_sat_comp_mode = buffer[ind++];
-	conf->foc_sat_comp = buffer_get_float16(buffer, 1000, &ind);
+	conf->foc_sat_iq = buffer_get_float16(buffer, 10, &ind);
+	conf->foc_sat_id = buffer_get_float16(buffer, 10, &ind);
+	conf->foc_sat_ix = buffer_get_float16(buffer, 10, &ind);
+	conf->foc_sat_ik = buffer_get_float16(buffer, 10, &ind);
 	conf->foc_temp_comp = buffer[ind++];
 	conf->foc_temp_comp_base_temp = buffer_get_float16(buffer, 100, &ind);
 	conf->foc_current_filter_const = buffer_get_float16(buffer, 10000, &ind);
@@ -808,7 +814,10 @@ void confgenerator_set_defaults_mcconf(mc_configuration *conf) {
 	conf->foc_control_sample_mode = MCCONF_FOC_CONTROL_SAMPLE_MODE;
 	conf->foc_current_sample_mode = MCCONF_FOC_CURRENT_SAMPLE_MODE;
 	conf->foc_sat_comp_mode = MCCONF_FOC_SAT_COMP_MODE;
-	conf->foc_sat_comp = MCCONF_FOC_SAT_COMP;
+	conf->foc_sat_iq = MCCONF_FOC_SAT_IQ;
+	conf->foc_sat_id = MCCONF_FOC_SAT_ID;
+	conf->foc_sat_ix = MCCONF_FOC_SAT_IX;
+	conf->foc_sat_ik = MCCONF_FOC_SAT_IK;
 	conf->foc_temp_comp = MCCONF_FOC_TEMP_COMP;
 	conf->foc_temp_comp_base_temp = MCCONF_FOC_TEMP_COMP_BASE_TEMP;
 	conf->foc_current_filter_const = MCCONF_FOC_CURRENT_FILTER_CONST;
