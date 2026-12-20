@@ -319,10 +319,19 @@
 #define MCCONF_FOC_CURRENT_SAMPLE_MODE	FOC_CURRENT_SAMPLE_MODE_LONGEST_ZERO
 #endif
 #ifndef MCCONF_FOC_SAT_COMP_MODE
-#define MCCONF_FOC_SAT_COMP_MODE		SAT_COMP_DISABLED		// Stator saturation compensation mode
+#define MCCONF_FOC_SAT_COMP_MODE		0		// Stator saturation compensation, bits SAT_COMP_*
 #endif
-#ifndef MCCONF_FOC_SAT_COMP
-#define MCCONF_FOC_SAT_COMP				0.0		// Stator saturation compensation factor
+#ifndef MCCONF_FOC_SAT_IQ
+#define MCCONF_FOC_SAT_IQ				0.0		// Saturation model q axis current, 0 is off
+#endif
+#ifndef MCCONF_FOC_SAT_ID
+#define MCCONF_FOC_SAT_ID				0.0		// Saturation model d axis current, 0 is off
+#endif
+#ifndef MCCONF_FOC_SAT_IX
+#define MCCONF_FOC_SAT_IX				0.0		// Saturation model cross saturation current, 0 is off
+#endif
+#ifndef MCCONF_FOC_SAT_IK
+#define MCCONF_FOC_SAT_IK				0.0		// Saturation model knee current, 0 is off
 #endif
 #ifndef MCCONF_FOC_TEMP_COMP
 #define MCCONF_FOC_TEMP_COMP			false	// Motor temperature compensation
@@ -408,6 +417,9 @@
 #ifndef MCCONF_FOC_FLUX_LQ
 // The stock measurement gives about 90 percent of the unsaturated Lq
 #define MCCONF_FOC_FLUX_LQ				111.0 // Unsaturated Lq in percent of the detected Lq
+#endif
+#ifndef MCCONF_FOC_FLUX_DROP
+#define MCCONF_FOC_FLUX_DROP			0.0 // Fall of Lq of the saturated flux observer, 0 is off
 #endif
 #ifndef MCCONF_FOC_OFFSETS_CAL_MODE
 #define MCCONF_FOC_OFFSETS_CAL_MODE		1 // Offset calibration mode

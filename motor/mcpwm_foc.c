@@ -1254,6 +1254,36 @@ void mcpwm_foc_set_openloop_phase(float current, float phase) {
 }
 
 /**
+ * Change the current and phase of a running open loop phase command, such as for a current profile that
+ * steps every control cycle from the PWM callback. Unlike mcpwm_foc_set_openloop_phase this never starts
+ * the motor: it does nothing unless the motor already runs in that mode, so that a fault or a release in
+ * between stays. It only writes the set values, so it can be called from the control loop interrupt.
+ * Currents below cc_min_current release the motor as usual, unless the current off delay is set.
+ *
+ * @param current
+ * The current to use.
+ *
+ * @param phase
+ * The phase to use in degrees
+ */
+void mcpwm_foc_update_openloop_phase(float current, float phase) {
+	volatile motor_all_state_t *motor = get_motor_now();
+
+	if (motor->m_state != MC_STATE_RUNNING || motor->m_control_mode != CONTROL_MODE_OPENLOOP_PHASE) {
+		return;
+	}
+
+	const float i_max = motor->m_conf->l_current_max * motor->m_conf->l_current_max_scale;
+	utils_truncate_number(&current, -i_max, i_max);
+
+	float phase_rad = DEG2RAD_f(phase);
+	utils_norm_angle_rad(&phase_rad);
+
+	motor->m_id_set = current;
+	motor->m_openloop_phase = phase_rad;
+}
+
+/**
  * Get current offsets,
  * this is used by the virtual motor to save the current offsets,
  * when it is connected
@@ -1803,6 +1833,21 @@ float mcpwm_foc_get_vq(void) {
 	return get_motor_now()->m_motor_state.vq;
 }
 
+/**
+ * The dead time compensated d and q axis voltages that the last control cycle set, from the modulation
+ * before the filter that v_alpha and v_beta, and so vd and vq, have at low speed for the observer. That
+ * filter makes the integral of vd and vq lag the flux by milliseconds at standstill.
+ */
+float mcpwm_foc_get_vd_raw(void) {
+	volatile motor_state_t *s = &get_motor_now()->m_motor_state;
+	return (2.0 / 3.0) * s->v_bus * (s->phase_cos * s->mod_alpha_measured + s->phase_sin * s->mod_beta_measured);
+}
+
+float mcpwm_foc_get_vq_raw(void) {
+	volatile motor_state_t *s = &get_motor_now()->m_motor_state;
+	return (2.0 / 3.0) * s->v_bus * (s->phase_cos * s->mod_beta_measured - s->phase_sin * s->mod_alpha_measured);
+}
+
 float mcpwm_foc_get_mod_alpha_raw(void) {
 	return get_motor_now()->m_motor_state.mod_alpha_raw;
 }
@@ -1904,11 +1949,14 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 	float inverted_old = motor->m_conf->foc_encoder_inverted;
 	float ratio_old = motor->m_conf->foc_encoder_ratio;
 	float ldiff_old = motor->m_conf->foc_motor_ld_lq_diff;
+	uint8_t sat_comp_mode_old = motor->m_conf->foc_sat_comp_mode;
 
 	motor->m_conf->foc_encoder_offset = 0.0;
 	motor->m_conf->foc_encoder_inverted = false;
 	motor->m_conf->foc_encoder_ratio = 1.0;
+	// No MTPA, which also runs with the saturation model
 	motor->m_conf->foc_motor_ld_lq_diff = 0.0;
+	motor->m_conf->foc_sat_comp_mode = 0;
 
 	// Find index
 	int cnt = 0;
@@ -2129,6 +2177,7 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 	motor->m_conf->foc_encoder_offset = offset_old;
 	motor->m_conf->foc_encoder_ratio = ratio_old;
 	motor->m_conf->foc_motor_ld_lq_diff = ldiff_old;
+	motor->m_conf->foc_sat_comp_mode = sat_comp_mode_old;
 
 	// Enable timeout
 	timeout_configure(tout, tout_c, tout_ksw);
@@ -4230,6 +4279,9 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 		FOC_PROFILE_LINE_FINE();
 
+		// The inductances and the flux at the present currents
+		foc_sat_update(motor_now, state_now->id_filter, state_now->iq_filter);
+
 		// Set motor phase
 		{
 #ifdef HFI_SAT_FOC
@@ -4335,17 +4387,23 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		FOC_PROFILE_LINE_FINE();
 
 		// Apply MTPA. See: https://github.com/vedderb/bldc/pull/179
+		const bool sat_mtpa = conf_now->foc_sat_comp_mode & SAT_COMP_MTPA;
 		if (UTILS_UNLIKELY(motor_now->m_id_override_en)) {
 			id_set_tmp = motor_now->m_id_override;
 		} else if (UTILS_UNLIKELY(conf_now->foc_mtpa_mode != MTPA_MODE_OFF &&
-				conf_now->foc_motor_ld_lq_diff != 0.0 &&
+				(conf_now->foc_motor_ld_lq_diff != 0.0 || sat_mtpa) &&
 				motor_now->m_control_mode != CONTROL_MODE_OPENLOOP_PHASE)) {
 			// Compute tachometer step before VSQRT #1 so its integer clamp/compare hides behind it.
 			int tacho_step = (int)((phase_wrapped + fk->pi) *
 					fk->three_by_pi);
 			const float lambda = conf_now->foc_motor_flux_linkage;
 			const float iq_ref = utils_min_abs(iq_set_tmp, state_now->iq_filter);
-			float mtpa_q = 8.0f * SQ(conf_now->foc_motor_ld_lq_diff * iq_ref);
+			// With SAT_COMP_MTPA Lq - Ld of the saturation model at the measured currents, see
+			// foc_sat_update, and else ld_lq_diff. Through the measured currents the formula runs
+			// as a fixed point iteration that settles within a few cycles.
+			const float l_diff = sat_mtpa ? motor_now->m_sat.lq - motor_now->m_sat.ld :
+					conf_now->foc_motor_ld_lq_diff;
+			float mtpa_q = 8.0f * SQ(l_diff * iq_ref);
 			const float s1 = sqrtf(SQ(lambda) + mtpa_q);
 			utils_truncate_number_int(&tacho_step, 0, 5);
 			const int tacho_diff = tacho_step - motor_now->m_tacho_step_last;
@@ -4353,7 +4411,16 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 				control_loop_tacho_step(motor_now, tacho_step, tacho_diff);
 			}
 
-			const float id_new = (lambda - s1) * motor_now->p_mtpa_gain;
+			// (lambda - s1) / (4 * l_diff). The saturation model changes l_diff every cycle, so it
+			// takes the form without the cancellation and the division by l_diff, where id goes to
+			// zero with l_diff and becomes positive when Lq has saturated below Ld.
+			float id_new;
+			if (UTILS_UNLIKELY(sat_mtpa)) {
+				const float root_sum = lambda + s1;
+				id_new = root_sum > 1e-9f ? -2.0f * l_diff * SQ(iq_ref) / root_sum : 0.0f;
+			} else {
+				id_new = (lambda - s1) * motor_now->p_mtpa_gain;
+			}
 			id_set_tmp = id_new;
 			uint32_t iq_bits;
 			memcpy(&iq_bits, &iq_set_tmp, sizeof(iq_bits));
@@ -5285,8 +5352,29 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 #endif
 #endif
 	state_m->vq_int += Ierr_q * ki_dt;
-	float vd = state_m->vd_int + Ierr_d * kp;
-	float vq = state_m->vq_int + Ierr_q * kp;
+
+	// With SAT_COMP_CC_KP Kp of each axis follows its incremental inductance, see foc_sat_update,
+	// over the motor inductance that Kp is tuned for, and Ki stays, so that Ki / Kp follows R / L and
+	// the bandwidth stays. At most Kp at zero current, so that the saturation model beyond the
+	// measured currents cannot raise it, and at least a quarter of that. In the order of
+	// fminf(fmaxf(l, l_min), l_max), so that a NaN gives the lower limit.
+	float kp_d = kp;
+	float kp_q = kp;
+	if (UTILS_UNLIKELY(motor->p_cc_l_inv > 0.0f)) {
+		const float kp_per_l = kp * motor->p_cc_l_inv;
+		const float ld_min = 0.25f * motor->p_ld;
+		const float lq_min = 0.25f * motor->p_lq;
+		float ldd = motor->m_sat.ldd;
+		float lqq = motor->m_sat.lqq;
+		ldd = ldd > ld_min ? ldd : ld_min;
+		lqq = lqq > lq_min ? lqq : lq_min;
+		ldd = ldd < motor->p_ld ? ldd : motor->p_ld;
+		lqq = lqq < motor->p_lq ? lqq : motor->p_lq;
+		kp_d = ldd * kp_per_l;
+		kp_q = lqq * kp_per_l;
+	}
+	float vd = state_m->vd_int + Ierr_d * kp_d;
+	float vq = state_m->vq_int + Ierr_q * kp_q;
 
 	// Decoupling. Using feedforward this compensates for the fact that the equations of a PMSM
 	// are not really decoupled (the d axis current has impact on q axis voltage and visa-versa):
@@ -5310,7 +5398,7 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 			// the point where the PI step spans both dead-time drops.
 			if (motor->m_flux.lq_set && dec == FOC_CC_DECOUPLING_CROSS_BEMF) {
 				float loss = foc_deadtime_fundamental(motor->m_flux.dead) * state_m->v_bus;
-				float prop = kp * state_m->iq_target;
+				float prop = kp_q * state_m->iq_target;
 				float half = .5f * fabsf(prop);
 				// Test the full drop first. Tapering can only reduce it.
 				if (UTILS_UNLIKELY(half < loss)) {
@@ -5326,8 +5414,16 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 #endif
 		{
 			if (dec == FOC_CC_DECOUPLING_CROSS || dec == FOC_CC_DECOUPLING_CROSS_BEMF) {
-				vd -= state_m->iq * w * motor->p_lq;
-				dec_vq = state_m->id * w * motor->p_ld;
+				// With SAT_COMP_DECOUPLING Lq and Ld are the apparent inductances of the saturation
+				// model at the present currents, and the cross term of vq has the drop of psi_d with
+				// iq, see foc_sat_update.
+				if (conf_now->foc_sat_comp_mode & SAT_COMP_DECOUPLING) {
+					vd -= state_m->iq * w * motor->m_sat.lq;
+					dec_vq = (state_m->id * motor->m_sat.ld - motor->m_sat.psi_x) * w;
+				} else {
+					vd -= state_m->iq * w * motor->p_lq;
+					dec_vq = state_m->id * w * motor->p_ld;
+				}
 			}
 			add_bemf = dec == FOC_CC_DECOUPLING_BEMF || dec == FOC_CC_DECOUPLING_CROSS_BEMF;
 		}
@@ -6306,6 +6402,7 @@ static float control_loop_off(motor_all_state_t *motor_now, float dt, bool is_se
 #endif
 
 	// Run observer
+	foc_sat_update(motor_now, state_now->id_filter, state_now->iq_filter);
 	float phase_shorted = 0.0;
 	foc_observer_update(state_now->v_alpha, state_now->v_beta,
 					state_now->i_alpha, state_now->i_beta,
@@ -6406,7 +6503,10 @@ static float control_loop_off(motor_all_state_t *motor_now, float dt, bool is_se
 
 		// Field weakening starts from the d axis current of the short when the motor is driven again, as
 		// otherwise the current controllers would remove it at the voltage limit and charge the input.
-		motor_now->m_i_fw_set = fminf(fmaxf(-state_now->id_filter, 0.0), conf_now->foc_fw_current_max);
+		// Compared directly, as fmaxf and fminf are function calls, in their order so that a NaN gives 0.
+		float i_fw = -state_now->id_filter;
+		i_fw = i_fw > 0.0 ? i_fw : 0.0;
+		motor_now->m_i_fw_set = i_fw < conf_now->foc_fw_current_max ? i_fw : conf_now->foc_fw_current_max;
 
 		// Switched off once the line back-EMF is below the input voltage, where the body diodes no
 		// longer rectify. Below that the short only brakes.

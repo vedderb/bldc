@@ -54,6 +54,7 @@ void mc_interface_set_handbrake(float current);
 void mc_interface_set_handbrake_rel(float val);
 void mc_interface_set_openloop_current(float current, float rpm);
 void mc_interface_set_openloop_phase(float current, float phase);
+void mc_interface_update_openloop_phase(float current, float phase);
 void mc_interface_set_openloop_duty(float dutyCycle, float rpm);
 void mc_interface_set_openloop_duty_phase(float dutyCycle, float phase);
 int mc_interface_set_tachometer_value(int steps);

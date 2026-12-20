@@ -1446,10 +1446,9 @@ static void hfi_reset_profile(mc_configuration *c) {
 	}
 	if (c->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
 		c->foc_observer_type = MCCONF_FOC_OBSERVER_TYPE;
-		c->foc_sat_comp_mode = MCCONF_FOC_SAT_COMP_MODE;
-		c->foc_sat_comp = MCCONF_FOC_SAT_COMP;
 	}
 	c->foc_flux_lq = MCCONF_FOC_FLUX_LQ;
+	c->foc_flux_drop = MCCONF_FOC_FLUX_DROP;
 	c->foc_lc_hfi_invert = MCCONF_FOC_LC_HFI_INVERT;
 	c->foc_lc_hfi_current = MCCONF_FOC_LC_HFI_CURRENT;
 	c->foc_lc_hfi_load = MCCONF_FOC_LC_HFI_LOAD;

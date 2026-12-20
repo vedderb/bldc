@@ -126,10 +126,9 @@ HFI_COLD_OS void foc_flux_configure(motor_all_state_t *motor) {
 	f->ld = motor->p_ld * min_f(correction, 1.f);
 	f->dead = foc_deadtime_fraction(c);
 	f->gain = clip_f(1750.f * pm * sqrtf(max_f(0.f, .001f * c->foc_observer_gain)), 300.f, 4000.f);
-	if (c->foc_sat_comp > 0.f && (c->foc_sat_comp_mode == SAT_COMP_FACTOR ||
-			c->foc_sat_comp_mode == SAT_COMP_LAMBDA_AND_FACTOR)) {
+	if (c->foc_flux_drop > 0.f) {
 		// Fractional fall in secant Lq when Lq(0)*Iq equals magnet flux.
-		float drop = clip_f(c->foc_sat_comp, 0.f, .95f);
+		float drop = clip_f(c->foc_flux_drop, 0.f, .95f);
 		float one_m_drop = 1.f - drop;
 		float strength = 1.f / (one_m_drop * one_m_drop) - 1.f;
 		float scale = f->lq / pm;
@@ -426,7 +425,7 @@ static inline __attribute__((always_inline)) void foc_flux_step(motor_all_state_
 	float dn = gd_n * gd_n + gq_n2 + fk->flux_dn_min;
 	float sensitivity = (gb * za - ga * zb) * f->inv_pm_4;
 	float d_rad = sensitivity * sensitivity + (1.f + gq_n2);
-	bool do_lambda = conf->foc_sat_comp_mode >= SAT_COMP_LAMBDA;
+	bool do_lambda = conf->foc_flux_drop > 0.f;
 	float d_load = 1.f;
 	if (do_lambda) {
 		float load = iq * f->lq_inv_pm;

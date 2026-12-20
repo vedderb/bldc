@@ -811,7 +811,13 @@ void foc_precalc_live_values(motor_all_state_t *motor) {
 	// The HFI voltage goes from foc_hfi_voltage_run at -0.01 A to foc_hfi_voltage_max at l_current_max
 	motor->p_hfi_voltage_slope = (conf_now->foc_hfi_voltage_max - conf_now->foc_hfi_voltage_run) /
 			(conf_now->l_current_max + 0.01);
-	motor->p_sat_comp_gain = conf_now->foc_sat_comp / conf_now->l_current_max;
+	// Saturation model, see foc_sat_update. 0 turns each term off.
+	motor->p_sat_iq_inv = fabsf(conf_now->foc_sat_iq) > 0.01 ? 1.0 / conf_now->foc_sat_iq : 0.0;
+	motor->p_sat_id_inv = fabsf(conf_now->foc_sat_id) > 0.01 ? 1.0 / conf_now->foc_sat_id : 0.0;
+	motor->p_sat_ix_inv = fabsf(conf_now->foc_sat_ix) > 0.01 ? 1.0 / conf_now->foc_sat_ix : 0.0;
+	motor->p_sat_cross = motor->p_lq > 1e-12 ? motor->p_sat_ix_inv / (4.0 * motor->p_lq) : 0.0;
+	motor->p_cc_l_inv = (conf_now->foc_sat_comp_mode & SAT_COMP_CC_KP) && conf_now->foc_motor_l > 1e-9 &&
+			motor->p_ld > 1e-9 ? 1.0 / conf_now->foc_motor_l : 0.0;
 	motor->p_flux_linkage_inv = 1.0 / conf_now->foc_motor_flux_linkage;
 #ifdef FOC_FLUX_OBSERVER
 	// A pickup angle error projects part of the magnet voltage onto d.

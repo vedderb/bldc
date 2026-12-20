@@ -199,8 +199,11 @@ static void init_base_conf(mc_configuration *c) {
     c->foc_current_sample_mode = FOC_CURRENT_SAMPLE_MODE_LONGEST_ZERO;
     c->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
     c->foc_observer_type = FOC_OBSERVER_MXLEMMING_LAMBDA_COMP;
-    c->foc_sat_comp_mode = SAT_COMP_DISABLED;
-    c->foc_sat_comp = 0.0f;
+    c->foc_sat_comp_mode = 0;
+    c->foc_sat_iq = 0.0f;
+    c->foc_sat_id = 0.0f;
+    c->foc_sat_ix = 0.0f;
+    c->foc_sat_ik = 0.0f;
     c->foc_temp_comp = false;
     c->foc_cc_decoupling = FOC_CC_DECOUPLING_DISABLED;
     c->foc_mtpa_mode = MTPA_MODE_OFF;
@@ -345,8 +348,11 @@ int main(void) {
     init_base_conf(&conf);
     conf.foc_observer_type = FOC_OBSERVER_ORTEGA_LAMBDA_COMP;
     conf.foc_motor_ld_lq_diff = 0.000010f;
-    conf.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
-    conf.foc_sat_comp = 0.15f;
+    conf.foc_sat_comp_mode = SAT_COMP_OBSERVER | SAT_COMP_MTPA | SAT_COMP_DECOUPLING | SAT_COMP_CC_KP;
+    conf.foc_sat_iq = 150.0f;
+    conf.foc_sat_id = 250.0f;
+    conf.foc_sat_ix = 200.0f;
+    conf.foc_sat_ik = 40.0f;
     conf.foc_temp_comp = true;
     conf.foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
     apply_conf_and_reset(&conf);
@@ -371,8 +377,11 @@ int main(void) {
     init_base_conf(&conf);
     conf.foc_observer_type = FOC_OBSERVER_ORTEGA_LAMBDA_COMP;
     conf.foc_motor_ld_lq_diff = 0.000012f;
-    conf.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
-    conf.foc_sat_comp = 0.15f;
+    conf.foc_sat_comp_mode = SAT_COMP_OBSERVER | SAT_COMP_MTPA | SAT_COMP_DECOUPLING | SAT_COMP_CC_KP;
+    conf.foc_sat_iq = 150.0f;
+    conf.foc_sat_id = 250.0f;
+    conf.foc_sat_ix = 200.0f;
+    conf.foc_sat_ik = 40.0f;
     conf.foc_temp_comp = true;
     conf.foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
     conf.foc_mtpa_mode = MTPA_MODE_IQ_MEASURED;
@@ -549,8 +558,11 @@ int main(void) {
     conf.foc_sl_erpm = 50000.0f;
     conf.foc_observer_type = FOC_OBSERVER_ORTEGA_LAMBDA_COMP;
     conf.foc_motor_ld_lq_diff = 0.000012f;
-    conf.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
-    conf.foc_sat_comp = 0.15f;
+    conf.foc_sat_comp_mode = SAT_COMP_OBSERVER | SAT_COMP_MTPA | SAT_COMP_DECOUPLING | SAT_COMP_CC_KP;
+    conf.foc_sat_iq = 150.0f;
+    conf.foc_sat_id = 250.0f;
+    conf.foc_sat_ix = 200.0f;
+    conf.foc_sat_ik = 40.0f;
     conf.foc_temp_comp = true;
     conf.foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
     conf.foc_mtpa_mode = MTPA_MODE_IQ_MEASURED;
@@ -636,8 +648,11 @@ int main(void) {
             conf.foc_mtpa_mode = (tc->ld_lq_diff > 0.0f) ? MTPA_MODE_IQ_MEASURED : MTPA_MODE_OFF;
             if (tc->heavy_obs) {
                 conf.foc_observer_type = FOC_OBSERVER_MXLEMMING_LAMBDA_COMP;
-                conf.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
-                conf.foc_sat_comp = 0.05f;
+                conf.foc_sat_comp_mode = SAT_COMP_OBSERVER | SAT_COMP_MTPA | SAT_COMP_DECOUPLING | SAT_COMP_CC_KP;
+                conf.foc_sat_iq = 150.0f;
+                conf.foc_sat_id = 250.0f;
+                conf.foc_sat_ix = 200.0f;
+                conf.foc_sat_ik = 40.0f;
                 conf.foc_temp_comp = true;
             }
             apply_conf_and_reset(&conf);

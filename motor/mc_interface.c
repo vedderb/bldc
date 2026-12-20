@@ -416,14 +416,11 @@ void mc_interface_sanitize_configuration(mc_configuration *conf) {
 	if (conf->foc_observer_type > observer_last) {
 		// The flux observer reads the saturation compensation differently
 		conf->foc_observer_type = MCCONF_FOC_OBSERVER_TYPE;
-		conf->foc_sat_comp_mode = MCCONF_FOC_SAT_COMP_MODE;
-		conf->foc_sat_comp = MCCONF_FOC_SAT_COMP;
-	}
-	if (conf->foc_sat_comp_mode > SAT_COMP_LAMBDA_AND_FACTOR) {
-		conf->foc_sat_comp_mode = MCCONF_FOC_SAT_COMP_MODE;
+		conf->foc_flux_drop = MCCONF_FOC_FLUX_DROP;
 	}
 
 	clamp_setting(&conf->foc_flux_lq, 35.0, 255.0);
+	clamp_setting(&conf->foc_flux_drop, 0.0, 0.95);
 	clamp_setting(&conf->foc_lc_hfi_load, 0.0, 3276.7);
 	clamp_setting(&conf->foc_lc_hfi_bias, 0.0, 100.0 * HFI_SAT_BIAS_MAX);
 	// A floor of the whole load current leaves no q current
@@ -860,6 +857,21 @@ void mc_interface_set_openloop_phase(float current, float phase){
 	}
 
 	events_add("set_openloop_phase", phase);
+}
+
+/**
+ * Change the current and phase of an open loop phase command that mc_interface_set_openloop_phase started,
+ * without starting the motor. Safe to call from the PWM callback in the control loop interrupt, as it logs no
+ * event and takes no lock. Ignored while the motor is locked.
+ */
+void mc_interface_update_openloop_phase(float current, float phase) {
+	if (motor_now()->m_lock_enabled) {
+		return;
+	}
+
+	if (motor_now()->m_conf.motor_type == MOTOR_TYPE_FOC) {
+		mcpwm_foc_update_openloop_phase(current, DIR_MULT * phase);
+	}
 }
 void mc_interface_set_openloop_duty(float dutyCycle, float rpm){
 	if (fabsf(dutyCycle) > 0.001) {
