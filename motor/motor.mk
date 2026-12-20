@@ -8,9 +8,7 @@ CSRC += \
 	motor/foc_flux.c \
 	motor/hfi_saturation.c \
 	motor/hfi_foc.c \
-	motor/hfi_calibration.c \
-	motor/foc_calibration.c \
-	motor/foc_flux_calibration.c
+	motor/foc_raw.c
 	
 INCDIR += motor
 

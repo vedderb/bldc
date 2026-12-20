@@ -44,7 +44,7 @@
 #include "virtual_motor.h"
 #include "foc_math.h"
 #ifdef HFI_SAT_FOC
-#include "foc_calibration.h"
+#include "foc_raw.h"
 #include "hfi_foc.h"
 #ifdef HW_HAS_DUAL_MOTORS
 FOC_CCMRAM static hfi_foc_t m_sat[2];
@@ -197,7 +197,7 @@ static bool hfi_bridge_idle(const volatile motor_all_state_t *m) {
 			!m->m_duty_next_set && !m->m_phase_override && m->m_audio.mode == MC_AUDIO_OFF;
 }
 
-static void release_timeout_brake(volatile motor_all_state_t *m, float current) {
+static bool release_timeout_brake(volatile motor_all_state_t *m, float current) {
 	// The timeout thread brakes both motors. Leave any other command
 	// alone, including a brake that is still slowing a moving motor.
 	if (m->m_state == MC_STATE_RUNNING && m->m_control_mode == CONTROL_MODE_CURRENT_BRAKE &&
@@ -205,19 +205,34 @@ static void release_timeout_brake(volatile motor_all_state_t *m, float current) 
 			!m->m_phase_override && m->m_audio.mode == MC_AUDIO_OFF) {
 		m->m_iq_set = 0.0f;
 		m->m_motor_released = true;
+		return true;
 	}
+	return false;
 }
 
-void mcpwm_foc_hfi_release_brake(float current) {
+bool mcpwm_foc_raw_release_brake(float current) {
 	utils_sys_lock_cnt();
-	release_timeout_brake(&m_motor_1, current);
+	bool released = release_timeout_brake(&m_motor_1, current);
 #ifdef HW_HAS_DUAL_MOTORS
-	release_timeout_brake(&m_motor_2, current);
+	released |= release_timeout_brake(&m_motor_2, current);
 #endif
 	utils_sys_unlock_cnt();
+	return released;
 }
 
-motor_all_state_t *mcpwm_foc_hfi_idle(void) {
+motor_all_state_t *mcpwm_foc_raw_thread_motor(void) {
+	if (!m_init_done) {
+		return NULL;
+	}
+#ifdef HW_HAS_DUAL_MOTORS
+	if (mc_interface_get_motor_thread() == 2) {
+		return (motor_all_state_t*)&m_motor_2;
+	}
+#endif
+	return (motor_all_state_t*)&m_motor_1;
+}
+
+motor_all_state_t *mcpwm_foc_raw_idle(void) {
 	if (!m_init_done || !m_dccal_done || virtual_motor_is_connected() || !hfi_bridge_idle(&m_motor_1)) {
 		return NULL;
 	}
@@ -232,7 +247,7 @@ motor_all_state_t *mcpwm_foc_hfi_idle(void) {
 	return (motor_all_state_t*)&m_motor_1;
 }
 
-const motor_all_state_t *mcpwm_foc_hfi_peer(const motor_all_state_t *m) {
+const motor_all_state_t *mcpwm_foc_raw_peer(const motor_all_state_t *m) {
 #ifdef HW_HAS_DUAL_MOTORS
 	return (const motor_all_state_t*)(m == &m_motor_1 ? &m_motor_2 : &m_motor_1);
 #else
@@ -241,12 +256,7 @@ const motor_all_state_t *mcpwm_foc_hfi_peer(const motor_all_state_t *m) {
 #endif
 }
 
-hfi_foc_t *mcpwm_foc_hfi_state(const motor_all_state_t *m) {
-	(void)m;
-	return M_SAT(m);
-}
-
-void mcpwm_foc_hfi_duty(const motor_all_state_t *m, uint32_t a, uint32_t b, uint32_t c) {
+void mcpwm_foc_raw_duty(const motor_all_state_t *m, uint32_t a, uint32_t b, uint32_t c) {
 #ifdef HW_HAS_DUAL_MOTORS
 	if (m != &m_motor_1) {
 		TIMER_UPDATE_DUTY_M2(a, b, c);
@@ -261,7 +271,7 @@ void mcpwm_foc_hfi_duty(const motor_all_state_t *m, uint32_t a, uint32_t b, uint
 #endif
 }
 
-void mcpwm_foc_hfi_switch(motor_all_state_t *m, bool run) {
+void mcpwm_foc_raw_switch(motor_all_state_t *m, bool run) {
 	bool second = m != &m_motor_1;
 	m->m_motor_released = !run;
 	m->m_phase_override = run;
@@ -284,7 +294,7 @@ void mcpwm_foc_hfi_switch(motor_all_state_t *m, bool run) {
 		mcpwm_foc_stop_pwm(second);
 		m->m_duty_next_set = false;
 		m->m_motor_state.duty_now = 0;
-		mcpwm_foc_hfi_duty(m, mid, mid, mid);
+		mcpwm_foc_raw_duty(m, mid, mid, mid);
 		if (second) {
 			CURRENT_FILTER_ON_M2();
 		} else {
@@ -293,48 +303,6 @@ void mcpwm_foc_hfi_switch(motor_all_state_t *m, bool run) {
 	}
 }
 
-// Current PI of the calibration drive. It is kept separate from
-// control_current, so that control_current has one caller and is inlined.
-__attribute__((cold, optimize("Os"))) void mcpwm_foc_hfi_pi(motor_all_state_t *motor) {
-	motor_state_t *state_m = &motor->m_motor_state;
-	mc_configuration *conf_now = motor->m_conf;
-	float dt = motor->p_dt;
-	float s = state_m->phase_sin;
-	float c = state_m->phase_cos;
-
-	motor->m_cc_was_hfi = false;
-	float max_duty = fabsf(state_m->max_duty);
-	if (max_duty > conf_now->l_max_duty) {
-		max_duty = conf_now->l_max_duty;
-	}
-
-	state_m->id = c * state_m->i_alpha + s * state_m->i_beta;
-	state_m->iq = c * state_m->i_beta  - s * state_m->i_alpha;
-
-	float Ierr_d = state_m->id_target - state_m->id;
-	float Ierr_q = state_m->iq_target - state_m->iq;
-	float ki_dt = (conf_now->foc_temp_comp ? motor->m_current_ki_temp_comp : conf_now->foc_current_ki) * dt;
-	state_m->vd_int += Ierr_d * ki_dt;
-	state_m->vq_int += Ierr_q * ki_dt;
-	float kp = conf_now->foc_current_kp;
-	state_m->vd = state_m->vd_int + Ierr_d * kp;
-	state_m->vq = state_m->vq_int + Ierr_q * kp;
-
-	float max_v_mag = ONE_BY_SQRT3 * max_duty * state_m->v_bus * motor->p_overmod_radius;
-	float max_vd = max_v_mag * conf_now->foc_mag_vd_max;
-	utils_truncate_number_abs((float*)&state_m->vd, max_vd);
-	utils_truncate_number_abs((float*)&state_m->vd_int, max_vd);
-	float max_vq = sqrtf(SQ(max_v_mag) - SQ(state_m->vd));
-	UTILS_NAN_ZERO(max_vq);
-	utils_truncate_number_abs((float*)&state_m->vq, max_vq);
-	utils_truncate_number_abs((float*)&state_m->vq_int, max_vq);
-
-	const float voltage_normalize = 1.5 / state_m->v_bus;
-	state_m->mod_d = state_m->vd * voltage_normalize;
-	state_m->mod_q = state_m->vq * voltage_normalize;
-	state_m->mod_alpha_raw = c * state_m->mod_d - s * state_m->mod_q;
-	state_m->mod_beta_raw  = c * state_m->mod_q + s * state_m->mod_d;
-}
 #endif
 
 static void update_hfi_samples(foc_hfi_samples samples, volatile motor_all_state_t *motor) {
@@ -3578,8 +3546,8 @@ static inline void adc_int_modulation(motor_all_state_t *motor_now, motor_all_st
 FOC_ICODERAM FOC_AUX static __attribute__((noinline)) void mcpwm_foc_adc_int_dual(
 		motor_all_state_t *motor_now, motor_all_state_t *motor_other,
 		bool is_second_motor, hfi_foc_t *sat_other) {
-	if (UTILS_UNLIKELY(foc_calibration_motor == motor_other)) {
-		foc_calibration_adc(true, NULL);
+	if (UTILS_UNLIKELY(foc_raw_motor == motor_other)) {
+		foc_raw_adc(true, NULL);
 	}
 	// Write the peer's compares before this motor's control, which can
 	// run past the peer's timer update.
@@ -3645,7 +3613,7 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	if (UTILS_LIKELY(
 #ifdef HFI_SAT_FOC
 			!sat_other->injecting && !sat_other->observer &&
-			foc_calibration_motor != motor_other &&
+			foc_raw_motor != motor_other &&
 #endif
 			!motor_other->m_duty_next_set)) {
 #ifdef HW_HAS_DUAL_PARALLEL
@@ -3679,8 +3647,8 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 		hfi_sat_v7_isr(motor_now);
 		return;
 	}
-	if (UTILS_UNLIKELY(foc_calibration_motor && is_v7)) {
-		foc_calibration_adc(true, NULL);
+	if (UTILS_UNLIKELY(foc_raw_motor && is_v7)) {
+		foc_raw_adc(true, NULL);
 		return;
 	}
 #endif
@@ -3753,7 +3721,7 @@ static inline __attribute__((always_inline)) void control_loop_tacho_step(motor_
 }
 
 #ifdef HFI_SAT_FOC
-static __attribute__((noinline)) void control_loop_calibration(
+static __attribute__((noinline)) void control_loop_raw(
 		motor_all_state_t *motor_now, bool is_second_motor, float dt,
 		float curr0, float curr1, float curr2, int norm_curr_ofs) {
 	const float currents[] = {curr0, curr1, curr2};
@@ -3761,7 +3729,7 @@ static __attribute__((noinline)) void control_loop_calibration(
 	ADC_curr_norm_value[1 + norm_curr_ofs] = curr1;
 	ADC_curr_norm_value[2 + norm_curr_ofs] = curr2;
 	ema_step(&motor_now->m_motor_state.v_bus, GET_INPUT_VOLTAGE(), motor_now->p_alpha_v_bus);
-	foc_calibration_adc(false, currents);
+	foc_raw_adc(false, currents);
 	mc_interface_mc_timer_isr_foc(is_second_motor, dt, GET_INPUT_VOLTAGE());
 #if defined HW_HAS_DUAL_MOTORS || defined HW_HAS_DUAL_PARALLEL
 	m_isr_motor = 0;
@@ -3998,8 +3966,8 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 
 #ifdef HFI_SAT_FOC
-	if (UTILS_UNLIKELY(foc_calibration_motor == motor_now)) {
-		control_loop_calibration(motor_now, is_second_motor, dt, curr0, curr1, curr2, norm_curr_ofs);
+	if (UTILS_UNLIKELY(foc_raw_motor == motor_now)) {
+		control_loop_raw(motor_now, is_second_motor, dt, curr0, curr1, curr2, norm_curr_ofs);
 		return;
 	}
 

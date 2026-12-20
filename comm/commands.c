@@ -55,7 +55,6 @@
 #include "conf_custom.h"
 #include "comm_usb.h"
 #ifdef HFI_SAT_FOC
-#include "foc_calibration.h"
 #include "hfi_foc.h"
 #endif
 
@@ -227,12 +226,6 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	if (!send_func_can_fwd) {
 		send_func_can_fwd = reply_func;
 	}
-
-#ifdef HFI_SAT_FOC
-	if (packet_id != COMM_HFI_SAT && !foc_calibration_allow(packet_id)) {
-		return;
-	}
-#endif
 
 	switch (packet_id) {
 	case COMM_FW_VERSION: {
@@ -725,9 +718,6 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		break;
 
 	case COMM_ALIVE:
-#ifdef HFI_SAT_FOC
-		foc_calibration_alive(reply_func);
-#endif
 		SHUTDOWN_RESET();
 		timeout_reset();
 		break;
@@ -1717,9 +1707,6 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	// Blocking commands. Only one of them runs at any given time, in their
 	// own thread. If other blocking commands come before the previous one has
 	// finished, they are discarded.
-#ifdef HFI_SAT_FOC
-	case COMM_HFI_SAT:
-#endif
 	case COMM_TERMINAL_CMD:
 	case COMM_DETECT_MOTOR_R_L:
 	case COMM_DETECT_ENCODER:
@@ -1743,19 +1730,11 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			break;
 		}
 		// USB and CAN can arrive together. Claim the one slot before
-		// copying a packet or reserving the motor for calibration.
+		// copying a packet.
 		chSysLock();
 		bool busy = is_blocking;
 		is_blocking = true;
 		chSysUnlock();
-#ifdef HFI_SAT_FOC
-		if (packet_id == COMM_HFI_SAT && !foc_calibration_request(data, len, reply_func, busy)) {
-			if (!busy) {
-				is_blocking = false;
-			}
-			break;
-		}
-#endif
 		if (!busy) {
 			memcpy(blocking_thread_cmd_buffer, data - 1, len + 1);
 			blocking_thread_cmd_len = len + 1;
@@ -2185,11 +2164,6 @@ static THD_FUNCTION(blocking_thread, arg) {
 		len--;
 
 		switch (packet_id) {
-#ifdef HFI_SAT_FOC
-		case COMM_HFI_SAT:
-			foc_calibration_execute(send_func_blocking);
-			break;
-#endif
 		case COMM_DETECT_MOTOR_R_L: {
 			mc_configuration *mcconf = mempools_alloc_mcconf();
 			*mcconf = *mc_interface_get_configuration();
