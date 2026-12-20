@@ -425,25 +425,18 @@ static inline __attribute__((always_inline)) void foc_flux_step(motor_all_state_
 	float dn = gd_n * gd_n + gq_n2 + fk->flux_dn_min;
 	float sensitivity = (gb * za - ga * zb) * f->inv_pm_4;
 	float d_rad = sensitivity * sensitivity + (1.f + gq_n2);
-	bool do_lambda = conf->foc_flux_drop > 0.f;
-	float d_load = 1.f;
-	if (do_lambda) {
-		float load = iq * f->lq_inv_pm;
-		d_load = 1.f + load * load;
-	}
+	float load = iq * f->lq_inv_pm;
+	float d_load = 1.f + load * load;
 	float drop = r_iq * r_iq;
 	float em_w = f->em_w_k * omega;
 	float d_rbias = drop + em_w * em_w + fk->flux_rb_min;
 
 	float p_nr = dn * d_rad;
 	float p_lr = d_load * d_rbias;
-	// Bit 1: the sensitivity reverses, as iq * speed or the sensitivity is zero or their signs differ
-	uint32_t stage3_flags = (uint32_t)do_lambda;
+	// The sensitivity reverses, as iq * speed or the sensitivity is zero or their signs differ
 	uint32_t sens_bits;
 	memcpy(&sens_bits, &sensitivity, sizeof(sens_bits));
-	if ((iq_spd_bits << 1) == 0u || (sens_bits << 1) == 0u || (int32_t)(iq_spd_bits ^ sens_bits) < 0) {
-		stage3_flags |= 2u;
-	}
+	bool reverses = (iq_spd_bits << 1) == 0u || (sens_bits << 1) == 0u || (int32_t)(iq_spd_bits ^ sens_bits) < 0;
 	float inv_all = 1.f / (p_nr * p_lr);
 	float inv_nr = inv_all * p_lr;
 	float inv_lr = inv_all * p_nr;
@@ -491,23 +484,21 @@ static inline __attribute__((always_inline)) void foc_flux_step(motor_all_state_
 	float y_out = obs->x2 - decay * eb + dec_epm * gb;
 
 	float rate = f->dt_08 * min_f(omega, fk->flux_w_cap);
-	if (stage3_flags & 1u) {
-		float inv_load = inv_lr * d_rbias;
-		float pm_lim = f->pm_lim;
-		// At high Iq most of the residual can be uncertainty in iron saturation.
-		// Most estimates are interior. Form only the bound we reach.
-		float estimate = obs->lambda_est + (.5f * rate) * gq_n * radial * inv_load;
-		if (UTILS_UNLIKELY(fabsf(estimate - pm) > pm_lim)) {
-			estimate = estimate > pm ? pm + pm_lim : pm - pm_lim;
-		}
-		obs->lambda_est = estimate;
+	// At high Iq most of the residual can be uncertainty in iron saturation.
+	// Most estimates are interior. Form only the bound we reach.
+	float inv_load = inv_lr * d_rbias;
+	float pm_lim = f->pm_lim;
+	float estimate = obs->lambda_est + (.5f * rate) * gq_n * radial * inv_load;
+	if (UTILS_UNLIKELY(fabsf(estimate - pm) > pm_lim)) {
+		estimate = estimate > pm ? pm + pm_lim : pm - pm_lim;
 	}
+	obs->lambda_est = estimate;
 	float delta = f->inv_pm_4 * sensitivity * radial;
 	float d_lim = fk->flux_d_lim;
 	if (UTILS_UNLIKELY(fabsf(delta) > d_lim)) {
 		delta = delta > 0.f ? d_lim : -d_lim;
 	}
-	if (stage3_flags & 2u) {
+	if (reverses) {
 		delta *= fk->flux_d_rev;
 	}
 	float old = f->r_bias;
