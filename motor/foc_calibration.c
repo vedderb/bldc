@@ -332,7 +332,11 @@ void foc_calibration_adc(bool v7, const float *sample) {
 	if (v7) {
 		physical[0] = (GET_CURRENT1() - c->foc_offsets_current[0]) * FAC_CURRENT1;
 		physical[1] = (GET_CURRENT2() - c->foc_offsets_current[1]) * FAC_CURRENT2;
+#ifdef HW_HAS_3_SHUNTS
 		physical[2] = (GET_CURRENT3() - c->foc_offsets_current[2]) * FAC_CURRENT3;
+#else
+		physical[2] = -(physical[0] + physical[1]);
+#endif
 		sample = physical;
 	}
 #endif
@@ -376,8 +380,13 @@ void foc_calibration_adc(bool v7, const float *sample) {
 		return;
 	}
 	if (!d->ticks) {
+#ifdef HW_HAS_3_SHUNTS
 		// The largest Clarke vector due to rounding three ADCs is 2/3 count.
 		float idle = 1.f + (2.f / 3.f) * FAC_CURRENT;
+#else
+		// With two ADCs it is one count.
+		float idle = 1.f + FAC_CURRENT;
+#endif
 		if (norm2 > idle * idle || ticks_left(false) < 1800) {
 			finish(CAL_NOT_IDLE);
 			return;

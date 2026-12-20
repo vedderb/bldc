@@ -3336,13 +3336,21 @@ FOC_ICODERAM static void hfi_sat_v7_write(hfi_foc_t *h, motor_all_state_t *m, bo
 	if (second) {
 		curr[0] = (GET_CURRENT1_M2() - c->foc_offsets_current[0]) * FAC_CURRENT1_M2;
 		curr[1] = (GET_CURRENT2_M2() - c->foc_offsets_current[1]) * FAC_CURRENT2_M2;
+#ifdef HW_HAS_3_SHUNTS
 		curr[2] = (GET_CURRENT3_M2() - c->foc_offsets_current[2]) * FAC_CURRENT3_M2;
+#else
+		curr[2] = -(curr[0] + curr[1]);
+#endif
 		return;
 	}
 #endif
 	curr[0] = (GET_CURRENT1() - c->foc_offsets_current[0]) * FAC_CURRENT1;
 	curr[1] = (GET_CURRENT2() - c->foc_offsets_current[1]) * FAC_CURRENT2;
+#ifdef HW_HAS_3_SHUNTS
 	curr[2] = (GET_CURRENT3() - c->foc_offsets_current[2]) * FAC_CURRENT3;
+#else
+	curr[2] = -(curr[0] + curr[1]);
+#endif
 #endif
 }
 

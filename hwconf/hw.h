@@ -44,14 +44,12 @@
 #endif
 
 // LC-HFI (load calibrated high frequency injection), its calibrations and the
-// saturated flux observer need all three phase currents.
-#ifdef HW_HAS_3_SHUNTS
+// saturated flux observer. With two shunts the third current is derived.
 #ifndef HFI_SAT_FOC
 #define HFI_SAT_FOC
 #endif
 #ifndef FOC_FLUX_OBSERVER
 #define FOC_FLUX_OBSERVER
-#endif
 #endif
 
 #ifndef FW_NAME
