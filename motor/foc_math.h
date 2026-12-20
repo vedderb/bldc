@@ -430,7 +430,7 @@ static inline float foc_deadtime_fundamental(float dead) {
 static inline float foc_bemf(const mc_configuration *conf, float speed) {
 	float emf = speed * conf->foc_motor_flux_linkage;
 #ifdef HFI_SAT_FOC
-	if (conf->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
+	if (conf->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI &&
 			conf->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
 		float x = fabsf(speed) * conf->foc_motor_l;
 		emf *= x / (x + conf->foc_motor_r);
@@ -843,7 +843,7 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 #ifdef HFI_SAT_FOC
 		// The open-loop timer runs in every sensor mode. Saturation
 		// HFI skips this call during injection and owns the handover.
-		forced = forced && conf_now->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT;
+		forced = forced && conf_now->foc_sensor_mode != FOC_SENSOR_MODE_LC_HFI;
 #endif
 		if (phase && motor->m_flux.lq > 0.0f && motor->m_control_mode < CONTROL_MODE_HANDBRAKE && !forced) {
 			foc_flux_update(motor, state, phase, i_alpha, i_beta, dt);

@@ -57,7 +57,7 @@ HFI_COLD_OS void foc_flux_configure(motor_all_state_t *motor) {
 	if (c->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS ||
 			c->foc_sensor_mode == FOC_SENSOR_MODE_HALL ||
 #ifdef HFI_SAT_FOC
-			c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT ||
+			c->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI ||
 #endif
 			c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_START) {
 		motor->m_using_encoder = false;

@@ -96,7 +96,7 @@ motor_all_state_t *volatile foc_calibration_motor;
 static bool supported(const volatile mc_configuration *c) {
 	return hfi_foc_supported(c, c->foc_f_zv) && (operation == CAL_FLUX ||
 			c->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS ||
-			c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT);
+			c->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI);
 }
 
 // found is the new profile, or the two results of the flux measurement.
@@ -130,15 +130,15 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 		vals[10] = 100.f * found->slot;
 	} else if (op != CAL_CALIBRATE && hfi_foc_has_profile(c, FAC_CURRENT)) {
 		out[8] = !flux;
-		out[9] = c->foc_hfi_sat_invert != 0;
-		vals[0] = c->foc_hfi_sat_load;
-		vals[1] = c->foc_hfi_sat_floor;
-		vals[2] = c->foc_hfi_sat_current;
-		vals[7] = c->foc_hfi_sat_bias;
+		out[9] = c->foc_lc_hfi_invert != 0;
+		vals[0] = c->foc_lc_hfi_load;
+		vals[1] = c->foc_lc_hfi_floor;
+		vals[2] = c->foc_lc_hfi_current;
+		vals[7] = c->foc_lc_hfi_bias;
 		for (int k = 0; k < HFI_SAT_TERMS; k++) {
-			vals[8 + k] = c->foc_hfi_sat_cross[k];
+			vals[8 + k] = c->foc_lc_hfi_cross[k];
 		}
-		vals[10] = c->foc_hfi_sat_slot;
+		vals[10] = c->foc_lc_hfi_slot;
 	}
 	if (c->m_sensor_port_mode == SENSOR_PORT_MODE_HALL) {
 		out[10] = utils_read_hall(mc_interface_get_motor_thread() == 2, 0);

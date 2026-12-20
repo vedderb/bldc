@@ -534,7 +534,7 @@ void foc_precalc_values(motor_all_state_t *motor) {
 #ifdef HFI_SAT_FOC
 	// Limit delay through a rapid braking reversal. The previous
 	// direction can persist in the speed estimate after zero speed.
-	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT) {
+	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI) {
 		motor->p_alpha_speed_fast = ema_alpha_tau(HFI_SAT_SPEED_TAU, motor->p_dt);
 	}
 #endif

@@ -1441,7 +1441,7 @@ static float flux_test_current(float max_current, float resistance) {
 // A new R, L and flux measurement may describe a different motor.
 // Preserve other sensor and observer choices while dropping both fits.
 static void hfi_reset_profile(mc_configuration *c) {
-	if (c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT) {
+	if (c->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI) {
 		c->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
 	}
 	if (c->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
@@ -1450,14 +1450,14 @@ static void hfi_reset_profile(mc_configuration *c) {
 		c->foc_sat_comp = MCCONF_FOC_SAT_COMP;
 	}
 	c->foc_flux_lq = MCCONF_FOC_FLUX_LQ;
-	c->foc_hfi_sat_invert = MCCONF_FOC_HFI_SAT_INVERT;
-	c->foc_hfi_sat_current = MCCONF_FOC_HFI_SAT_CURRENT;
-	c->foc_hfi_sat_load = MCCONF_FOC_HFI_SAT_LOAD;
-	c->foc_hfi_sat_cross[0] = MCCONF_FOC_HFI_SAT_CROSS_0;
-	c->foc_hfi_sat_cross[1] = MCCONF_FOC_HFI_SAT_CROSS_1;
-	c->foc_hfi_sat_slot = MCCONF_FOC_HFI_SAT_SLOT;
-	c->foc_hfi_sat_bias = MCCONF_FOC_HFI_SAT_BIAS;
-	c->foc_hfi_sat_floor = MCCONF_FOC_HFI_SAT_FLOOR;
+	c->foc_lc_hfi_invert = MCCONF_FOC_LC_HFI_INVERT;
+	c->foc_lc_hfi_current = MCCONF_FOC_LC_HFI_CURRENT;
+	c->foc_lc_hfi_load = MCCONF_FOC_LC_HFI_LOAD;
+	c->foc_lc_hfi_cross[0] = MCCONF_FOC_LC_HFI_CROSS_0;
+	c->foc_lc_hfi_cross[1] = MCCONF_FOC_LC_HFI_CROSS_1;
+	c->foc_lc_hfi_slot = MCCONF_FOC_LC_HFI_SLOT;
+	c->foc_lc_hfi_bias = MCCONF_FOC_LC_HFI_BIAS;
+	c->foc_lc_hfi_floor = MCCONF_FOC_LC_HFI_FLOOR;
 }
 #endif
 

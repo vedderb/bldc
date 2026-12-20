@@ -381,29 +381,29 @@
 #ifndef MCCONF_FOC_HFI_SAMPLES
 #define MCCONF_FOC_HFI_SAMPLES			HFI_SAMPLES_16 // Samples per motor revolution for HFI
 #endif
-#ifndef MCCONF_FOC_HFI_SAT_INVERT
-#define MCCONF_FOC_HFI_SAT_INVERT		false // Turn the magnetic pole decision by 180 degrees
+#ifndef MCCONF_FOC_LC_HFI_INVERT
+#define MCCONF_FOC_LC_HFI_INVERT		false // Turn the magnetic pole decision by 180 degrees
 #endif
-#ifndef MCCONF_FOC_HFI_SAT_CROSS_0
-#define MCCONF_FOC_HFI_SAT_CROSS_0		0.0 // Percent of the carrier current that crosses the carrier at the load current, the part that grows with the q current
+#ifndef MCCONF_FOC_LC_HFI_CROSS_0
+#define MCCONF_FOC_LC_HFI_CROSS_0		0.0 // Percent of the carrier current that crosses the carrier at the load current, the part that grows with the q current
 #endif
-#ifndef MCCONF_FOC_HFI_SAT_CROSS_1
-#define MCCONF_FOC_HFI_SAT_CROSS_1		0.0 // The part that grows with the square of the q current
+#ifndef MCCONF_FOC_LC_HFI_CROSS_1
+#define MCCONF_FOC_LC_HFI_CROSS_1		0.0 // The part that grows with the square of the q current
 #endif
-#ifndef MCCONF_FOC_HFI_SAT_SLOT
-#define MCCONF_FOC_HFI_SAT_SLOT			0.0 // Percent that the slots of the stator add to it without load
+#ifndef MCCONF_FOC_LC_HFI_SLOT
+#define MCCONF_FOC_LC_HFI_SLOT			0.0 // Percent that the slots of the stator add to it without load
 #endif
-#ifndef MCCONF_FOC_HFI_SAT_LOAD
-#define MCCONF_FOC_HFI_SAT_LOAD			0.0 // Largest current of the calibration under load
+#ifndef MCCONF_FOC_LC_HFI_LOAD
+#define MCCONF_FOC_LC_HFI_LOAD			0.0 // Largest current of the calibration under load
 #endif
-#ifndef MCCONF_FOC_HFI_SAT_BIAS
-#define MCCONF_FOC_HFI_SAT_BIAS			0.0 // d current in percent of the q current
+#ifndef MCCONF_FOC_LC_HFI_BIAS
+#define MCCONF_FOC_LC_HFI_BIAS			0.0 // d current in percent of the q current
 #endif
-#ifndef MCCONF_FOC_HFI_SAT_FLOOR
-#define MCCONF_FOC_HFI_SAT_FLOOR		0.0 // Least d current in percent of the load current
+#ifndef MCCONF_FOC_LC_HFI_FLOOR
+#define MCCONF_FOC_LC_HFI_FLOOR		0.0 // Least d current in percent of the load current
 #endif
-#ifndef MCCONF_FOC_HFI_SAT_CURRENT
-#define MCCONF_FOC_HFI_SAT_CURRENT		0.0 // Calibration current, zero without a calibration
+#ifndef MCCONF_FOC_LC_HFI_CURRENT
+#define MCCONF_FOC_LC_HFI_CURRENT		0.0 // Calibration current, zero without a calibration
 #endif
 #ifndef MCCONF_FOC_FLUX_LQ
 // The stock measurement gives about 90 percent of the unsaturated Lq

@@ -49,7 +49,7 @@ typedef enum {
 	FOC_SENSOR_MODE_HFI_V4,
 	FOC_SENSOR_MODE_HFI_V5,
 	FOC_SENSOR_MODE_ENCODER_AB,
-	FOC_SENSOR_MODE_HFI_SAT // Replaced by sensorless without HFI_SAT_FOC
+	FOC_SENSOR_MODE_LC_HFI // Replaced by sensorless without HFI_SAT_FOC
 } mc_foc_sensor_mode;
 
 typedef enum {
@@ -473,19 +473,19 @@ typedef struct {
 	uint16_t foc_hfi_start_samples;
 	float foc_hfi_obs_ovr_sec;
 	foc_hfi_samples foc_hfi_samples;
-	// HFI Saturation
-	float foc_hfi_sat_current; // Calibration current. Zero without a calibration.
-	float foc_hfi_sat_load; // Largest current of the calibration under load
+	// LC-HFI, load calibrated high frequency injection
+	float foc_lc_hfi_current; // Calibration current. Zero without a calibration.
+	float foc_lc_hfi_load; // Largest current of the calibration under load
 	// Percent of the carrier current that crosses a carrier on the pole
 	// at that current: the part that grows with the q current and the
 	// part that grows with its square
-	float foc_hfi_sat_cross[2];
+	float foc_lc_hfi_cross[2];
 	// Percent that the slots of the stator add to it without load, as the
 	// sine of six times the angle of the rotor
-	float foc_hfi_sat_slot;
-	float foc_hfi_sat_bias; // d current in percent of the q current
-	float foc_hfi_sat_floor; // Least d current in percent of the load current
-	bool foc_hfi_sat_invert; // Turn the pole decision by 180 degrees
+	float foc_lc_hfi_slot;
+	float foc_lc_hfi_bias; // d current in percent of the q current
+	float foc_lc_hfi_floor; // Least d current in percent of the load current
+	bool foc_lc_hfi_invert; // Turn the pole decision by 180 degrees
 	uint8_t foc_offsets_cal_mode;
 	float foc_offsets_current[3];
 	float foc_offsets_voltage[3];

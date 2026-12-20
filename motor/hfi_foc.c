@@ -47,14 +47,14 @@ HFI_COLD_OS bool hfi_foc_supported(const volatile mc_configuration *c, float rat
 HFI_COLD_OS bool hfi_foc_has_profile(const volatile mc_configuration *c, float amps_per_count) {
 	// The coefficients are normalized to the original measurement. The
 	// current requested by a ride profile can change without a new fit.
-	return c->foc_hfi_sat_bias <= 100.f * HFI_SAT_BIAS_MAX &&
-			c->foc_hfi_sat_current >= .1f && c->foc_hfi_sat_current <= 3276.7f &&
-			c->foc_hfi_sat_current >= 32.f * amps_per_count &&
-			c->foc_hfi_sat_current <= c->l_abs_current_max;
+	return c->foc_lc_hfi_bias <= 100.f * HFI_SAT_BIAS_MAX &&
+			c->foc_lc_hfi_current >= .1f && c->foc_lc_hfi_current <= 3276.7f &&
+			c->foc_lc_hfi_current >= 32.f * amps_per_count &&
+			c->foc_lc_hfi_current <= c->l_abs_current_max;
 }
 
 HFI_COLD_OS bool hfi_foc_config_ok(const volatile mc_configuration *c, float amps_per_count) {
-	return c->motor_type != MOTOR_TYPE_FOC || c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
+	return c->motor_type != MOTOR_TYPE_FOC || c->foc_sensor_mode != FOC_SENSOR_MODE_LC_HFI ||
 			(hfi_foc_supported(c, c->foc_f_zv) && hfi_foc_has_profile(c, amps_per_count) &&
 			drive_limit(c) >= 32.f * amps_per_count &&
 			c->l_current_min * c->l_current_min_scale <= 0.f);
@@ -91,11 +91,11 @@ HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *
 }
 
 static hfi_cal_t profile(const mc_configuration *c) {
-	hfi_cal_t cal = {.invert = c->foc_hfi_sat_invert, .bias = .01f * c->foc_hfi_sat_bias,
-			.floor = .01f * c->foc_hfi_sat_floor, .load = c->foc_hfi_sat_load,
-			.slot = .01f * c->foc_hfi_sat_slot};
+	hfi_cal_t cal = {.invert = c->foc_lc_hfi_invert, .bias = .01f * c->foc_lc_hfi_bias,
+			.floor = .01f * c->foc_lc_hfi_floor, .load = c->foc_lc_hfi_load,
+			.slot = .01f * c->foc_lc_hfi_slot};
 	for (int k = 0; k < HFI_SAT_TERMS; k++) {
-		cal.cross[k] = .01f * c->foc_hfi_sat_cross[k];
+		cal.cross[k] = .01f * c->foc_lc_hfi_cross[k];
 	}
 	return cal;
 }
@@ -108,7 +108,7 @@ static hfi_cal_t profile(const mc_configuration *c) {
 // The measurements that the pulse levels and the tracker were set up for.
 HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m, float step) {
 	const mc_configuration *c = m->m_conf;
-	*cfg = (hfi_settings_t){.dt = m->p_dt, .current = c->foc_hfi_sat_current, .ld = m->p_ld, .lq = m->p_lq,
+	*cfg = (hfi_settings_t){.dt = m->p_dt, .current = c->foc_lc_hfi_current, .ld = m->p_ld, .lq = m->p_lq,
 			.flux = c->foc_motor_flux_linkage, .resistance = c->foc_motor_r, .low_side = HFI_SAT_LOW_SIDE};
 	float bus = m->m_motor_state.v_bus;
 	hfi_sat_defaults(cfg, bus);
@@ -146,9 +146,9 @@ HFI_COLD_OS bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m) {
 	float lq = m->p_lq;
 	hfi_sat_normalize_axes(&ld, &lq);
 	update_crossover(h, m);
-	if (c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
+	if (c->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI &&
 			c->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0 && cfg->dt == m->p_dt &&
-			cfg->ld == ld && cfg->lq == lq && cfg->current == c->foc_hfi_sat_current &&
+			cfg->ld == ld && cfg->lq == lq && cfg->current == c->foc_lc_hfi_current &&
 			same_profile(cal, c)) {
 		return true;
 	}

@@ -363,7 +363,7 @@ void mc_interface_sanitize_configuration(mc_configuration *conf) {
 	}
 
 #ifdef HFI_SAT_FOC
-	const mc_foc_sensor_mode sensor_last = FOC_SENSOR_MODE_HFI_SAT;
+	const mc_foc_sensor_mode sensor_last = FOC_SENSOR_MODE_LC_HFI;
 #else
 	const mc_foc_sensor_mode sensor_last = FOC_SENSOR_MODE_ENCODER_AB;
 #endif
@@ -387,10 +387,10 @@ void mc_interface_sanitize_configuration(mc_configuration *conf) {
 	}
 
 	clamp_setting(&conf->foc_flux_lq, 35.0, 255.0);
-	clamp_setting(&conf->foc_hfi_sat_load, 0.0, 3276.7);
-	clamp_setting(&conf->foc_hfi_sat_bias, 0.0, 100.0 * HFI_SAT_BIAS_MAX);
+	clamp_setting(&conf->foc_lc_hfi_load, 0.0, 3276.7);
+	clamp_setting(&conf->foc_lc_hfi_bias, 0.0, 100.0 * HFI_SAT_BIAS_MAX);
 	// A floor of the whole load current leaves no q current
-	clamp_setting(&conf->foc_hfi_sat_floor, 0.0, 95.0);
+	clamp_setting(&conf->foc_lc_hfi_floor, 0.0, 95.0);
 }
 
 void mc_interface_set_configuration(mc_configuration *configuration) {

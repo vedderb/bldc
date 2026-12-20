@@ -4187,7 +4187,7 @@ The following selection of app and motor parameters can be read and set from Lis
                         ;    7: FOC_SENSOR_MODE_HFI_V4
                         ;    8: FOC_SENSOR_MODE_HFI_V5
                         ;    9: FOC_SENSOR_MODE_ENCODER_AB
-                        ;   10: FOC_SENSOR_MODE_HFI_SAT, sensorless in firmware without HFI Saturation
+                        ;   10: FOC_SENSOR_MODE_LC_HFI, sensorless in firmware without LC-HFI
 'foc-encoder-offset     ; Encoder zero and motor zero offset (FW 6.06+)
 'foc-encoder-inverted   ; Encoder vs motor direction inverted (FW 6.06+)
 'foc-encoder-ratio      ; Ratio between electrical and encoder turns (FW 6.06+)

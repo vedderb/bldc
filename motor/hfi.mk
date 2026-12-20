@@ -1,4 +1,4 @@
-# Opt-in HFI Saturation and saturated flux observer, including both
+# Opt-in LC-HFI (load calibrated high frequency injection) and saturated flux observer, including both
 # on-board calibrations. VESC Tool finds them by their status reply to COMM_HFI_SAT.
 CSRC += motor/hfi_saturation.c motor/hfi_foc.c motor/foc_flux.c
 CSRC += motor/hfi_calibration.c motor/foc_calibration.c motor/foc_flux_calibration.c

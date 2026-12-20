@@ -572,7 +572,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 #ifdef HFI_SAT_FOC
 			// An unusable HFI setup would leave a motor that does not start.
 			if (!hfi_foc_config_ok(mcconf, FAC_CURRENT)) {
-				commands_printf("Not written: HFI Saturation needs FOC, V0 sampling at 20 to %d kHz, "
+				commands_printf("Not written: LC-HFI needs FOC, V0 sampling at 20 to %d kHz, "
 						"detected motor parameters, a valid fit and enough drive current for the probe",
 						HFI_FOC_MAX_KHZ);
 				mempools_free_mcconf(mcconf);
@@ -584,10 +584,10 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			mc_interface_select_motor_thread(motor_this == 2 ? 1 : 2);
 			const volatile mc_configuration *other = mc_interface_get_configuration();
 			mc_interface_select_motor_thread(motor_this);
-			if (other->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
+			if (other->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI &&
 					mcconf->foc_f_zv != other->foc_f_zv &&
 					!hfi_foc_supported(other, mcconf->foc_f_zv)) {
-				commands_printf("Not written: HFI Saturation on the other motor cannot use this PWM frequency");
+				commands_printf("Not written: LC-HFI on the other motor cannot use this PWM frequency");
 				mempools_free_mcconf(mcconf);
 				break;
 			}
