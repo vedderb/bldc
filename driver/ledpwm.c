@@ -24,7 +24,7 @@
 #include <math.h>
 
 // Private variables
-static volatile uint8_t led_values[LEDPWM_LED_NUM];
+FOC_CCMRAM static volatile uint8_t led_values[LEDPWM_LED_NUM];
 static volatile bool led_values_override[LEDPWM_LED_NUM] = {false};
 
 // Precomputed gamma table: round((i / 200)^(1 / 0.45) * 200) for i = 0..200.
@@ -124,12 +124,73 @@ void ledpwm_led_off(int led) {
  * Call this function as fast as possible, with a deterministic rate.
  */
 FOC_ICODERAM void ledpwm_update_pwm(void) {
-	static uint32_t cnt_state = 0;
+	FOC_CCMRAM static uint32_t cnt_state;
 	uint32_t cnt = cnt_state + 1;
 	if (cnt >= LEDPWM_CNT_TOP) {
 		cnt = 0;
 	}
 	cnt_state = cnt;
+
+	// With the switch LEDs, odd counts update those and even counts the status LEDs. That halves
+	// the work and the resolution, but not the PWM frequency.
+#ifdef LED_PWM1_ON
+	if (cnt & 1u) {
+#if defined(SWITCH_LED_1_GPIO) && defined(SWITCH_LED_2_GPIO) && defined(SWITCH_LED_3_GPIO) && !defined(LED_PWM4_ON)
+		// One write for all three, which are on when low on all boards that have them
+		if (SWITCH_LED_1_GPIO == SWITCH_LED_2_GPIO && SWITCH_LED_1_GPIO == SWITCH_LED_3_GPIO) {
+			uint32_t off = 0;
+			if (cnt >= led_values[LED_HW1]) off |= (1u << SWITCH_LED_1_PIN);
+			if (cnt >= led_values[LED_HW2]) off |= (1u << SWITCH_LED_2_PIN);
+			if (cnt >= led_values[LED_HW3]) off |= (1u << SWITCH_LED_3_PIN);
+			const uint32_t all = (1u << SWITCH_LED_1_PIN) | (1u << SWITCH_LED_2_PIN) | (1u << SWITCH_LED_3_PIN);
+			SWITCH_LED_1_GPIO->BSRR.W = off | ((off ^ all) << 16);
+			return;
+		}
+#endif
+		if (cnt >= led_values[LED_HW1]) {
+			LED_PWM1_OFF();
+		} else {
+			LED_PWM1_ON();
+		}
+
+#ifdef LED_PWM2_ON
+		if (cnt >= led_values[LED_HW2]) {
+			LED_PWM2_OFF();
+		} else {
+			LED_PWM2_ON();
+		}
+#endif
+
+#ifdef LED_PWM3_ON
+		if (cnt >= led_values[LED_HW3]) {
+			LED_PWM3_OFF();
+		} else {
+			LED_PWM3_ON();
+		}
+#endif
+
+#ifdef LED_PWM4_ON
+		if (cnt >= led_values[LED_HW4]) {
+			LED_PWM4_OFF();
+		} else {
+			LED_PWM4_ON();
+		}
+#endif
+		return;
+	}
+#endif
+
+#if defined(LED_GREEN_GPIO) && defined(LED_RED_GPIO) && !defined(HW_LED_INVERTED)
+	// One write for both, which are on when high
+	if (LED_GREEN_GPIO == LED_RED_GPIO) {
+		uint32_t bsrr = (cnt >= led_values[LED_GREEN]) ?
+				(1u << (LED_GREEN_PIN + 16)) : (1u << LED_GREEN_PIN);
+		bsrr |= (cnt >= led_values[LED_RED]) ?
+				(1u << (LED_RED_PIN + 16)) : (1u << LED_RED_PIN);
+		LED_GREEN_GPIO->BSRR.W = bsrr;
+		return;
+	}
+#endif
 
 	if (cnt >= led_values[LED_GREEN]) {
 		LED_GREEN_OFF();
@@ -142,36 +203,4 @@ FOC_ICODERAM void ledpwm_update_pwm(void) {
 	} else {
 		LED_RED_ON();
 	}
-
-#ifdef LED_PWM1_ON
-	if (cnt >= led_values[LED_HW1]) {
-		LED_PWM1_OFF();
-	} else {
-		LED_PWM1_ON();
-	}
-#endif
-
-#ifdef LED_PWM2_ON
-	if (cnt >= led_values[LED_HW2]) {
-		LED_PWM2_OFF();
-	} else {
-		LED_PWM2_ON();
-	}
-#endif
-
-#ifdef LED_PWM3_ON
-	if (cnt >= led_values[LED_HW3]) {
-		LED_PWM3_OFF();
-	} else {
-		LED_PWM3_ON();
-	}
-#endif
-
-#ifdef LED_PWM4_ON
-	if (cnt >= led_values[LED_HW4]) {
-		LED_PWM4_OFF();
-	} else {
-		LED_PWM4_ON();
-	}
-#endif
 }

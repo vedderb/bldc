@@ -98,15 +98,28 @@ typedef struct {
 	bool open; // Calibration measures the response in all directions
 	uint8_t sweeps, sweep;
 	uint16_t pos, miss;
+	uint16_t hold; // Estimates that only settle the carrier level
+	bool polar; // The angle of the scan is that of the pole vector
+	int8_t prefer; // Take the pole vector if positive, the line if negative
 	uint32_t noise;
 	hfi_cal_t cal;
 	float angle, speed;
 	hfi_vec_t current; // Carrier removed, for the current controller
 	hfi_vec_t axis;
-	// The last sample, its change from the one before, and the carrier
-	// flux between them. Flux steps of the half period in progress (b)
-	// and of the next two (a, next), in units of the carrier flux.
-	hfi_vec_t last, di, inc, a, b, next;
+	// Tracking history and scan accumulators are used in disjoint states (HFI_TRACKING vs HFI_ACQUIRING).
+	union {
+		struct {
+			// The last sample, its change from the one before, and the carrier
+			// flux between them. Flux steps of the half period in progress (b)
+			// and of the next two (a, next), in units of the carrier flux.
+			hfi_vec_t last, di, inc, a, b, next;
+		};
+		struct {
+			hfi_vec_t zero, first, part;
+			hfi_vec_t polev; // Sum of the pole vectors of the sweeps, and of their squares
+			float polev_sq;
+		};
+	};
 	float ripple; // Carrier current along axis
 	float dead; // A sixth of the carrier flux that a phase loses in the dead time
 	float volts, volts_inv; // Carrier volts and their reciprocal, see hfi_sat_set_volts
@@ -118,12 +131,7 @@ typedef struct {
 	// Scan results. The pole terms are relative to axis.
 	float saliency, snr, response, pole, pole_sq;
 	float share; // Share of the scan voltage in use
-	hfi_vec_t zero, first, sum[3], part;
-	uint16_t hold; // Estimates that only settle the carrier level
-	hfi_vec_t polev; // Sum of the pole vectors of the sweeps, and of their squares
-	float polev_sq;
-	bool polar; // The angle of the scan is that of the pole vector
-	int8_t prefer; // Take the pole vector if positive, the line if negative
+	hfi_vec_t sum[3];
 } hfi_sat_t;
 
 // The current limit applies to both currents. The largest q current of

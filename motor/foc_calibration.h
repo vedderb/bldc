@@ -40,4 +40,5 @@ void mcpwm_foc_hfi_switch(motor_all_state_t *m, bool run);
 void mcpwm_foc_hfi_pi(motor_all_state_t *m);
 void mcpwm_foc_hfi_duty(const motor_all_state_t *m, uint32_t a, uint32_t b, uint32_t c);
 
+
 #endif

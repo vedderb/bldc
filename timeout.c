@@ -33,7 +33,7 @@ static volatile KILL_SW_MODE timeout_kill_sw_mode;
 static volatile bool has_timeout;
 static volatile bool kill_sw_active;
 static volatile bool kill_sw_ext_set = false;
-volatile uint32_t timeout_feed_counter[MAX_THREADS_MONITOR];
+FOC_CCMRAM volatile uint32_t timeout_feed_counter[MAX_THREADS_MONITOR];
 
 // Threads
 static THD_WORKING_AREA(timeout_thread_wa, 256);

@@ -13,7 +13,7 @@ $(addprefix $(BUILDDIR)/obj/,$(HFI_MATH_OBJS)): COPT += -ffp-contract=off
 # Use section anchors for the other C objects to share address loads.
 HFI_LISP_OBJS = $(notdir $(LISPBMSRC:.c=.o))
 # The estimator marks what is not in the interrupt for size itself.
-HFI_FAST_OBJS = mcpwm_foc.o foc_math.o mc_interface.o foc_flux.o hfi_foc.o hfi_saturation.o \
+HFI_FAST_OBJS = mcpwm_foc.o foc_math.o foc_1dof.o mc_interface.o foc_flux.o hfi_foc.o hfi_saturation.o \
 	irq_handlers.o stm32_dma.o ledpwm.o timer.o enc_abi.o enc_sincos.o
 HFI_SIZE_OBJS = $(filter-out $(HFI_FAST_OBJS) $(HFI_LISP_OBJS),$(notdir $(CSRC:.c=.o)))
 $(addprefix $(BUILDDIR)/obj/,$(HFI_FAST_OBJS)): COPT += -fno-data-sections

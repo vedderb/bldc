@@ -30,6 +30,7 @@
 
 #include "mc_interface.h"
 #include "mcpwm_foc.h"
+#include "foc_math.h"
 #include "ledpwm.h"
 #include "comm_usb.h"
 #include "ledpwm.h"
@@ -341,6 +342,7 @@ static void foc_memory_init(void) {
 
 	memset(__sram2_dma_start__, 0, __sram2_dma_end__ - __sram2_dma_start__);
 	memset(__ram4_clear_start__, 0, __ram4_clear_end__ - __ram4_clear_start__);
+	foc_consts_init();
 
 	// Nothing runs from RAM with HW_FOC_ISR_IN_FLASH
 	const size_t icoderam_size = __icoderam_end__ - __icoderam_start__;

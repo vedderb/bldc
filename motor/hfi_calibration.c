@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "conf_general.h"
+#include "foc_calibration.h"
 #include "hfi_calibration.h"
 #include <stddef.h>
 #include "utils_math.h"
 #include "hfi_math.h"
+
+FOC_CCMRAM uint32_t foc_cal_scratch[85];
 
 // Sweeps averaged in each scan of the commissioning.
 #define CAL_SWEEPS 24
@@ -416,9 +419,10 @@ static bool load_fit(const cal_turn_t *sum, float *cross, float *weakest) {
 // Measure under load with the rotor at the angle that the estimator has,
 // and add the result to the sum.
 static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn_t *sum, float *weakest) {
-	FOC_CCMRAM static cal_load_t o;
+	_Static_assert(sizeof(cal_load_t) <= sizeof(foc_cal_scratch), "The load test needs more scratch");
+	cal_load_t *op = (cal_load_t *)foc_cal_scratch;
 	hfi_sat_t *s = d->state;
-	o = (cal_load_t){.bias = bias, .way = 1, .volts = d->volts, .least = least * d->load,
+	*op = (cal_load_t){.bias = bias, .way = 1, .volts = d->volts, .least = least * d->load,
 			.step = d->load * hfi_sat_span(bias, least) * (1.f / HFI_SAT_POINTS)};
 	// The carrier is the unit of the measurement. It has to fit beside
 	// the voltage that drives the current.
@@ -426,14 +430,14 @@ static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn
 	turn_carrier(s);
 	s->sum[0] = s->sum[1] = s->sum[2] = (hfi_vec_t){0};
 	s->pole_sq = 0.f;
-	bool done = d->execute(d, load_step, &o);
+	bool done = d->execute(d, load_step, op);
 	s->open = false;
 	if (!done) {
 		return HFI_CAL_ABORTED;
 	}
 	hfi_vec_t from = mul(s->axis, s->axis);
 	from.y = -from.y;
-	bool fit = o.done && load_sum(&o, sum, weakest, from);
+	bool fit = op->done && load_sum(op, sum, weakest, from);
 	if (fit) {
 		// What an estimate on the pole has along the profile, and
 		// without q current.
@@ -441,7 +445,7 @@ static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn
 		if (load_fit(sum, cross, &left)) {
 			*weakest = left;
 		}
-		const cal_bin_t *b = &o.idle;
+		const cal_bin_t *b = &op->idle;
 		float det = b->w * b->w - (b->r.x * b->r.x + b->r.y * b->r.y);
 		if (b->w > .25f * CAL_MIN_STEPS && det > .1f * b->w * b->w) {
 			hfi_vec_t qr = mul(b->q, b->r), pr = mul(b->p, conj_v(b->r));

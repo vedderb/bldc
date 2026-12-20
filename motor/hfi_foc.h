@@ -17,15 +17,13 @@
 // Electrical rad/s above which HFI always hands over to the observer.
 #define HFI_FOC_HANDOVER_LIMIT 400.f
 
-// Dual controllers also service the other motor's V7 in each interrupt.
-#ifdef HW_HAS_DUAL_MOTORS
-#define HFI_FOC_MAX_KHZ 30
-#else
+// Maximum PWM frequency supported for LC-HFI (40 kHz on both single and dual controllers).
 #define HFI_FOC_MAX_KHZ 40
-#endif
 
 typedef struct {
 	bool injecting, observer, locked, scanned, transfer, flux_obs;
+	uint16_t rising; // Periods left for it to rise before the estimate goes on
+	bool still; // Started with a scan, at rest
 	hfi_settings_t cfg;
 	hfi_vec_t next; // V7 preload while injecting
 	hfi_vec_t lag, terminal[3]; // Terminal voltages while coasting
@@ -33,8 +31,6 @@ typedef struct {
 	float ceiling_s3, crossover, r_inv_pm, mod_mag;
 	float least; // d current that stays without q current
 	float step; // Amps in one step of the current measurement
-	uint16_t rising; // Periods left for it to rise before the estimate goes on
-	bool still; // Started with a scan, at rest
 	hfi_sat_t sat;
 } hfi_foc_t;
 
@@ -60,10 +56,14 @@ void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m);
 bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m);
 // At V0, before the observer and the Park transform.
 // i is the Clarke transform of the shunt currents, see hfi_sat_clarke.
-bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, hfi_vec_t i);
+bool hfi_foc_sample_xy(hfi_foc_t *h, motor_all_state_t *m, float ix, float iy);
+static inline bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, hfi_vec_t i) {
+	return hfi_foc_sample_xy(h, m, i.x, i.y);
+}
 void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, float *iq);
 bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, float norm, uint32_t duty[3]);
 void hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]);
+bool hfi_foc_voltage_v0_mod(hfi_foc_t *h, motor_all_state_t *m, float norm, hfi_vec_t *mod);
 // After the V7 compare write. abc is NULL on low-side shunts.
 void hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3]);
 

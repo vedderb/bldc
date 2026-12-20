@@ -32,6 +32,7 @@
 #include "mc_interface.h"
 #include "mempools.h"
 #include "terminal.h"
+#include "timer.h"
 #include "app.h"
 
 #include <math.h>
@@ -47,7 +48,7 @@ typedef enum {
 
 volatile routine_rate_t m_routine_rate = routine_rate_1k;
 // Not static so that encoder_is_configured can be inlined
-encoder_type_t m_encoder_type_now = ENCODER_TYPE_NONE;
+FOC_CCMRAM encoder_type_t m_encoder_type_now;
 static float m_enc_custom_pos = 0.0;
 
 static THD_WORKING_AREA(routine_thread_wa, 256);
@@ -70,16 +71,19 @@ static void sincos_update_config(volatile mc_configuration *conf) {
 	float sph, cph;
 	sincosf(DEG2RAD_f(conf->m_encoder_sincos_phase_correction), &sph, &cph);
 
-	cfg->s_gain = 1.0 / conf->m_encoder_sin_amp;
-	cfg->s_offset = conf->m_encoder_sin_offset;
-	cfg->c_gain = 1.0 / conf->m_encoder_cos_amp;
-	cfg->c_offset = conf->m_encoder_cos_offset;
-	cfg->filter_constant = filter_constant;
+	const float s_gain = 1.0f / conf->m_encoder_sin_amp;
+	const float c_gain = 1.0f / conf->m_encoder_cos_amp;
+	cfg->s_adc_gain = (s_gain * (float)(V_REG / 4096.0)) * filter_constant;
+	cfg->c_adc_gain = (c_gain * (float)(V_REG / 4096.0)) * filter_constant;
+	cfg->s_ofs_gain = (conf->m_encoder_sin_offset * s_gain) * filter_constant;
+	cfg->c_ofs_gain = (conf->m_encoder_cos_offset * c_gain) * filter_constant;
+	cfg->one_minus_fc = 1.0f - filter_constant;
 	cfg->cph_inv = 1.0 / cph;
 	cfg->tph = sph / cph;
 	const float lag_div = filter_constant * conf->foc_encoder_ratio;
-	cfg->delay_comp = lag_div != 0.0 ?
-			(1.0 - filter_constant) / lag_div * (conf->foc_encoder_inverted ? -1.0 : 1.0) : 0.0;
+	const float delay_comp = lag_div != 0.0f ?
+			(1.0f - filter_constant) / lag_div * (conf->foc_encoder_inverted ? -1.0f : 1.0f) : 0.0f;
+	cfg->delay_comp_tick = delay_comp * (float)(180.0 / (M_PI * TIMER_HZ));
 }
 
 bool encoder_init(volatile mc_configuration *conf) {

@@ -49,7 +49,10 @@ typedef struct {
 	uint32_t v[3];
 } compare_t;
 
-FOC_CCMRAM static foc_flux_test_t flux_state;
+_Static_assert(sizeof(foc_flux_test_t) <= sizeof(foc_cal_scratch), "The flux test needs more scratch");
+static foc_flux_test_t *flux_scratch(void) {
+	return (foc_flux_test_t *)foc_cal_scratch;
+}
 
 typedef struct {
 	// Borrowed from the stopped motor's run-time HFI state.
@@ -68,21 +71,16 @@ typedef struct {
 	float inv_top, span, bus;
 	float peak2, angle, snr, saliency;
 	float load; // Largest current for the measurement under load
-	unsigned error;
+	uint8_t error;
 	bool second;
 } drive_t;
 
-// CCM RAM is full on the two-motor controller.
-#ifdef HW_HAS_DUAL_MOTORS
-static drive_t drive;
-#else
 FOC_CCMRAM static drive_t drive;
-#endif
 static volatile unsigned operation;
 static volatile bool cancelled;
 static bool timeout_brake;
 static volatile systime_t heartbeat;
-motor_all_state_t *volatile foc_calibration_motor;
+FOC_CCMRAM motor_all_state_t *volatile foc_calibration_motor;
 
 #ifdef HW_HAS_DUAL_MOTORS
 #define CAL_TIM (drive.second ? TIM8 : TIM1)
@@ -147,7 +145,7 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 	int32_t i = 12;
 	// A passive read must not race the ADC's updates.
 	if (flux) {
-		const foc_flux_test_t *t = &flux_state;
+		const foc_flux_test_t *t = flux_scratch();
 		vals[3] = t->dead_us;
 		vals[4] = sqrtf(drive.peak2);
 		vals[5] = t->resistance;
@@ -417,7 +415,7 @@ void foc_calibration_adc(bool v7, const float *sample) {
 			float a = applied.v[0], b = applied.v[1], third = applied.v[2];
 			float va = (2.f * a - b - third) * (scale / 3.f);
 			float vb = (b - third) * (scale * ONE_BY_SQRT3);
-			foc_flux_result result = foc_flux_step(&flux_state, bus, alpha, beta, va, vb,
+			foc_flux_result result = foc_flux_step(flux_scratch(), bus, alpha, beta, va, vb,
 					&d->other.x, &d->other.y);
 			if (result != FLUX_MEASURING) {
 				finish(result == FLUX_COMPLETE ? HFI_CAL_OK : HFI_CAL_WEAK);
@@ -692,7 +690,7 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	if (operation == CAL_FLUX) {
 		// A V0-only frame supplies both halves. Reserve modulation
 		// headroom for bus ripple and the shunt settling window.
-		return foc_flux_begin(&flux_state, d->cfg->dt, current, .94f * room, d->cfg->ld,
+		return foc_flux_begin(flux_scratch(), d->cfg->dt, current, .94f * room, d->cfg->ld,
 				d->cfg->lq, d->cfg->flux, d->cfg->resistance) ? HFI_CAL_OK : CAL_CONFIG;
 	}
 	hfi_cal_t cal = {0};
@@ -735,7 +733,7 @@ __attribute__((cold)) void foc_calibration_execute(hfi_reply_t reply) {
 			if (!code && !hfi_sat_valid(drive.cfg, found)) {
 				code = HFI_CAL_UNSUPPORTED;
 			}
-		} else if (execute(&test, NULL, NULL) && !foc_flux_fit(&flux_state, lq, lq + 1)) {
+		} else if (execute(&test, NULL, NULL) && !foc_flux_fit(flux_scratch(), lq, lq + 1)) {
 			code = HFI_CAL_WEAK;
 		}
 		if (drive.error) {

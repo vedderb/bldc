@@ -286,7 +286,7 @@ include $(RULESPATH)/rules.mk
 # No contraction to fused multiply-add in the motor control code. It is slower than a
 # separate multiply and add on the Cortex-M4F, and a product that is used twice can not be
 # shared.
-$(OBJDIR)/mcpwm_foc.o $(OBJDIR)/foc_math.o $(OBJDIR)/foc_1dof.o $(OBJDIR)/mc_interface.o: COPT += -ffp-contract=off
+$(OBJDIR)/mcpwm_foc.o $(OBJDIR)/foc_math.o $(OBJDIR)/foc_1dof.o $(OBJDIR)/mc_interface.o $(OBJDIR)/enc_sincos.o: COPT += -ffp-contract=off
 
 build/$(PROJECT)/$(PROJECT).bin: build/$(PROJECT)/$(PROJECT).elf
 	$(BIN) build/$(PROJECT)/$(PROJECT).elf build/$(PROJECT)/$(PROJECT).bin --gap-fill 0xFF

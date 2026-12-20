@@ -56,4 +56,7 @@ typedef enum {
 
 hfi_cal_result_t hfi_calibrate(hfi_fixture_t *drive, hfi_cal_t *result);
 
+// CCM for the flux and the HFI load calibrations, which never run together
+extern uint32_t foc_cal_scratch[85];
+
 #endif

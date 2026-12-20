@@ -240,11 +240,10 @@ static inline bool utils_saturate_vector_2d(float *x, float *y, float max) {
 	float mag_sq = SQ(*x) + SQ(*y);
 	max = fabsf(max);
 
-	if (mag_sq < 1e-20) {
-		mag_sq = 1e-20;
-	}
-
 	if (mag_sq > SQ(max)) {
+		if (mag_sq < 1e-20f) {
+			mag_sq = 1e-20f;
+		}
 		const float f = max / sqrtf(mag_sq);
 		*x *= f;
 		*y *= f;

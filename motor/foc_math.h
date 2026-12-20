@@ -24,9 +24,174 @@
 #include "utils_math.h"
 #include "ema.h"
 #include "foc_1dof.h"
-#ifdef FOC_FLUX_OBSERVER
-#include "hw.h" // Voltage timing depends on the shunt layout.
+#include <string.h>
+#include "hw.h" // Shunt and phase-filter layout
+
+// Out-of-line paths of the interrupt: GCC neither clones them with constants of their callers nor
+// lets the callers rely on what it knows of them, so the hot callers keep their code.
+#define FOC_NOIPA __attribute__((noipa))
+
+// Constants of the ISR math. RAM code reads them from CCM: its literal pools would sit in SRAM1
+// next to the code, where data loads stall instruction fetches, and each function would have its own
+// copies. Read them through a local pointer, so that a function loads the base once.
+typedef struct {
+	float half_pi;
+	float pi;
+	float two_pi;
+	float neg_two_pi;
+	float one_by_sqrt3;
+	float sqrt3_by_2;
+	float inv_3;
+	float two_by_3;
+	float inv_6;
+	float inv_24;
+	float inv_120;
+	// Parabolic utils_fast_sincos_normalized constants
+	float par_b;
+	float par_c;
+	float par_p;
+	float par_q;
+	// 1-ppm sincos coefficients (foc_flux + foc_1dof)
+	float sc_c1;
+	float sc_c2;
+	float sc_s2;
+	float sc_s3;
+	// saturation_reciprocals_u coefficients (foc_flux)
+	float sat_c0;
+	float sat_c1;
+	float sat_c2;
+	float sat_c3;
+	// foc_flux misc constants
+	float flux_dn_min;
+	float flux_gain_hi;
+	float flux_w_cap;
+	float flux_d_lim;
+	float flux_rb_lo;
+	float flux_rb_hi;
+	float flux_rb_min;
+	float flux_d_rev;
+	float flux_cop_k;
+	// foc_1dof constants
+	float dof_mtpv_c;
+	float dof_mtpv_a0;
+	float dof_mtpv_a1;
+	float dof_mtpv_a2;
+	float dof_mtpv_a3;
+	float dof_esc_amp;
+	float dof_deg2rad;
+	float dof_trim_lo;
+	float dof_p05;
+	float dof_p20;
+	// enc_sincos constants
+	float enc_inv_thz;
+	float enc_amp_lo;
+	float enc_amp_hi;
+	float enc_a1;
+	float enc_a2;
+	float enc_qdeg[4];
+	float enc_360;
+	// foc_correct_hall & audio & svm constants
+	float hall_scale;
+	float hall_pi_3;
+	float hall_pi_6;
+	float hall_p01;
+	float audio_lim;
+	float audio_lim_sq;
+	float neg_inv_3;
+	float three_by_pi;
+	float rad_to_deg;
+	float sqrt3;
+	float vbus_err_lim;
+	float zero;
+	uint32_t rsqrt_magic; // Not a Thumb-2 immediate
+#ifdef HW_HAS_PHASE_FILTERS
+	float pf_10k_rad;
+	float pf_slope;
+	float pf_1p1;
+	float pf_min_mod_sq;
+	float pf_min_v_sq;
 #endif
+} foc_consts_t;
+
+#define FOC_CONSTS_INIT { \
+	.half_pi       = (float)(0.5 * M_PI), \
+	.pi            = (float)M_PI, \
+	.two_pi        = (float)(2.0 * M_PI), \
+	.neg_two_pi    = (float)(-2.0 * M_PI), \
+	.one_by_sqrt3  = (float)ONE_BY_SQRT3, \
+	.sqrt3_by_2    = (float)SQRT3_BY_2, \
+	.inv_3         = 1.0f / 3.0f, \
+	.two_by_3      = 2.0f / 3.0f, \
+	.inv_6         = 1.0f / 6.0f, \
+	.inv_24        = 1.0f / 24.0f, \
+	.inv_120       = 1.0f / 120.0f, \
+	.par_b         = 1.27323954f, \
+	.par_c         = -0.405284735f, \
+	.par_p         = 0.775f, \
+	.par_q         = 0.225f, \
+	.sc_c1         = -0.166041979f, \
+	.sc_c2         = 0.007607000f, \
+	.sc_s2         = 0.041574780f, \
+	.sc_s3         = -0.001292100f, \
+	.sat_c0        = 0.998520704f, \
+	.sat_c1        = -0.946894006f, \
+	.sat_c2        = 0.675892880f, \
+	.sat_c3        = -0.228565598f, \
+	.flux_dn_min   = 0.09f, \
+	.flux_gain_hi  = 0.55f, \
+	.flux_w_cap    = 300.0f, \
+	.flux_d_lim    = 0.4f, \
+	.flux_rb_lo    = -0.38f, \
+	.flux_rb_hi    = 0.68f, \
+	.flux_rb_min   = 0.001f, \
+	.flux_d_rev    = 0.1f, \
+	.flux_cop_k    = 0.7f, \
+	.dof_mtpv_c    = 0.28f, \
+	.dof_mtpv_a0   = 0.30364382f, \
+	.dof_mtpv_a1   = 0.05679770f, \
+	.dof_mtpv_a2   = 0.89787996f, \
+	.dof_mtpv_a3   = -0.47384406f, \
+	.dof_esc_amp   = 0.015f, \
+	.dof_deg2rad   = (float)(M_PI / 180.0), \
+	.dof_trim_lo   = -0.35f, \
+	.dof_p05       = 0.05f, \
+	.dof_p20       = 0.20f, \
+	.enc_inv_thz   = (float)(1.0 / TIMER_HZ), \
+	.enc_amp_lo    = 0.7f * 0.7f, \
+	.enc_amp_hi    = 1.3f * 1.3f, \
+	.enc_a1        = 11.247162f, \
+	.enc_a2        = -56.247266f, \
+	.enc_qdeg      = {225.0f, 315.0f, 135.0f, 45.0f}, \
+	.enc_360       = 360.0f, \
+	.hall_scale    = (float)(2.0 * M_PI / 200.0), \
+	.hall_pi_3     = (float)(M_PI / 3.0), \
+	.hall_pi_6     = (float)(M_PI / 6.0), \
+	.hall_p01      = 0.01f, \
+	.audio_lim     = (float)(SQRT3_BY_2 * 0.95), \
+	.audio_lim_sq  = (float)((SQRT3_BY_2 * 0.95) * (SQRT3_BY_2 * 0.95)), \
+	.neg_inv_3     = -1.0f / 3.0f, \
+	.three_by_pi   = (float)(3.0 / M_PI), \
+	.rad_to_deg    = (float)(180.0 / M_PI), \
+	.sqrt3         = (float)(2.0 * SQRT3_BY_2), \
+	.vbus_err_lim  = 0.005f, \
+	.zero          = 0.0f, \
+	.rsqrt_magic   = 0x5f375800u, \
+	FOC_CONSTS_PF_INIT \
+}
+
+#ifdef HW_HAS_PHASE_FILTERS
+#define FOC_CONSTS_PF_INIT \
+	.pf_10k_rad    = (float)(10000.0 * (2.0 * M_PI / 60.0)), \
+	.pf_slope      = (float)(0.99 / (10000.0 * (2.0 * M_PI / 60.0))), \
+	.pf_1p1        = 1.1f, \
+	.pf_min_mod_sq = 0.04f * 0.04f, \
+	.pf_min_v_sq   = 1e-12f,
+#else
+#define FOC_CONSTS_PF_INIT
+#endif
+
+extern foc_consts_t g_foc_k;
+void foc_consts_init(void);
 
 // Types
 typedef struct {
@@ -38,7 +203,6 @@ typedef struct {
 	float mod_alpha_raw;
 	float mod_beta_raw;
 	float id_target;
-	bool id_override_hfi;
 	float iq_target;
 	float max_duty;
 	float duty_now;
@@ -64,6 +228,7 @@ typedef struct {
 	float vq;
 	float vd_int;
 	float vq_int;
+	bool id_override_hfi;
 	bool is_using_phase_filters;
 } motor_state_t;
 
@@ -78,22 +243,27 @@ typedef struct {
 	void(*fft_bin1_func)(float*, float*, float*);
 	void(*fft_bin2_func)(float*, float*, float*);
 
-	int samples;
-	int table_fact;
+#ifndef HFI_SAT_FOC
+	float *buffer;
+	float *buffer_current;
+#else
 	float buffer[32];
 	float buffer_current[32];
-	bool ready;
-	int ind;
-	bool is_samp_n;
+#endif
 	float sign_last_sample;
 	float cos_last, sin_last;
 	float prev_sample;
 	float prev_sample_d;
 	float angle;
 	float double_integrator;
-	int est_done_cnt;
 	float observer_zero_time;
-	int flip_cnt;
+	uint16_t est_done_cnt; // Up to foc_hfi_start_samples
+	uint16_t flip_cnt;
+	uint8_t samples;
+	uint8_t table_fact;
+	uint8_t ind;
+	bool ready;
+	bool is_samp_n;
 } hfi_state_t;
 
 typedef struct {
@@ -110,15 +280,33 @@ typedef struct {
 	// From the coefficients, see publish in foc_flux.c
 	float iron0; // lq - leak
 	float cross_lq; // cross * lq
-	float dead_a, dead_b; // dead / 3 and dead / sqrt(3)
+	float half_dead_a, half_dead_b; // 0.5 * dead / 3 and 0.5 * dead / sqrt(3)
+	float ld_inv_pm_sq_q; // 0.25 * (ld / pm)^2
+	float knee_k; // knee * coupling
+	float inv_pm_4; // 4 / pm
+	float lq_inv_pm; // lq / pm
+	float em_w_k; // 0.38 * pm
+	float pm_lim; // 0.16 * pm
+	float fs_quarter; // 0.25 * p_fs
+	float max_spd; // 1.5 * p_fs
+	// Precomputed dt-scaled terms, refreshed in publish and on dt change
+	float dt;
+	float ld_inv_dead_dt; // ld / (dead * dt), or 0 when dead == 0
+	float half_volt_dt; // (1/3) * dt
+	float gain_dt; // gain * dt
+	float dt_06; // 0.6 * dt
+	float dt_24; // 24 * dt
+	float dt_056; // 0.56 * dt
+	float dt_08; // 0.8 * dt
+	float half_dt; // 0.5 * dt
 	bool ipm;
 	bool lq_set; // foc_flux_lq is set
+	bool tracking;
 	float angle, speed;
 	float psi_d, psi_q;
 	float lqq; // Incremental q-axis inductance for current control
 	float first_alpha, first_beta;
 	float r_bias, z_alpha, z_beta;
-	bool tracking;
 } foc_flux_state_t;
 #endif
 
@@ -135,19 +323,27 @@ typedef enum {
 } mc_audio_mode;
 
 typedef struct {
-	mc_audio_mode mode;
+	const float *table;
+	uint32_t pos;
+	uint32_t step;
+	float voltage;
+	uint16_t len;
+	uint8_t shift;
+} mc_audio_ch_t;
 
-	const float *table[MC_AUDIO_CHANNELS];
-	int table_len[MC_AUDIO_CHANNELS];
-	float table_voltage[MC_AUDIO_CHANNELS];
-	float table_freq[MC_AUDIO_CHANNELS];
-	float table_pos[MC_AUDIO_CHANNELS];
+typedef struct {
+	mc_audio_mode mode;
+	uint8_t active_mask;
+	uint8_t fast_pow2_mask;
+	uint8_t fast_mode;
+	float last_dt;
+	mc_audio_ch_t ch[MC_AUDIO_CHANNELS];
 
 	// Double-buffered sampled audio
 	const int8_t *sample_table[2];
-	int sample_table_len[2];
+	uint16_t sample_table_len[2];
 	bool sample_table_filled[2];
-	int sample_table_now;
+	uint8_t sample_table_now;
 	float sample_freq;
 	float sample_pos;
 	float sample_voltage;
@@ -165,8 +361,29 @@ typedef struct {
 	float beta;
 } foc_dt_comp_t;
 
+// Thread-only PID and resistance-estimator state (kept in SRAM1 .bss to free CCM).
 typedef struct {
+	float m_pos_i_term;
+	float m_pos_prev_error;
+	float m_pos_dt_int;
+	float m_pos_prev_proc;
+	float m_pos_dt_int_proc;
+	float m_pos_d_filter;
+	float m_pos_d_filter_proc;
+	float m_speed_i_term;
+	float m_speed_prev_error;
+	float m_speed_d_filter;
+	float m_res_est;
+	float m_r_est_state;
+	float m_pos_pid_set;
+	float m_speed_command_rpm;
+	float m_min_rpm_hyst_timer;
+	float m_min_rpm_timer;
+} motor_pid_state_t;
+
+typedef struct motor_all_state_s {
 	mc_configuration *m_conf;
+	motor_pid_state_t *m_pid;
 	mc_state m_state;
 	mc_control_mode m_control_mode;
 	// The single-byte values are kept together, as each one between floats leaves a 3-byte hole
@@ -181,7 +398,11 @@ typedef struct {
 	bool m_cc_was_hfi;
 	bool m_using_hall;
 	bool m_motor_released;
+	bool m_id_override_en;
+	bool p_fw_enabled; // Field weakening is configured (see foc_run_fw)
+	bool p_pid_ang_div_active; // p_pid_ang_div is not 1.0
 	motor_state_t m_motor_state;
+	float m_vbus_inv; // Cached 1 / m_motor_state.v_bus, tracked by 1-step Newton-Raphson
 	float m_curr_unbalance;
 	float m_currents_adc[3];
 	float m_phase_now_override;
@@ -191,15 +412,12 @@ typedef struct {
 	float m_i_fw_set;
 	float m_i_fw_override;
 	float m_id_override;
-	bool m_id_override_en;
 	float m_i_in_trim_max;
 	float m_i_in_trim_min;
 	float m_current_off_delay;
 	float m_openloop_speed;
 	float m_openloop_phase;
-	float m_pos_pid_set;
 	float m_speed_pid_set_rpm;
-	float m_speed_command_rpm;
 	float m_phase_now_observer;
 	float m_phase_now_observer_override;
 	float m_observer_x1_override;
@@ -223,17 +441,17 @@ typedef struct {
 	float m_phase_out_advance; // Added to the phase in the inverse Park transform, see p_out_delay
 	foc_1dof_state m_1dof;
 	int m_duty1_next, m_duty2_next, m_duty3_next;
+#ifdef HW_HAS_PHASE_SHUNTS
 	float m_i_alpha_sample_next;
 	float m_i_beta_sample_next;
 	float m_i_alpha_sample_with_offset;
 	float m_i_beta_sample_with_offset;
-	int m_hfi_plot_en;
+#endif
 	float m_hfi_plot_sample;
 
 	// For braking
 	float m_br_speed_before;
 	float m_br_vq_before;
-	int m_br_no_duty_samples;
 
 	float m_duty_abs_filtered;
 	float m_duty_filtered;
@@ -245,31 +463,20 @@ typedef struct {
 	float m_x1_prev;
 	float m_x2_prev;
 	float m_phase_before_speed_est;
-	int m_tacho_step_last;
 	float m_pid_div_angle_last;
 	float m_pid_div_angle_accumulator;
-	float m_min_rpm_hyst_timer;
-	float m_min_rpm_timer;
-	float m_pos_i_term;
-	float m_pos_prev_error;
-	float m_pos_dt_int;
-	float m_pos_prev_proc;
-	float m_pos_dt_int_proc;
-	float m_pos_d_filter;
-	float m_pos_d_filter_proc;
-	float m_speed_i_term;
-	float m_speed_prev_error;
-	float m_speed_d_filter;
-	int m_ang_hall_int_prev;
 	float m_ang_hall;
 	float m_ang_hall_rate_limited;
 	float m_hall_dt_diff_last;
 	float m_hall_dt_diff_now;
 	float m_hall_rad_per_sec; // (pi / 3) / m_hall_dt_diff_last
-
-	// Resistance observer
-	float m_res_est;
-	float m_r_est_state;
+	uint16_t m_br_no_duty_samples;
+	int16_t m_ang_hall_int_prev;
+	int8_t m_tacho_step_last;
+	int8_t m_hfi_plot_en;
+#ifdef FOC_FLUX_OBSERVER
+	bool m_flux_controls_angle; // Cached foc_flux_controls_angle() in padding byte
+#endif
 
 	// Temperature-compensated parameters
 	float m_res_temp_comp;
@@ -283,7 +490,20 @@ typedef struct {
 	float p_inv_ld_lq_inv; // 1.0 / p_inv_ld_lq
 	float p_v2_v3_inv_avg_half; // (0.5/ld + 0.5/lq)
 	float p_overmod_radius; // Modulation request for the fundamental foc_overmod_factor, see foc_overmod_radius
+#ifdef HFI_SAT_FOC
+	float p_overmod_radius_inv; // 1.0 / p_overmod_radius
+#endif
 	float p_mtpa_gain; // 1.0 / (4.0 * foc_motor_ld_lq_diff) for MTPA, 0.0 without saliency
+#ifdef HW_HAS_PHASE_FILTERS
+	float p_v_alpha_ofs; // Pre-scaled phase-filter voltage offset (alpha)
+	float p_v_beta_ofs; // Pre-scaled phase-filter voltage offset (beta)
+	float p_pf_max_rad; // RPM2RADPS_f(foc_phase_filter_max_erpm), 0 when disabled
+	float p_pf_warmup_rad; // Warm-up speed ceiling in rad/s, 0 when disabled
+	float p_pf_tol_sq; // (l_max_vin * 0.05)^2
+#endif
+	float p_obs_ofs_dt; // p_dt * (0.5 + foc_observer_offset)
+	float p_enc_scale; // Pre-scaled encoder deg->turns factor with inversion
+	float p_enc_ofs; // Pre-scaled encoder offset in turns
 	float p_1dof_radius; // Same without the limit for the current controllers
 	float p_1dof_bandwidth;
 	float p_duty_norm;
@@ -296,13 +516,22 @@ typedef struct {
 	float p_alpha_mod_q;
 	float p_alpha_speed_fast;
 	float p_alpha_speed_faster;
+	// Values for foc_svm, kept under the 1020-byte Thumb-2 VLDR offset limit.
+	uint32_t p_svm_top; // Top value of the PWM timer
+	float p_svm_half_top;
+	float p_svm_alpha_gain; // -1/3 * p_svm_top
+	float p_svm_beta_gain; // ONE_BY_SQRT3 * p_svm_top
+	int p_svm_t_max; // Highest compare value, from l_max_duty
 	foc_dt_comp_t p_dt_comp[8]; // Indexed with the signs of the phase currents, see foc_precalc_values
-	float p_sl_erpm_span_inv; // 1.0 / (sl_erpm - sl_erpm_start)
+	float p_sl_rad_s; // RPM2RADPS_f(foc_sl_erpm)
+	float p_sl_rad_hi; // p_sl_rad_s * 1.05
+	float p_sl_rad_lo; // p_sl_rad_s * 0.95
+	float p_sl_rad_start; // RPM2RADPS_f(foc_sl_erpm_start)
+	float p_sl_rad_span_inv; // 1.0 / (p_sl_rad_s - p_sl_rad_start)
+	float p_hall_interp_rad; // RPM2RADPS_f(foc_hall_interp_erpm)
 	float p_pid_ang_div_inv; // 1.0 / p_pid_ang_div
 	float p_fw_backoff_gain; // fw_backoff / fw_current_max
 	float p_fw_ramp_rate; // Field weakening ramp rate in A/s
-	bool p_fw_enabled; // Field weakening is configured (see foc_run_fw)
-	bool p_pid_ang_div_active; // p_pid_ang_div is not 1.0
 
 	// Values from parameters that can be written directly to the active configuration, such
 	// as the limits. They are updated at 1 kHz, see foc_precalc_live_values.
@@ -315,14 +544,9 @@ typedef struct {
 	float p_flux_current_inv; // Inverse drive current for the flux pickup gain
 	float p_flux_kp_per_rad; // Pickup gain per rad/s of electrical speed
 #endif
+	float p_current_max_abs; // max(|lo_current_max|, |lo_current_min|), updated at 1 kHz
 	float p_1dof_mtpv_k; // (p_lq - p_ld) / (foc_motor_flux_linkage * p_lq), 0 without saliency
-
-	// Values for foc_svm, see foc_precalc_svm
-	uint32_t p_svm_top; // Top value of the PWM timer
-	float p_svm_half_top;
-	float p_svm_alpha_gain; // -1/3 * p_svm_top
-	float p_svm_beta_gain; // ONE_BY_SQRT3 * p_svm_top
-	int p_svm_t_max; // Highest compare value, from l_max_duty
+	float p_1dof_vfund_scale_inv; // 1 / (ONE_BY_SQRT3 * l_max_duty * MAX(foc_overmod_factor, 1.0))
 
 	// The large ones are last, so that the values above can be reached with
 	// the offset of a single load or store instruction.
@@ -338,9 +562,10 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall_val);
 void foc_run_fw(motor_all_state_t *motor, float dt);
 void foc_precalc_values(motor_all_state_t *motor);
+void foc_precalc_duty(motor_all_state_t *motor);
 float foc_overmod_radius(float fund, float max_duty);
-bool foc_1dof_run(motor_all_state_t *motor, float dt, float v_lin, float *voltage_normalize);
-bool foc_1dof_enter(motor_all_state_t *motor, float dt, float v_lin, float *voltage_normalize);
+bool foc_1dof_run(motor_all_state_t *motor, float v_lin);
+bool foc_1dof_enter(motor_all_state_t *motor, float dt, float v_lin);
 void foc_precalc_live_values(motor_all_state_t *motor);
 void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
 #ifdef FOC_FLUX_OBSERVER
@@ -350,10 +575,15 @@ void foc_observer_update_legacy_call(float v_alpha, float v_beta, float i_alpha,
 void foc_flux_update(motor_all_state_t *motor, observer_state *state, float *phase,
 		float i_alpha, float i_beta, float dt);
 void foc_flux_stop(motor_all_state_t *motor);
+void foc_flux_follow_pm(foc_flux_state_t *f, const motor_all_state_t *motor);
 
 static inline bool foc_flux_controls_angle(const motor_all_state_t *motor) {
 	return motor->m_flux.tracking && !motor->m_using_encoder &&
 			!motor->m_using_hall && !motor->m_phase_override;
+}
+
+static inline bool foc_flux_controls_angle_fast(const motor_all_state_t *motor) {
+	return motor->m_flux_controls_angle && !motor->m_phase_override;
 }
 
 // The observer needs both voltage vectors even while a sensor supplies
@@ -371,19 +601,13 @@ static inline float foc_flux_interpolate(motor_all_state_t *motor, float dt) {
 // The ADC samples at a zero vector and the new compares latch at the
 // following zero vector. Lead only the voltage by the time to its centre.
 // The Park transform must keep the angle at which current was sampled.
+// In all three sample modes (V0, V0_V7, V0_V7_INTERPOL), the lead time equals p_out_delay.
 static inline __attribute__((always_inline)) float foc_flux_lead(const motor_all_state_t *motor) {
-	mc_foc_control_sample_mode mode = motor->m_conf->foc_control_sample_mode;
-	float lead = motor->m_flux.speed * motor->p_dt;
-#ifdef HW_HAS_PHASE_SHUNTS
-	if (mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
-		lead *= 1.5f;
-	}
-#endif
-	if (mode == FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL) {
-		lead *= .75f;
-	}
-	if (UTILS_UNLIKELY(fabsf(lead) > .7f)) {
-		lead = lead > 0.f ? .7f : -.7f;
+	const foc_consts_t *fk = &g_foc_k;
+	const float lim = fk->flux_cop_k;
+	float lead = motor->m_flux.speed * motor->p_out_delay;
+	if (UTILS_UNLIKELY(fabsf(lead) > lim)) {
+		lead = lead > 0.f ? lim : -lim;
 	}
 	return lead;
 }
@@ -397,12 +621,13 @@ static inline __attribute__((always_inline)) float foc_flux_lead(const motor_all
  */
 static inline __attribute__((always_inline)) void foc_rotate_lead(float lead, float *alpha, float *beta) {
 	float s, c;
-	if (UTILS_UNLIKELY(fabsf(lead) > .7f)) {
+	const foc_consts_t *fk = &g_foc_k;
+	if (UTILS_UNLIKELY(fabsf(lead) > fk->flux_cop_k)) {
 		utils_fast_sincos_call(lead, &s, &c);
 	} else {
 		const float u = lead * lead;
-		s = lead * (1.f + u * (u * (1.f / 120.f) - 1.f / 6.f));
-		c = 1.f + u * (u * (1.f / 24.f) - .5f);
+		s = lead * (1.f + u * (u * fk->inv_120 - fk->inv_6));
+		c = 1.f + u * (u * fk->inv_24 - .5f);
 	}
 	const float a = *alpha, b = *beta;
 	*alpha = c * a - s * b;
@@ -452,11 +677,40 @@ static inline float foc_bemf(const mc_configuration *conf, float speed) {
  * @return
  * True if 1-DOF control has set vd and vq, false if the current controllers should run.
  */
-static inline bool foc_1dof_update(motor_all_state_t *motor, float dt, float v_lin, float *voltage_normalize) {
+// 1 / sqrtf(x) for positive finite x, within 1e-4: one Householder step from the magic number.
+// The coefficients are vmov.f32 immediates, the magic number is in the table.
+static inline __attribute__((always_inline)) float foc_fast_rsqrt(const foc_consts_t *fk, float x) {
+	uint32_t i;
+	memcpy(&i, &x, sizeof(i));
+	i = fk->rsqrt_magic - (i >> 1);
+	float y;
+	memcpy(&y, &i, sizeof(y));
+	const float z = x * (y * y);
+	return y * (1.875f + z * (-1.25f + z * 0.375f));
+}
+
+float foc_vbus_inv_slow(float v_bus) __attribute__((noinline, cold));
+
+// Keep cached 1 / v_bus accurate to float32 precision with 1 Newton-Raphson step (~6 cycles
+// vs 14-cycle vdiv). Falls back to exact division on init or large jumps (>0.5%).
+static inline __attribute__((always_inline)) float foc_vbus_inv_update(motor_all_state_t *motor, float v_bus) {
+	const foc_consts_t *fk = &g_foc_k;
+	float inv = motor->m_vbus_inv;
+	const float err = 1.0f - v_bus * inv;
+	if (UTILS_UNLIKELY(fabsf(err) > fk->vbus_err_lim)) {
+		inv = foc_vbus_inv_slow(v_bus);
+	} else {
+		inv += inv * err;
+	}
+	motor->m_vbus_inv = inv;
+	return inv;
+}
+
+static inline bool foc_1dof_update(motor_all_state_t *motor, float dt, float v_lin) {
 	foc_1dof_state *st = &motor->m_1dof;
 
 	if (st->active) {
-		return foc_1dof_run(motor, dt, v_lin, voltage_normalize);
+		return foc_1dof_run(motor, v_lin);
 	}
 
 	const mc_configuration *conf = motor->m_conf;
@@ -468,15 +722,24 @@ static inline bool foc_1dof_update(motor_all_state_t *motor, float dt, float v_l
 	// called before that. The flux estimate divides by the speed, and at low back-EMF there is voltage left
 	// anyway. Braking and speed control below their minimum speed set the voltage to 0, where the model
 	// would divide by it. The integrators wind up to the voltage limit when the current controllers saturate.
-	const motor_state_t *state_m = &motor->m_motor_state;
-	const float v_int_sq = SQ(state_m->vd_int) + SQ(state_m->vq_int);
-	if (!(v_lin > 0.0) || !(fabsf(motor->m_speed_est_fast) * conf->foc_motor_flux_linkage > 0.5 * v_lin) ||
-			!(v_int_sq >= SQ(0.98 * v_lin * motor->p_overmod_radius))) {
+	// When braking (iq_set and speed oppose) with non-positive battery/motor min limits,
+	// power_set() is guaranteed <= 0 so 1-DOF cannot enter. Skip the v_int_sq check and flash call.
+	const float speed = motor->m_speed_est_fast;
+	if (UTILS_UNLIKELY(st->iq_set * speed <= 0.0f &&
+			conf->lo_in_current_min <= 0.0f && conf->lo_current_min <= 0.0f)) {
 		st->cnt = 0;
 		return false;
 	}
 
-	return foc_1dof_enter(motor, dt, v_lin, voltage_normalize);
+	const motor_state_t *state_m = &motor->m_motor_state;
+	const float v_int_sq = SQ(state_m->vd_int) + SQ(state_m->vq_int);
+	if (!(v_lin > 0.0f) || !(fabsf(speed) * conf->foc_motor_flux_linkage > 0.5f * v_lin) ||
+			!(v_int_sq >= SQ(0.98f * v_lin * motor->p_overmod_radius))) {
+		st->cnt = 0;
+		return false;
+	}
+
+	return foc_1dof_enter(motor, dt, v_lin);
 }
 
 // Used in two places of the HFI injection, so the compiler has to be told to inline it.
@@ -551,12 +814,20 @@ static inline void foc_svm(float alpha, float beta, const motor_all_state_t *mot
 	*tCout = tC;
 }
 
+typedef struct {
+	float a;
+	float b;
+} foc_vec2_t;
+
 /**
  * foc_svm for the code that runs from RAM, which is short of space. All of that code calls
  * this one copy.
  */
 void foc_svm_ram(float alpha, float beta, const motor_all_state_t *motor,
 		uint32_t *tAout, uint32_t *tBout, uint32_t *tCout);
+void foc_svm_apply(float alpha, float beta, const motor_all_state_t *motor, TIM_TypeDef *tim);
+foc_vec2_t foc_svm_apply_and_limit(float alpha, float beta, const motor_all_state_t *motor,
+		TIM_TypeDef *tim);
 
 /**
  * Limit the modulation to what foc_svm applies, without the rounding to timer counts.
@@ -567,29 +838,18 @@ void foc_svm_ram(float alpha, float beta, const motor_all_state_t *motor,
  * @param beta voltage
  * @param max_duty l_max_duty, which foc_svm also clips to
  */
+
+float foc_norm_rad_slow(float a) __attribute__((cold));
+float foc_norm_rad_wrap(float a) __attribute__((cold));
+foc_vec2_t foc_svm_limit_clip(float alpha, float beta, float max_duty);
+
 static inline void foc_svm_limit(float *alpha, float *beta, float max_duty) {
-	if (SQ(*alpha) + SQ(*beta) <= SQ(SQRT3_BY_2 * max_duty)) {
+	if (UTILS_LIKELY(SQ(*alpha) + SQ(*beta) <= SQ((float)SQRT3_BY_2 * max_duty))) {
 		return;
 	}
-
-	// The same centring as in foc_svm, with the phases relative to the middle of the period
-	const float va_half_neg = *alpha * (-1.0 / 3.0);
-	const float vbc_diff_half = *beta * ONE_BY_SQRT3;
-	const float va = -2.0 * va_half_neg;
-	const float vbc_span = fabsf(vbc_diff_half);
-	float middle = va;
-	utils_truncate_number(&middle, va_half_neg - vbc_span, va_half_neg + vbc_span);
-	const float offset = 0.5 * middle;
-
-	float ua = va + offset;
-	float ub = va_half_neg + vbc_diff_half + offset;
-	float uc = va_half_neg - vbc_diff_half + offset;
-	utils_truncate_number(&ua, -0.5, 0.5 * max_duty);
-	utils_truncate_number(&ub, -0.5, 0.5 * max_duty);
-	utils_truncate_number(&uc, -0.5, 0.5 * max_duty);
-
-	*alpha = ua - 0.5 * (ub + uc);
-	*beta = SQRT3_BY_2 * (ub - uc);
+	const foc_vec2_t clipped = foc_svm_limit_clip(*alpha, *beta, max_duty);
+	*alpha = clipped.a;
+	*beta = clipped.b;
 }
 
 /**
@@ -861,22 +1121,26 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 #endif
 
 static inline void foc_norm_rad_fast(float *angle) {
+	const foc_consts_t *fk = &g_foc_k;
 	float wrapped = *angle;
-	if (UTILS_UNLIKELY(fabsf(wrapped) >= (float)M_PI)) {
-		// One turn is the usual wrap, once in every electrical turn.
-		wrapped += wrapped < 0.0f ? (float)(2.0 * M_PI) : (float)(-2.0 * M_PI);
-		if (UTILS_UNLIKELY(fabsf(wrapped) >= (float)M_PI)) {
-			// Only this path needs an address. Keep the PLL state in registers.
-			utils_norm_angle_rad_call(&wrapped);
-		}
-		*angle = wrapped;
+	if (UTILS_UNLIKELY(fabsf(wrapped) >= fk->pi)) {
+		*angle = foc_norm_rad_wrap(wrapped);
 	}
 }
 
 // Return the wrapped angle as well so callers can reuse it.
 static inline float foc_sincos_fast(float angle, float *s_out, float *c_out) {
-	foc_norm_rad_fast(&angle);
-	utils_fast_sincos_normalized(angle, s_out, c_out);
+	const foc_consts_t *fk = &g_foc_k;
+	if (UTILS_UNLIKELY(fabsf(angle) >= fk->pi)) {
+		angle = foc_norm_rad_wrap(angle);
+	}
+	float s = angle * (fk->par_b + fk->par_c * fabsf(angle));
+	s *= fk->par_p + fk->par_q * fabsf(s);
+	const float ca = fk->half_pi - fabsf(angle);
+	float c = ca * (fk->par_b + fk->par_c * fabsf(ca));
+	c *= fk->par_p + fk->par_q * fabsf(c);
+	*s_out = s;
+	*c_out = c;
 	return angle;
 }
 
@@ -886,10 +1150,12 @@ static inline void foc_pll_run(float phase, float dt, float *phase_var,
 	float phase_now = *phase_var;
 	float speed_now = *speed_var;
 
-	UTILS_NAN_ZERO(phase_now);
+	if (UTILS_UNLIKELY(UTILS_IS_NAN(phase_now + speed_now))) {
+		UTILS_NAN_ZERO(phase_now);
+		UTILS_NAN_ZERO(speed_now);
+	}
 	float delta_theta = phase - phase_now;
 	foc_norm_rad_fast(&delta_theta);
-	UTILS_NAN_ZERO(speed_now);
 	phase_now += (speed_now + conf->foc_pll_kp * delta_theta) * dt;
 	foc_norm_rad_fast(&phase_now);
 	speed_now += conf->foc_pll_ki * delta_theta * dt;
@@ -915,6 +1181,66 @@ static inline float foc_correct_encoder(float obs_angle, float enc_angle, float 
 	}
 
 	return motor->m_using_encoder ? enc_angle : obs_angle;
+}
+
+static inline float foc_correct_encoder_sl(float obs_angle, float enc_angle, float speed,
+							 motor_all_state_t *motor) {
+	const float spd_abs = fabsf(speed);
+	if (motor->m_using_encoder) {
+		if (spd_abs > motor->p_sl_rad_hi) {
+			motor->m_using_encoder = false;
+		}
+	} else {
+		if (spd_abs < motor->p_sl_rad_lo) {
+			motor->m_using_encoder = true;
+		}
+	}
+
+	return motor->m_using_encoder ? enc_angle : obs_angle;
+}
+
+_Static_assert(offsetof(TIM_TypeDef, CR1) == 0 && offsetof(TIM_TypeDef, CCR1) == 52 &&
+		offsetof(TIM_TypeDef, CCR2) == 56 && offsetof(TIM_TypeDef, CCR3) == 60 &&
+		TIM_CR1_UDIS == 2, "The timer writes below use these offsets");
+
+// Write the three compare values with the update event disabled, so that the timer does not take
+// some of them from this cycle and some from the last one. In asm, as GCC needs two more registers
+// for this, which makes foc_svm_apply push and pop.
+static inline __attribute__((always_inline)) void foc_svm_write_one(
+		TIM_TypeDef *tim, uint32_t tA, uint32_t tB, uint32_t tC) {
+#ifdef HW_HAS_3_SHUNTS
+	const uint32_t c2 = tB, c3 = tC;
+#else
+	const uint32_t c2 = tC, c3 = tB;
+#endif
+	const uint32_t cr1 = tim->CR1 | TIM_CR1_UDIS;
+	tim->CR1 = cr1;
+	tim->CCR1 = tA;
+	tim->CCR2 = c2;
+	tim->CCR3 = c3;
+	tim->CR1 = cr1 & ~TIM_CR1_UDIS;
+}
+
+// Convert three centered timer counts to [0, *t_max_ptr] and write them as foc_svm_write_one does.
+// It needs only r0-r3 and ip, so foc_svm_apply pushes nothing.
+static inline __attribute__((always_inline)) void foc_svm_clamp_write_f(
+		TIM_TypeDef *tim, const int *t_max_ptr, float fa, float fb, float fc) {
+#ifdef HW_HAS_DUAL_PARALLEL
+	// Both bridges drive the same motor and must never differ
+	(void)tim;
+	int tA = (int)fa, tB = (int)fb, tC = (int)fc;
+	utils_truncate_number_int(&tA, 0, *t_max_ptr);
+	utils_truncate_number_int(&tB, 0, *t_max_ptr);
+	utils_truncate_number_int(&tC, 0, *t_max_ptr);
+	foc_svm_write_one(TIM1, (uint32_t)tA, (uint32_t)tB, (uint32_t)tC);
+	foc_svm_write_one(TIM8, (uint32_t)tA, (uint32_t)tB, (uint32_t)tC);
+#else
+	int tA = (int)fa, tB = (int)fb, tC = (int)fc;
+	utils_truncate_number_int(&tA, 0, *t_max_ptr);
+	utils_truncate_number_int(&tB, 0, *t_max_ptr);
+	utils_truncate_number_int(&tC, 0, *t_max_ptr);
+	foc_svm_write_one(tim, (uint32_t)tA, (uint32_t)tB, (uint32_t)tC);
+#endif
 }
 
 #endif /* FOC_MATH_H_ */
