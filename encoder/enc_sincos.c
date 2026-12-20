@@ -113,6 +113,7 @@ static __attribute__((noinline, cold)) float enc_sincos_angle(
 
 	float angle = signals_to_deg(&g_foc_k, sin, cos) +
 			speed_rad_s * (timestep * (float)TIMER_HZ) * cfg->delay_comp_tick;
+	UTILS_NAN_ZERO(angle);
 	utils_norm_angle(&angle);
 	cfg->state.last_enc_angle = angle;
 	return angle;
@@ -121,6 +122,7 @@ static __attribute__((noinline, cold)) float enc_sincos_angle(
 // The rest of enc_sincos_read_phase_fast for any angle and with the encoder correction
 static __attribute__((noinline, cold, noipa)) void enc_sincos_phase_finish_slow(
 		ENCSINCOS_config_t *cfg, motor_all_state_t *motor_now, float angle) {
+	UTILS_NAN_ZERO(angle);
 	utils_norm_angle(&angle);
 	cfg->state.last_enc_angle = angle;
 
