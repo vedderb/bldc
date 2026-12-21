@@ -68,6 +68,8 @@ thread_t *chThdCreateStatic(void *wsp, size_t size, tprio_t prio, tfunc_t pf, vo
     return &fake_thread;
 }
 void chThdSleep(systime_t time) { (void)time; }
+void chThdTerminate(thread_t *tp) { (void)tp; }
+msg_t chThdWait(thread_t *tp) { (void)tp; return 0; }
 void chThdSleepUntil(systime_t time) { (void)time; }
 void chEvtSignal(thread_t *tp, eventmask_t mask) { (void)tp; (void)mask; }
 void chEvtSignalI(thread_t *tp, eventmask_t mask) { (void)tp; (void)mask; }

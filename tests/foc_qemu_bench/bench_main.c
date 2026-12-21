@@ -17,6 +17,7 @@
 #include "mc_interface.h"
 #include "mcpwm_foc.h"
 #include "foc_math.h"
+#include "foc_raw.h"
 #include "utils_math.h"
 #include "ledpwm.h"
 #include "encoder/encoder.h"
@@ -289,15 +290,27 @@ static void run_bench_case(const bench_cfg_meta_t *m, float dt) {
            mcpwm_foc_get_tachometer_value(false));
 }
 
+/*
+ * The FOC timer thread sets these every millisecond, and the bench runs no threads. Without them
+ * temperature compensation runs the current controller with Ki = 0 and the observer with R = 0.
+ */
+static void set_temp_comp(const mc_configuration *c) {
+    motor_all_state_t *m = mcpwm_foc_raw_thread_motor();
+    m->m_res_temp_comp = c->foc_motor_r;
+    m->m_current_ki_temp_comp = c->foc_current_ki;
+}
+
 static void apply_conf_and_reset(mc_configuration *c) {
     /* Re-initialize fresh motor/observer/PLL/filter state for every config */
     feed_stimulus(0, 500.0f, 1.0f / 30000.0f, 0.0f, 48.0f, false, false, false);
     mc_interface_init(false);
     mc_interface_select_motor_thread(1);
     mc_interface_set_configuration(c);
+    set_temp_comp(c);
 #ifdef HW_HAS_DUAL_MOTORS
     mc_interface_select_motor_thread(2);
     mc_interface_set_configuration(c);
+    set_temp_comp(c);
     mc_interface_select_motor_thread(1);
 #endif
     /* Ensure TIM1/TIM8 ARR is realistic (168MHz / 30kHz = 5600) */
@@ -323,6 +336,8 @@ static void set_current_all(float curr) {
 
 int main(void) {
     bench_stubs_init();
+    /* The constant table is in CCM, which has no initialized data, see foc_memory_init in main.c */
+    foc_consts_init();
     ledpwm_init();
     /* LED state with a running motor and no fault, see led_thread in main.c */
     ledpwm_set_intensity(LED_GREEN, 1.0f);
@@ -679,8 +694,13 @@ int main(void) {
                 if (i < ramp_steps) {
                     omega_now = 400.0f + (tc->omega_e - 400.0f) * ((float)i / (float)ramp_steps);
                 }
-                float va_cmd = mcpwm_foc_get_v_alpha();
-                float vb_cmd = mcpwm_foc_get_v_beta();
+                /*
+                 * The bridge applies the clipped modulation, less the dead time. v_alpha and v_beta
+                 * are no use here: below the phase filter speed they come from the phase voltages
+                 * that are fed back below.
+                 */
+                float va_cmd = mcpwm_foc_get_mod_alpha_measured() * (2.0f / 3.0f) * v_bus_v;
+                float vb_cmd = mcpwm_foc_get_mod_beta_measured() * (2.0f / 3.0f) * v_bus_v;
                 for (int sub = 0; sub < 4; sub++) {
                     float s = sinf(p_theta);
                     float c = cosf(p_theta);
