@@ -6426,7 +6426,7 @@ static float control_loop_off(motor_all_state_t *motor_now, float dt, bool is_se
 	// spike.
 	float phase_offset = conf_now->foc_observer_offset;
 	if (shorted) {
-		// The state of Ortega and MXV is the stator flux, which only has the angle of the rotor without
+		// The state of Ortega is the stator flux, which only has the angle of the rotor without
 		// current. Its phase output subtracts the current, as when running. Without that the angle stopped
 		// during the short and the short was released at speed.
 		motor_now->m_phase_now_observer = phase_shorted;

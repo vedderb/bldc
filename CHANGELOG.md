@@ -29,6 +29,7 @@
 * Removed BLDC (six-step) motor mode, including its sensorless and hall commutation and the BLDC parameter detection: the terminal commands param_detect, rpm_dep and measure_linkage, and COMM_DETECT_MOTOR_PARAM and COMM_DETECT_MOTOR_FLUX_LINKAGE, which are no longer answered.
 * DC motor mode has its own small drive. The current is sampled in the same interrupt as the control loop, and starting while the motor coasts follows its direction.
 * Motor type numbers: FOC is 0, where BLDC was, and DC stays 1. Any other number, such as 2 for FOC before, runs FOC.
+* Removed the MXV observers. The saturated flux observer is the default observer, and its number is now 4.
 * Removed the BLDC parameters from the motor configuration, and the full brake speeds l_max_erpm_fbrake and l_max_erpm_fbrake_cc, which only app_sten used. Native libraries read 0 for them, and setting them does nothing.
 
 ### 7.00

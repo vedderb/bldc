@@ -377,14 +377,14 @@ int main(void) {
         run_bench_case(&m, dt);
     }
 
-    /* 2: Sensorless MXV Lambda Comp Linear */
+    /* 2: Sensorless saturated flux observer */
     init_base_conf(&conf);
-    conf.foc_observer_type = FOC_OBSERVER_MXV_LAMBDA_COMP_LIN;
+    conf.foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
     conf.foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
     apply_conf_and_reset(&conf);
     set_current_all(35.0f);
     {
-        bench_cfg_meta_t m = {2, "sl_mxv_lc_lin", false, false, true, false, 700.0f, 33.0f, 48.0f};
+        bench_cfg_meta_t m = {2, "sl_sat_flux", false, false, true, false, 700.0f, 33.0f, 48.0f};
         run_bench_case(&m, dt);
     }
 

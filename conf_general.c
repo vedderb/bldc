@@ -1444,9 +1444,6 @@ static void hfi_reset_profile(mc_configuration *c) {
 	if (c->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI) {
 		c->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
 	}
-	if (c->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
-		c->foc_observer_type = MCCONF_FOC_OBSERVER_TYPE;
-	}
 	c->foc_flux_lq = MCCONF_FOC_FLUX_LQ;
 	c->foc_flux_drop = MCCONF_FOC_FLUX_DROP;
 	c->foc_lc_hfi_invert = MCCONF_FOC_LC_HFI_INVERT;

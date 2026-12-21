@@ -192,7 +192,7 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, bool moving) {
 }
 
 // Preserve the pole through the first normal observer update. MxLemming
-// integrates rotor flux, while Ortega and MXV integrate stator flux.
+// integrates rotor flux, while Ortega integrates stator flux.
 HFI_COLD_OS static void handover(motor_all_state_t *m) {
 	const mc_configuration *c = m->m_conf;
 	const motor_state_t *st = &m->m_motor_state;

@@ -4266,10 +4266,7 @@ The following selection of app and motor parameters can be read and set from Lis
                         ;    1 : FOC_OBSERVER_MXLEMMING
                         ;    2 : FOC_OBSERVER_ORTEGA_LAMBDA_COMP
                         ;    3 : FOC_OBSERVER_MXLEMMING_LAMBDA_COMP
-                        ;    4 : FOC_OBSERVER_MXV
-                        ;    5 : FOC_OBSERVER_MXV_LAMBDA_COMP
-                        ;    6 : FOC_OBSERVER_MXV_LAMBDA_COMP
-                        ;    7 : FOC_OBSERVER_SATURATED_FLUX, the default observer in firmware without it
+                        ;    4 : FOC_OBSERVER_SATURATED_FLUX, the default. Firmware without it uses 3.
 'foc-mtpa-mode          ; Maximum Torque per Amp (MTPA) Mode (FW 6.06)
                         ;    0 : MTPA_MODE_OFF
                         ;    1 : MTPA_MODE_IQ_MEASURED

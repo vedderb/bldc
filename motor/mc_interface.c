@@ -411,7 +411,7 @@ void mc_interface_sanitize_configuration(mc_configuration *conf) {
 #ifdef FOC_FLUX_OBSERVER
 	const mc_foc_observer_type observer_last = FOC_OBSERVER_SATURATED_FLUX;
 #else
-	const mc_foc_observer_type observer_last = FOC_OBSERVER_MXV_LAMBDA_COMP_LIN;
+	const mc_foc_observer_type observer_last = FOC_OBSERVER_MXLEMMING_LAMBDA_COMP;
 #endif
 	if (conf->foc_observer_type > observer_last) {
 		// The flux observer reads the saturation compensation differently

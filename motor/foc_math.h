@@ -1127,37 +1127,6 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 		x2 += x2_dot * dt;
 	} break;
 
-	case FOC_OBSERVER_MXV:
-	case FOC_OBSERVER_MXV_LAMBDA_COMP:
-	case FOC_OBSERVER_MXV_LAMBDA_COMP_LIN: {
-		x1 += (v_alpha - R_ia) * dt;
-		x2 += (v_beta - R_ib) * dt;
-
-		// The flux magnitude is limited to lambda_limit below. The squared magnitudes are
-		// compared so that the square root and the division are only needed when limiting.
-		const float mag_sq = SQ(x1 - L_ia) + SQ(x2 - L_ib);
-		float lambda_limit = lambda;
-
-		if (conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
-			const float lambda_act = state->lambda_est + lambda_act_diff;
-			ema_step(&state->lambda_est, sqrtf(mag_sq) - lambda_act_diff, 0.1 * gamma_half * dt * SQ(lambda_act));
-			utils_truncate_number(&(state->lambda_est), lambda_conf * 0.3, lambda_conf * 2.5);
-			lambda_limit = state->lambda_est + lambda_act_diff;
-		} else if (conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP) {
-			const float lambda_act = state->lambda_est + lambda_act_diff;
-			float err = SQ(lambda_act) - mag_sq;
-			state->lambda_est += 0.2 * gamma_half * lambda_act * -err * dt;
-			utils_truncate_number(&(state->lambda_est), lambda_conf * 0.3, lambda_conf * 2.5);
-			lambda_limit = state->lambda_est + lambda_act_diff;
-		}
-
-		if (mag_sq > SQ(lambda_limit)) {
-			const float scale = lambda_limit / sqrtf(mag_sq);
-			x1 *= scale;
-			x2 *= scale;
-		}
-	} break;
-
 	default:
 		break;
 	}
@@ -1169,7 +1138,7 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 	UTILS_NAN_ZERO(x2);
 
 	// Prevent the magnitude from getting too low, as that makes the angle very unstable. That is the rotor
-	// flux x - L * i, as with Ortega and MXV x is the stator flux, which is small with shorted phases, and
+	// flux x - L * i, as with Ortega x is the stator flux, which is small with shorted phases, and
 	// raising it then turned the angle away. Comparing the squared magnitude avoids the square root.
 	const float flux1 = x1 - L_ia;
 	const float flux2 = x2 - L_ib;
