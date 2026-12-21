@@ -1840,18 +1840,22 @@ float mcpwm_foc_get_vq(void) {
 }
 
 /**
- * The dead time compensated d and q axis voltages that the last control cycle set, from the modulation
- * before the filter that v_alpha and v_beta, and so vd and vq, have at low speed for the observer. That
- * filter makes the integral of vd and vq lag the flux by milliseconds at standstill.
+ * The d and q axis voltages that the last control cycle set, from the modulation before the dead time
+ * compensation and before the filter that v_alpha and v_beta, and so vd and vq, have at low speed for the
+ * observer. That filter makes the integral of vd and vq lag the flux by milliseconds at standstill. The
+ * compensation takes the sign of the filtered current, which lags the current and keeps its sign at zero
+ * current, so that over current triangles it added a voltage that the dead time does not take: in a
+ * simulation that put the inductance at zero current up to 87 % high. The voltage that the dead time takes is
+ * odd in the current, so that it cancels where a measurement has both signs of the current.
  */
 float mcpwm_foc_get_vd_raw(void) {
 	volatile motor_state_t *s = &get_motor_now()->m_motor_state;
-	return (2.0 / 3.0) * s->v_bus * (s->phase_cos * s->mod_alpha_measured + s->phase_sin * s->mod_beta_measured);
+	return (2.0 / 3.0) * s->v_bus * (s->phase_cos * s->mod_alpha_raw + s->phase_sin * s->mod_beta_raw);
 }
 
 float mcpwm_foc_get_vq_raw(void) {
 	volatile motor_state_t *s = &get_motor_now()->m_motor_state;
-	return (2.0 / 3.0) * s->v_bus * (s->phase_cos * s->mod_beta_measured - s->phase_sin * s->mod_alpha_measured);
+	return (2.0 / 3.0) * s->v_bus * (s->phase_cos * s->mod_beta_raw - s->phase_sin * s->mod_alpha_raw);
 }
 
 float mcpwm_foc_get_mod_alpha_raw(void) {
