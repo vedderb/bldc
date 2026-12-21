@@ -21,7 +21,7 @@ typedef struct {
 
 // What is different from an ideal board and a cold motor, see m_effects in sim.c
 typedef struct {
-	double sag, capacitors;
+	double sag, cable, capacitors, esr;
 	double volt_error, volt_noise, current_error, current_noise;
 	double winding, magnets;
 } sim_effects_t;

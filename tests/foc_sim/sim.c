@@ -18,7 +18,7 @@
 #define ADC_DELAY		(2. / 168e6 + 15. / ADC_CLOCK)
 #define ADC_CYCLES		27.
 #define INTERRUPT_DELAY	2e-6
-#define SUPPLY_STEP		4e-6 // The supply voltage is constant for this time
+#define SUPPLY_STEP		4e-6 // The voltage in the capacitors is constant for this time
 
 uint32_t sim_peripherals[0x30000 / 4] __attribute__((aligned(8)));
 DWT_Type sim_dwt;
@@ -32,13 +32,14 @@ void (*sim_monitor)(int motor, bool v0);
 
 // Battery and cables, and the capacitors of the board. The motors share it.
 static struct {
-	double source, r, l, c;
-	double v, i; // State
+	double source, r, l, c, esr;
+	double i, cap; // State, the current of the cables and the voltage in the capacitors
+	double v; // At the bridges
 	double gain; // Error of the divider
 } m_supply;
 
 sim_effects_t sim_effects = {
-		.sag = .05, .capacitors = .5,
+		.sag = .05, .cable = 1.5, .capacitors = .5, .esr = .03,
 		.volt_error = .01, .volt_noise = 1., .current_error = .01, .current_noise = .42,
 		.winding = .3, .magnets = .04, // 75 K, and 35 K for neodymium
 };
@@ -49,7 +50,9 @@ static const struct {
 	const char *help;
 } m_effects[] = {
 		{"sag", &sim_effects.sag, 0., "Part of the supply voltage lost at full load, 0 for a constant voltage"},
+		{"cable", &sim_effects.cable, 0., "Inductance of the cables in uH, for a load of 50 V and 50 A"},
 		{"capacitors", &sim_effects.capacitors, .01, "Time in ms that full load would take to empty them"},
+		{"esr", &sim_effects.esr, 0., "Part of the supply voltage that full load loses in them, by their resistance"},
 		{"volt_error", &sim_effects.volt_error, 0., "Largest gain error of the voltage dividers"},
 		{"volt_noise", &sim_effects.volt_noise, 0., "Noise of the voltages, ADC counts RMS"},
 		{"current_error", &sim_effects.current_error, 0., "Largest gain error of the current sensors"},
@@ -93,21 +96,27 @@ double sim_supply_voltage(double current) {
 }
 
 static void supply_init(const motor_t *m) {
-	// Full load is an input current as large as the current limit of the motors. The cables have
-	// 1.5 uH at 50 V and 50 A, scaled to the load of these motors.
+	// Full load is an input current as large as the current limit of the motors. All of it scales with
+	// that load, so 50 V and 50 A have the 500 uF and 30 mOhm of a capacitor with a low ESR.
 	const double z = m->bus / (SIM_MOTORS * m->current);
-	m_supply.source = m_supply.v = m->bus;
+	m_supply.source = m_supply.cap = m_supply.v = m->bus;
+	m_supply.i = 0.;
 	m_supply.r = sim_effects.sag * z;
-	m_supply.l = 1.5e-6 * z;
+	m_supply.l = sim_effects.cable * 1e-6 * z;
 	m_supply.c = sim_effects.capacitors * 1e-3 / z;
+	m_supply.esr = m_supply.r > 0. ? sim_effects.esr * z : 0.;
 }
 
-static void supply_run(double drawn, double dt) {
+static void supply_run(double out, double dt) {
 	if (m_supply.r <= 0.) {
 		return;
 	}
-	m_supply.i = (m_supply.i + dt * (m_supply.source - m_supply.v) / m_supply.l) / (1. + dt * m_supply.r / m_supply.l);
-	m_supply.v += (dt * m_supply.i - drawn) / m_supply.c;
+	// Trapezoidal, which is stable without any inductance too. i is the average of the step.
+	const double k = 2. * m_supply.l / dt, h = m_supply.esr + .5 * dt / m_supply.c;
+	const double i = (k * m_supply.i + m_supply.source - m_supply.cap + h * out) / (k + m_supply.r + h);
+	m_supply.i = 2. * i - m_supply.i;
+	m_supply.cap += dt * (i - out) / m_supply.c;
+	m_supply.v = m_supply.cap + m_supply.esr * (i - out);
 }
 
 void sim_attach(int motor, const motor_t *m, double angle, uint32_t seed) {
@@ -249,15 +258,17 @@ static void trace(void) {
 // Runs the bridges and their supply from t0 to t1 of a half period
 static void power(uint32_t top, double period, double t0, double t1) {
 	while (t0 < t1) {
-		double next = fmin(t1, t0 + SUPPLY_STEP), drawn = 0.;
+		double next = fmin(t1, t0 + SUPPLY_STEP), out = 0.;
 		for (int i = 0; i < SIM_MOTORS; i++) {
 			bridge_t *b = &sim_drive[i].bridge;
-			b->bus = m_supply.v;
+			b->bus = m_supply.v + m_supply.esr * b->out;
+			b->esr = m_supply.esr;
 			b->drawn = 0.;
 			bridge_run(b, &sim_drive[i].shaft, m_compare[i], top, m_up != (i == 1), period, t0, next);
-			drawn += b->drawn;
+			b->out = b->drawn / (next - t0);
+			out += b->out;
 		}
-		supply_run(drawn, next - t0);
+		supply_run(out, next - t0);
 		t0 = next;
 	}
 }

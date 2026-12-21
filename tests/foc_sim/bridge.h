@@ -7,7 +7,8 @@
 
 typedef struct {
 	// Power stage
-	double bus; // Supply voltage now
+	double bus; // Supply voltage without the current of this bridge
+	double esr; // Resistance of the capacitors, which takes it down with the current
 	double dead; // Dead time, s
 	double diode; // Forward voltage
 	double charge; // Coulomb that a phase node takes to move over the bus voltage
@@ -29,7 +30,7 @@ typedef struct {
 	double sensed[3]; // Amplifier outputs, in A
 	bool open; // No current flows
 	double terminal[3]; // Terminal voltages, averaged over the last period
-	double drawn; // Coulomb from the supply, for sim.c to take
+	double drawn, out; // Coulomb from the supply in this part of the period, and amps in the last one
 	uint32_t random;
 } bridge_t;
 

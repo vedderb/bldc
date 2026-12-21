@@ -92,7 +92,8 @@ what the firmware prints, such as the values at a fault.
 ## What is simulated
 
 * The bridge with dead time, output capacitance, diodes and resistance, at the times of the timer compares
-* The battery with its cables and the capacitors of the board, which both motors of the Duet share
+* The battery, the resistance and the inductance of its cables, and the capacitors of the board with their
+  resistance. Both motors of the Duet share them.
 * The ADC with 12 bits, noise, gain and offset errors, the filter of the current amplifiers and the sampling
   times, also those of the second motor. The shunts and voltage dividers of the board are scaled to each motor.
 * The motor with saturation of both axes and between them, slotting, eddy currents and cogging, see
@@ -112,14 +113,18 @@ substitute for a test on a real motor.
 | Effect | |
 | --- | --- |
 | `sag` | Part of the supply voltage that the battery and the cables lose at full load |
+| `cable` | Inductance of the cables in uH, for a load of 50 V and 50 A |
 | `capacitors` | Time in ms that full load would take to empty the capacitors of the board |
+| `esr` | Part of the supply voltage that full load loses in the capacitors, by their resistance |
 | `volt_error`, `current_error` | Largest gain error of the voltage dividers and of the current sensors |
 | `volt_noise`, `current_noise` | Noise in ADC counts RMS |
 | `winding` | Part that the resistance of a hot winding is higher |
 | `magnets` | Part of their strength that hot magnets lose. They stay cooler than the winding |
 
 The defaults of the supply and the heat are typical values, not measured ones. Full load is the full supply voltage
-with the current limit of the motors. The battery also takes current back, so its voltage rises when a motor brakes.
+with the current limit of the motors, and the supply scales with it. At 50 V and 50 A the defaults are 50 mOhm and
+1.5 uH for the battery and the cables, and 500 uF with 30 mOhm on the board. The battery also takes current back,
+so its voltage rises when a motor brakes.
 
 The errors of the voltage dividers give an offset between the phases, which the firmware finds with its offset
 calibration. That takes longer than a test, so the tests start with its result. The error at the input stays.

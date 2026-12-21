@@ -65,22 +65,24 @@ static void sense(bridge_t *b, const double *before, const double *now, double d
 }
 
 static void step(bridge_t *b, shaft_t *s, double dt) {
-	double before[3], now[3], v[3];
+	double before[3], now[3], v[3], bus = b->bus;
 	phases(s->i, before);
 	for (int i = 0; i < 3; i++) {
-		if (!b->enabled || b->blank[i] > 0.) {
-			v[i] = b->bus * floating(b, &b->node[i], before[i], dt);
-		} else {
+		if (b->enabled && b->blank[i] <= 0.) {
 			b->node[i] = b->high[i];
-			v[i] = b->bus * b->high[i];
 		}
+		bus -= b->esr * before[i] * b->node[i];
+	}
+	for (int i = 0; i < 3; i++) {
+		const bool driven = b->enabled && b->blank[i] <= 0.;
+		v[i] = bus * (driven ? b->high[i] : floating(b, &b->node[i], before[i], dt));
 	}
 	motor_step(s, clarke(v), dt);
 	phases(s->i, now);
 	sense(b, before, now, dt);
 	for (int i = 0; i < 3; i++) {
 		b->terminal[i] += dt * v[i];
-		b->drawn += dt * .5 * (before[i] + now[i]) * fmax(0., fmin(1., v[i] / b->bus));
+		b->drawn += dt * .5 * (before[i] + now[i]) * fmax(0., fmin(1., v[i] / bus));
 	}
 }
 
