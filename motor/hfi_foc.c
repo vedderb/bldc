@@ -175,6 +175,7 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, bool moving) {
 	}
 	h->transfer = false;
 	h->least = cal.floor * cal.load;
+	h->span = hfi_sat_span(cal.bias, cal.floor);
 	h->rising = (uint16_t)(.01f / cfg->dt);
 	h->still = !moving;
 	h->locked = moving;
@@ -509,6 +510,11 @@ HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA void limits_cold(hfi_foc_
 		if (clamped) {
 			q = fabsf(st->iq_filter);
 		}
+		if (!duty_short(m)) {
+			float q_max = m->p_current_max_abs * h->span;
+			*iq = clamp_abs_f(*iq, q_max);
+			q = min_f(q, q_max);
+		}
 		*id = max_f(s->bias * q, h->least);
 		if (h->rising) {
 			// Until that current is there the saliency can be the wrong
@@ -542,9 +548,15 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, flo
 		return;
 	}
 	// Some motors keep their saliency under load only with d current,
-	// and some have none without d current either.
+	// and some have none without d current either. The q current leaves
+	// room for it in the current limit.
 	hfi_sat_t *s = &h->sat;
-	*id = max_f(s->bias * fabsf(*iq), h->least);
+	float q = fabsf(*iq), q_max = m->p_current_max_abs * h->span;
+	if (UTILS_UNLIKELY(q > q_max)) {
+		q = q_max;
+		*iq = *iq > 0.f ? q : -q;
+	}
+	*id = max_f(s->bias * q, h->least);
 	limits_apply_ceiling(h, m, s->volts);
 }
 
