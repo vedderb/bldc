@@ -1843,10 +1843,8 @@ float mcpwm_foc_get_vq(void) {
  * The d and q axis voltages that the last control cycle set, from the modulation before the dead time
  * compensation and before the filter that v_alpha and v_beta, and so vd and vq, have at low speed for the
  * observer. That filter makes the integral of vd and vq lag the flux by milliseconds at standstill. The
- * compensation takes the sign of the filtered current, which lags the current and keeps its sign at zero
- * current, so that over current triangles it added a voltage that the dead time does not take: in a
- * simulation that put the inductance at zero current up to 87 % high. The voltage that the dead time takes is
- * odd in the current, so that it cancels where a measurement has both signs of the current.
+ * voltage that the dead time takes is odd in the current, so that it cancels where a measurement has both
+ * signs of the current.
  */
 float mcpwm_foc_get_vd_raw(void) {
 	volatile motor_state_t *s = &get_motor_now()->m_motor_state;
@@ -5446,7 +5444,7 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 			// torque reversal. Cover the calibrated first harmonic up to
 			// the point where the PI step spans both dead-time drops.
 			if (motor->m_flux.lq_set && dec == FOC_CC_DECOUPLING_CROSS_BEMF) {
-				float loss = foc_deadtime_fundamental(motor->m_flux.dead) * state_m->v_bus;
+				float loss = foc_deadtime_fundamental(motor->p_dead) * state_m->v_bus;
 				float prop = kp_q * state_m->iq_target;
 				float half = .5f * fabsf(prop);
 				// Test the full drop first. Tapering can only reduce it.
@@ -6091,25 +6089,9 @@ static inline __attribute__((always_inline)) void update_valpha_vbeta(motor_all_
 
 	if (is_running) {
 		const foc_consts_t *fk = &g_foc_k;
-		// Deadtime compensation.
-		const float s = state_m->phase_sin;
-		const float c = state_m->phase_cos;
-		const float i_alpha_filter = c * state_m->id_filter - s * state_m->iq_filter;
-		const float i_beta_filter = c * state_m->iq_filter + s * state_m->id_filter;
-		// Twice the B and C currents are -i_alpha +/- sqrt(3) * i_beta.
-		// Compare directly to get the three negative signs for p_dt_comp.
-		const float beta_sqrt3 = fk->sqrt3 * i_beta_filter;
-		int dt_comp_ind = i_alpha_filter < 0.0f;
-		if (beta_sqrt3 < i_alpha_filter) {
-			dt_comp_ind |= 2;
-		}
-		if (-i_alpha_filter < beta_sqrt3) {
-			dt_comp_ind |= 4;
-		}
-		const foc_dt_comp_t *dt_comp = &motor->p_dt_comp[dt_comp_ind];
-
-		mod_alpha -= dt_comp->alpha;
-		mod_beta -= dt_comp->beta;
+		const foc_vec2_t dead = foc_dead_mod(motor, state_m->i_alpha, state_m->i_beta);
+		mod_alpha -= dead.a;
+		mod_beta -= dead.b;
 		state_m->mod_alpha_measured = mod_alpha;
 		state_m->mod_beta_measured = mod_beta;
 

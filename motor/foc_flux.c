@@ -11,7 +11,6 @@
 // Update dt-scaled fields in model or live state.
 HFI_COLD_OS static void fill_dt_terms(foc_flux_state_t *f, const motor_all_state_t *motor, float dt) {
 	f->dt = dt;
-	f->ld_inv_dead_dt = (f->dead > 0.f && dt > 0.f) ? (f->ld / (f->dead * dt)) : 0.f;
 	f->half_volt_dt = (1.f / 3.f) * dt;
 	f->gain_dt = f->gain * dt;
 	f->dt_06 = .6f * dt;
@@ -42,8 +41,6 @@ HFI_COLD_OS static void publish(foc_flux_state_t *live, foc_flux_state_t *model,
 		const motor_all_state_t *motor) {
 	model->iron0 = model->lq - model->leak;
 	model->cross_lq = model->cross * model->lq;
-	model->half_dead_a = model->dead * (1.f / 6.f);
-	model->half_dead_b = model->dead * (.5f * (float)ONE_BY_SQRT3);
 	model->knee_k = model->knee * model->coupling;
 	foc_flux_follow_pm(model, motor);
 	fill_dt_terms(model, motor, motor->p_dt);
@@ -60,11 +57,8 @@ HFI_COLD_OS static void publish(foc_flux_state_t *live, foc_flux_state_t *model,
 	live->cross = model->cross;
 	live->coupling = model->coupling;
 	live->gain = model->gain;
-	live->dead = model->dead;
 	live->iron0 = model->iron0;
 	live->cross_lq = model->cross_lq;
-	live->half_dead_a = model->half_dead_a;
-	live->half_dead_b = model->half_dead_b;
 	live->ld_inv_pm_sq_q = model->ld_inv_pm_sq_q;
 	live->knee_k = model->knee_k;
 	live->inv_pm_4 = model->inv_pm_4;
@@ -74,7 +68,6 @@ HFI_COLD_OS static void publish(foc_flux_state_t *live, foc_flux_state_t *model,
 	live->fs_quarter = model->fs_quarter;
 	live->max_spd = model->max_spd;
 	live->dt = model->dt;
-	live->ld_inv_dead_dt = model->ld_inv_dead_dt;
 	live->half_volt_dt = model->half_volt_dt;
 	live->gain_dt = model->gain_dt;
 	live->dt_06 = model->dt_06;
@@ -124,7 +117,6 @@ HFI_COLD_OS void foc_flux_configure(motor_all_state_t *motor) {
 	// of the pulse inductance can otherwise reverse the apparent
 	// saliency of a nearly round rotor at zero current.
 	f->ld = motor->p_ld * min_f(correction, 1.f);
-	f->dead = foc_deadtime_fraction(c);
 	f->gain = clip_f(1750.f * pm * sqrtf(max_f(0.f, .001f * c->foc_observer_gain)), 300.f, 4000.f);
 	if (c->foc_flux_drop > 0.f) {
 		// Fractional fall in secant Lq when Lq(0)*Iq equals magnet flux.
@@ -185,11 +177,6 @@ static inline __attribute__((always_inline)) void saturation_reciprocals_u(float
 	*t_out = t;
 	*ratio_out = r;
 	*inv_1p_out = inv_1p;
-}
-
-// Branchless clamp to [-1, 1] scaled by 2 (folded into half_dead_a / half_dead_b).
-static inline __attribute__((always_inline)) float clamp_unit_2x(float x) {
-	return fabsf(x + 1.f) - fabsf(x - 1.f);
 }
 
 // The first update after another observer or a stop had the angle.
@@ -363,15 +350,7 @@ static inline __attribute__((always_inline)) void foc_flux_step(motor_all_state_
 
 	// Stage 2 (stationary frame): voltage, dead-time, and resistance integration.
 	float v_bus = st->v_bus;
-	float vbus_inv = motor->m_vbus_inv;
-	float inv = f->ld_inv_dead_dt * vbus_inv;
-	float ia_inv = i_alpha * inv;
-	float ib_inv = i_beta * inv;
-	float half_ia = -.5f * ia_inv;
-	float sq3_ib = fk->sqrt3_by_2 * ib_inv;
-	float sa = clamp_unit_2x(ia_inv);
-	float sb = clamp_unit_2x(half_ia + sq3_ib);
-	float sd = clamp_unit_2x(half_ia - sq3_ib);
+	foc_vec2_t dead = foc_dead_mod(motor, i_alpha, i_beta);
 	float ria = r_dt * i_alpha;
 	float rib = r_dt * i_beta;
 	float za = f->z_alpha + ria;
@@ -379,8 +358,8 @@ static inline __attribute__((always_inline)) void foc_flux_step(motor_all_state_
 	float half_volt = v_bus * f->half_volt_dt;
 	float ma = st->mod_alpha_raw;
 	float mb = st->mod_beta_raw;
-	float va_n = ma - f->half_dead_a * (2.f * sa - sb - sd);
-	float vb_n = mb - f->half_dead_b * (sb - sd);
+	float va_n = ma - dead.a;
+	float vb_n = mb - dead.b;
 	float x = obs->x1, y = obs->x2;
 	float da, db;
 	// With one update per PWM period the pulse straddles the sample.

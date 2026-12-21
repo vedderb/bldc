@@ -276,11 +276,10 @@ typedef struct {
 
 #ifdef FOC_FLUX_OBSERVER
 typedef struct {
-	float ld, lq, leak, knee, cross, coupling, gain, dead;
+	float ld, lq, leak, knee, cross, coupling, gain;
 	// From the coefficients, see publish in foc_flux.c
 	float iron0; // lq - leak
 	float cross_lq; // cross * lq
-	float half_dead_a, half_dead_b; // 0.5 * dead / 3 and 0.5 * dead / sqrt(3)
 	float ld_inv_pm_sq_q; // 0.25 * (ld / pm)^2
 	float knee_k; // knee * coupling
 	float inv_pm_4; // 4 / pm
@@ -291,7 +290,6 @@ typedef struct {
 	float max_spd; // 1.5 * p_fs
 	// Precomputed dt-scaled terms, refreshed in publish and on dt change
 	float dt;
-	float ld_inv_dead_dt; // ld / (dead * dt), or 0 when dead == 0
 	float half_volt_dt; // (1/3) * dt
 	float gain_dt; // gain * dt
 	float dt_06; // 0.6 * dt
@@ -354,12 +352,6 @@ typedef enum {
 	FOC_PWM_ENABLED,
 	FOC_PWM_FULL_BRAKE
 } foc_pwm_mode;
-
-// Dead time compensation as modulation
-typedef struct {
-	float alpha;
-	float beta;
-} foc_dt_comp_t;
 
 // The inductances and the flux at the present currents, see foc_sat_update
 typedef struct {
@@ -536,7 +528,9 @@ typedef struct motor_all_state_s {
 	float p_svm_alpha_gain; // -1/3 * p_svm_top
 	float p_svm_beta_gain; // ONE_BY_SQRT3 * p_svm_top
 	int p_svm_t_max; // Highest compare value, from l_max_duty
-	foc_dt_comp_t p_dt_comp[8]; // Indexed with the signs of the phase currents, see foc_precalc_values
+	float p_dead; // Dead time as modulation, foc_dt_us * foc_f_zv
+	float p_dead_a, p_dead_b; // p_dead / 6 and p_dead / (2 * sqrt(3)), see foc_dead_mod
+	float p_dead_ld; // Ld / (p_dead * p_dt), the inverse of the current ripple of the dead time at 1 V
 	float p_sl_rad_s; // RPM2RADPS_f(foc_sl_erpm)
 	float p_sl_rad_hi; // p_sl_rad_s * 1.05
 	float p_sl_rad_lo; // p_sl_rad_s * 0.95
@@ -654,10 +648,6 @@ static inline __attribute__((always_inline)) void foc_rotate_lead(float lead, fl
 }
 
 #ifdef FOC_FLUX_OBSERVER
-static inline float foc_deadtime_fraction(const mc_configuration *conf) {
-	return conf->foc_dt_us * (1e-6f * conf->foc_f_zv);
-}
-
 // Fundamental of the bridge drop as a fraction of the DC link. The
 // phase-current sign has a 4/pi fundamental, and modulation maps to
 // phase voltage with a factor of 2/3.
@@ -836,6 +826,25 @@ typedef struct {
 	float a;
 	float b;
 } foc_vec2_t;
+
+// Branchless clamp to [-1, 1] scaled by 2
+static inline __attribute__((always_inline)) float clamp_unit_2x(float x) {
+	return fabsf(x + 1.f) - fabsf(x - 1.f);
+}
+
+// The modulation that the dead time takes. Within the current ripple of the dead time a
+// phase current has both signs during the period, so its sign goes linearly through zero.
+static inline __attribute__((always_inline)) foc_vec2_t foc_dead_mod(const motor_all_state_t *motor,
+		float i_alpha, float i_beta) {
+	const float inv = motor->p_dead_ld * motor->m_vbus_inv;
+	const float a = i_alpha * inv;
+	const float half_a = -.5f * a;
+	const float b = (float)SQRT3_BY_2 * i_beta * inv;
+	const float sa = clamp_unit_2x(a);
+	const float sb = clamp_unit_2x(half_a + b);
+	const float sc = clamp_unit_2x(half_a - b);
+	return (foc_vec2_t){motor->p_dead_a * (2.f * sa - sb - sc), motor->p_dead_b * (sb - sc)};
+}
 
 /**
  * foc_svm for the code that runs from RAM, which is short of space. All of that code calls

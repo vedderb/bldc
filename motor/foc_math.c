@@ -748,16 +748,10 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	// that depend on those parameters belong in foc_precalc_live_values.
 	motor->p_inv_ld_lq_inv = 1.0 / motor->p_inv_ld_lq;
 
-	// Dead time compensation, as modulation, for each combination of the signs of the phase
-	// currents. Bit 0, 1 and 2 of the index are set when ia, ib and ic are negative.
-	const float mod_comp_fact = conf_now->foc_dt_us * 1e-6 * conf_now->foc_f_zv;
-	for (int i = 0;i < 8;i++) {
-		const float sign_a = (i & 1) ? -1.0 : 1.0;
-		const float sign_b = (i & 2) ? -1.0 : 1.0;
-		const float sign_c = (i & 4) ? -1.0 : 1.0;
-		motor->p_dt_comp[i].alpha = (1.0 / 3.0) * (2.0 * sign_a - sign_b - sign_c) * mod_comp_fact;
-		motor->p_dt_comp[i].beta = ONE_BY_SQRT3 * (sign_b - sign_c) * mod_comp_fact;
-	}
+	motor->p_dead = conf_now->foc_dt_us * 1e-6 * conf_now->foc_f_zv;
+	motor->p_dead_a = motor->p_dead * (1.0 / 6.0);
+	motor->p_dead_b = motor->p_dead * (0.5 * ONE_BY_SQRT3);
+	motor->p_dead_ld = motor->p_dead > 0.0 ? motor->p_ld / (motor->p_dead * motor->p_dt) : 0.0;
 
 	const float sl_rad = RPM2RADPS_f(conf_now->foc_sl_erpm);
 	const float sl_rad_start = RPM2RADPS_f(conf_now->foc_sl_erpm_start);
