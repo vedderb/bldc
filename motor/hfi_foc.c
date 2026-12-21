@@ -76,20 +76,13 @@ HFI_COLD_OS void hfi_foc_reset(hfi_foc_t *h) {
 
 HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *m) {
 	const mc_configuration *c = m->m_conf;
-	h->crossover = clip_f(RPM2RADPS_f(c->foc_sl_erpm_hfi), 30.f, 340.f);
-	h->flux_obs = flux_active(m);
-	if (h->flux_obs && c->foc_flux_lq > 0.f) {
-		// Hand over while the bridge still has voltage for the carrier,
-		// leaving room for the resistive drop.
-		float bus = m->m_motor_state.v_bus;
-		float drop = c->foc_motor_r * drive_limit(c);
-		float cap = clip_f(.4f * (.5f * bus - drop), .08f * bus, .12f * bus);
-		// The observer has the angle once the back-EMF is half the largest
-		// resistive drop. Under load it is the more exact of the two.
-		cap = min_f(cap, .5f * drop) * m->p_flux_linkage_inv;
-		h->crossover = min_f(h->crossover, max_f(30.f, cap));
-	}
-	h->r_inv_pm = (h->flux_obs ? .30f : 1.f) * c->foc_motor_r * m->p_flux_linkage_inv;
+	// Hand over while the bridge still has voltage for the carrier,
+	// leaving room for the resistive drop.
+	float bus = m->m_motor_state.v_bus;
+	float drop = c->foc_motor_r * drive_limit(c);
+	float cap = clip_f(.4f * (.5f * bus - drop), .08f * bus, .12f * bus) * m->p_flux_linkage_inv;
+	h->crossover = clip_f(min_f(RPM2RADPS_f(c->foc_sl_erpm_hfi), cap), 30.f, 340.f);
+	h->r_inv_pm = (flux_active(m) ? .30f : 1.f) * c->foc_motor_r * m->p_flux_linkage_inv;
 }
 
 static hfi_cal_t profile(const mc_configuration *c) {

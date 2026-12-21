@@ -21,7 +21,7 @@
 #define HFI_FOC_MAX_KHZ 40
 
 typedef struct {
-	bool injecting, observer, locked, scanned, transfer, flux_obs;
+	bool injecting, observer, locked, scanned, transfer;
 	uint16_t rising; // Periods left for it to rise before the estimate goes on
 	bool still; // Started with a scan, at rest
 	bool over; // A scan sample above the absolute current limit
