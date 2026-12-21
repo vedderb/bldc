@@ -135,7 +135,7 @@ HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m
 static bool same_profile(const hfi_cal_t *cal, const mc_configuration *c) {
 	hfi_cal_t now = profile(c);
 	return cal->invert == now.invert && cal->bias == now.bias && cal->floor == now.floor && cal->load == now.load &&
-			!memcmp(cal->cross, now.cross, sizeof(now.cross));
+			cal->slot == now.slot && !memcmp(cal->cross, now.cross, sizeof(now.cross));
 }
 
 // Compare with the running carrier. The configuration may have been
