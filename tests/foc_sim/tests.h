@@ -20,6 +20,7 @@ typedef struct {
 	const char *stop; // What was wrong, or NULL
 	double rms, worst; // Error of the rotor angle in electrical degrees
 	double peak; // Largest current over the current limit, without ripple
+	double torque; // Over that of the command at the right angle
 } result_t;
 
 typedef struct test test_t;

@@ -3,8 +3,8 @@
 Runs the motor control code of the firmware on a computer, with a simulated board and motor. The files are
 compiled as they are, from `mcpwm_foc.c` to `mc_interface.c`. The timer and ADC interrupts run every half PWM
 period with the currents that the simulated ADC has sampled, and what they write to the timers switches the
-simulated bridge. The configuration is stored and loaded at boot, and the motor detection runs as it does on
-the board.
+simulated bridge. The configuration is serialized as VESC Tool sends it, stored, and loaded at boot. The motor
+detection runs as it does on the board.
 
 All tests on all motors and both boards take about a minute on a recent computer, so they can run after each
 change.
@@ -43,12 +43,19 @@ the board and the heat of the motor, see [below](#supply-sensors-and-heat).
 | `fast_ip`, `slow_ip` | The same with sampling in V0 and interpolation |
 | `hfi` | LC-HFI from standstill to the handover to the observer |
 | `fast/hot`, `slow/hot`, `hfi/hot` | A hot motor, with the calibration of the cold one |
+| `fast/mtpa`, `hfi/mtpa`, `hfi/duty` | MTPA and duty control |
+| `hfi/limit`, `hfi/slot` | A new configuration while the motor runs. A current limit must not switch it off, and a calibration value has to be used |
+| `hfi/scan` | A current above the absolute limit, which has to stop the motor |
 | `ride` | A flywheel from standstill to full speed, in both directions |
 
 Each line has the RMS and the largest error of the angle that the current controller used, in electrical degrees
-against the rotor, and the largest current over the current limit, without its ripple. A test passes with an RMS
-error up to 15 degrees, never more than 60 degrees, no fault, and the torque in the direction of the command. The
-time of the LC-HFI tests starts when the firmware has found the angle, for which it has 0.3 s.
+against the rotor, and the largest current over the current limit, without its ripple. The last number is the torque
+over that of the commanded current at the right angle. LC-HFI takes a part of the current for the d axis, so it is
+lower there at the current limit.
+
+A test passes with an RMS error up to 15 degrees, never more than 60 degrees, no fault, and the torque in the
+direction of the command. The time of the LC-HFI tests starts when the firmware has found the angle, for which it has
+0.3 s.
 
 ## Before and after a change
 
@@ -58,8 +65,9 @@ foc_sim_pronto all > old.txt
 foc_sim_pronto all --compare old.txt
 ```
 
-This only shows the tests that have another result, or an RMS error that changed by more than 0.2 degrees and 10 %. The
-last line has the error of all tests that passed both times. `--seeds 4` in both runs tells a change from chance.
+This only shows the tests that have another result, an RMS error that changed by more than 0.2 degrees and 10 %, or a
+torque that changed by more than 2 %. The last line has the averages of all tests that passed both times. `--seeds 4`
+in both runs tells a change from chance.
 
 Another checkout of the firmware can be built with the same tests: `make ROOT=/path/to/bldc OUT=/tmp/old`
 

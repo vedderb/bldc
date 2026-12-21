@@ -40,6 +40,13 @@ struct test {
 	// The current at a time, false to switch the motor off
 	bool (*command)(double t, double *id, double *iq);
 	double (*shaft)(double t); // Speed over that of the test
+
+	// Only for some
+	bool duty; // Duty control, with the voltage that the current needs at rest
+	void (*setup)(mc_configuration *c); // Other settings
+	double write; // Time when the settings without setup are written
+	bool keep; // The motor has to stay on then, otherwise it has to start again
+	mc_fault_code fault; // Has to stop the motor
 };
 
 static double ramp(double t, double from, double time) {
@@ -134,6 +141,28 @@ static bool ride(double t, double *id, double *iq) {
 	return !(t >= .25 && t < .33);
 }
 
+static void mtpa(mc_configuration *c) {
+	c->foc_mtpa_mode = MTPA_MODE_IQ_MEASURED;
+}
+
+static void no_drop(mc_configuration *c) {
+	c->foc_flux_drop = 0.f;
+}
+
+static void slot(mc_configuration *c) {
+	c->foc_lc_hfi_slot = c->foc_lc_hfi_slot > 0.f ? -1.f : 1.f;
+}
+
+static void limit(mc_configuration *c) {
+	c->l_current_max_scale = .9f;
+}
+
+// The pulses of the scan are above the absolute limit, and the load is below it
+static void scan(mc_configuration *c) {
+	c->l_slow_abs_current = true;
+	c->l_abs_current_max = .1f * c->foc_lc_hfi_current;
+}
+
 #define V0		FOC_CONTROL_SAMPLE_MODE_V0
 #define V7		FOC_CONTROL_SAMPLE_MODE_V0_V7
 #define IP		FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL
@@ -160,11 +189,24 @@ static const test_t m_tests[] = {
 #endif
 		OBSERVER_TESTS("_ip", ", sampling in V0 with interpolation", IP),
 
+		{"fast/mtpa", "Several torque reversals with MTPA on", FAST, V0, .16, .8, -.77, COLD, chop, swing_high, .setup = mtpa},
+		{"fast/no_drop", "Several torque reversals, hot motor without foc_flux_drop", FAST, V0, .16, .8, -.77, HOT,
+				chop, swing_high, .setup = no_drop},
+
 		{"hfi/steps", "Load steps on a blocked rotor", HFI, V0, .36, 1., 0., COLD, steps, stand},
 		{"hfi/creep", "Load steps at low speed", HFI, V0, .36, 1., -.15, COLD, steps, creep},
 		{"hfi/turn", "Through zero speed under load", HFI, V0, .36, 1., .6, COLD, load, turn},
 		{"hfi/handover", "To the observer and back under load", HFI, V0, .36, .5, 1.6, COLD, load, turn},
 		{"hfi/restart", "Off and on again under load", HFI, V0, .30, .6, 0., COLD, restart, stand},
+		{"hfi/duty", "Duty control on a blocked rotor, up to the current limit", HFI, V0, .36, 1.3, 0., COLD, steps, stand,
+				.duty = true},
+		{"hfi/mtpa", "Through zero speed with MTPA on", HFI, V0, .36, .85, .6, COLD, load, turn, .setup = mtpa},
+		{"hfi/limit", "A new current limit while it runs", HFI, V0, .30, .6, 0., COLD, load, stand,
+				.setup = limit, .write = .1, .keep = true},
+		{"hfi/slot", "A new slot term while it runs", HFI, V0, .36, .6, 0., COLD, load, stand,
+				.setup = slot, .write = .1},
+		{"hfi/scan", "A scan above the absolute current limit has to stop it", HFI, V0, .10, .05, 0., COLD, load, stand,
+				.setup = scan, .fault = FAULT_CODE_ABS_OVER_CURRENT},
 		{"hfi/hot", "Through zero speed under load, hot motor", HFI, V0, .36, 1., .6, HOT, load, turn},
 
 		{"ride", "Accelerates a flywheel, coasts, brakes into reverse and to a stop", RIDE, V0, 1., 1., 1., COLD, ride, stand},
@@ -189,29 +231,34 @@ typedef struct {
 	double start, change; // Times when it was found, and of the last sign of the torque
 	int sign;
 	double torque; // Filtered
+	double work, set; // Sums of the torque and of that which the command gives at the right angle
 	double peak;
+	bool off; // The motor was off, or LC-HFI looked for the angle
 } score_t;
 
 static score_t m_score[SIM_MOTORS];
 static double m_limit; // Current
+static double m_torque[SIM_MOTORS]; // Which the command gives at the right angle
 
 // Compares the angle that the control used for the currents of this sample with that of the rotor
 static void monitor(int motor, bool v0) {
 	const motor_all_state_t *m = mcpwm_foc_get_motor_state(motor == 1);
 	const shaft_t *s = &sim_drive[motor].shaft;
 	score_t *p = &m_score[motor];
-	const double t = sim_time(), target = m->m_motor_state.iq_target;
+	const double t = sim_time(), set = m_torque[motor];
 	if (!v0) {
 		return;
 	}
 	p->peak = fmax(p->peak, hypot(s->i.x, s->i.y));
 	if (m->m_state != MC_STATE_RUNNING) {
 		p->found = false;
+		p->off = true;
 		return;
 	}
-	// LC-HFI does not follow the command before
-	if (!p->found && (target != 0. || m->m_motor_state.id_target != 0.)) {
-		p->found = true;
+	if (!p->found) {
+		// LC-HFI does not follow the command before
+		p->found = m->m_motor_state.iq_target != 0. || m->m_motor_state.id_target != 0.;
+		p->off |= !p->found;
 		p->start = p->change = t;
 	}
 	if (!p->found || t < p->start + .005) {
@@ -224,13 +271,18 @@ static void monitor(int motor, bool v0) {
 	p->worst = fmax(p->worst, error);
 	p->slipped |= !(error < 90.);
 
-	int sign = target > .15 * m_limit ? 1 : target < -.15 * m_limit ? -1 : 0;
+	const double low = .15 * 1.5 * s->m.pairs * s->m.flux * m_limit;
+	int sign = set > low ? 1 : set < -low ? -1 : 0;
 	if (sign != p->sign) {
 		p->sign = sign;
 		p->change = t;
 	}
 	p->torque += (s->torque - p->torque) * .02;
-	p->wrong += sign && t > p->change + .015 && sign * p->torque < 0.;
+	if (sign && t > p->change + .015) {
+		p->wrong += sign * p->torque < 0.;
+		p->work += sign * s->torque;
+		p->set += sign * set;
+	}
 }
 
 static void invalid(const char *what, const char *arg) {
@@ -250,6 +302,35 @@ void test_configure(mc_configuration *c, const options_t *o) {
 	}
 }
 
+// With the exact angle, for currents in parts of the limit
+static double ideal_torque(const shaft_t *s, double id, double iq) {
+	vec_t i = {id * m_limit, iq * m_limit}, psi = motor_flux(s, i);
+	return 1.5 * s->m.pairs * (psi.x * i.y - psi.y * i.x);
+}
+
+// Drives a motor with currents in parts of the limit
+static void drive(const test_t *t, int motor, double id, double iq) {
+	const shaft_t *s = &sim_drive[motor].shaft;
+	if (t->duty) {
+		// The duty cycle of 1 is the bus voltage over the square root of 3
+		mc_interface_set_duty(iq * m_limit * s->r * sqrt(3.) / s->m.bus);
+		iq = fmax(-1., fmin(1., iq));
+	} else {
+		if (id != 0.) {
+			mcpwm_foc_set_id_override(true, id * m_limit);
+		}
+		mc_interface_set_current(iq * m_limit);
+	}
+	m_torque[motor] = ideal_torque(s, id, iq);
+}
+
+// Writes the settings while the motor runs, and scores it from now on
+static void write_settings(int motor, const mc_configuration *settings) {
+	mc_configuration c = *settings;
+	config_write(&c);
+	m_score[motor] = (score_t){.peak = m_score[motor].peak};
+}
+
 // Speed of the test in electrical radians per second. The voltage that the motor needs with the
 // current of the test limits it, and so does the sample rate.
 static double test_speed(const test_t *t, const shaft_t *s, const mc_configuration *c, double part) {
@@ -266,9 +347,13 @@ static double test_speed(const test_t *t, const shaft_t *s, const mc_configurati
 	return t->speed * (t->kind == HFI ? fmin(speed, c->foc_sl_erpm_hfi * RPM) : speed);
 }
 
+static const char *fault_name(mc_fault_code fault) {
+	return mc_interface_fault_to_string(fault) + strlen("FAULT_CODE_");
+}
+
 static const char *check(int motor) {
 	mc_fault_code fault = mc_interface_get_fault();
-	return fault != FAULT_CODE_NONE ? mc_interface_fault_to_string(fault) + strlen("FAULT_CODE_") :
+	return fault != FAULT_CODE_NONE ? fault_name(fault) :
 			sim_drive[motor].shaft.outside ? "outside the motor map" : m_score[motor].slipped ? "angle lost" : NULL;
 }
 
@@ -282,21 +367,25 @@ void test_run(const test_t *t, const motor_t *m, const options_t *o, result_t *r
 	test_configure(c, o);
 	if (hfi && c->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS) {
 		for (int i = 0; i < SIM_MOTORS; i++) {
-			result[i] = (result_t){.stop = "not calibrated", .rms = NAN};
+			result[i] = (result_t){.stop = "not calibrated", .rms = NAN, .torque = NAN};
 		}
 		return;
 	}
 
+	const mc_configuration settings = *c;
 	m_limit = c->l_current_max;
 	uint32_t random = 40503u * (o->seed + 1);
 	for (int i = 0; i < SIM_MOTORS; i++) {
-		sim_config[i] = *c;
+		sim_config[i] = settings;
+		if (t->setup) {
+			t->setup(&sim_config[i]);
+		}
 		random_uniform(&random);
 		sim_attach(i, m, M_PI * random_uniform(&random), o->seed);
 		motor_heat(&sim_drive[i].shaft, t->heat == COLD ? 0. : sim_effects.winding,
 				t->heat == HOT ? sim_effects.magnets : 0.);
 	}
-	const double speed = test_speed(t, &sim_drive[0].shaft, c, o->voltage);
+	const double speed = test_speed(t, &sim_drive[0].shaft, &settings, o->voltage);
 	sim_boot();
 	sim_run(.02);
 
@@ -332,14 +421,14 @@ void test_run(const test_t *t, const motor_t *m, const options_t *o, result_t *r
 			s->driven = t->kind != RIDE || now == 0.;
 			s->accel = (dir[i] * speed * t->shaft(now + STEP) - s->speed) / STEP;
 
+			if (t->write > 0. && fabs(now - t->write) < .5 * STEP && !r->stop) {
+				write_settings(i, &settings);
+			}
 			double id = 0., iq = (t->speed < 0. ? -dir[i] : dir[i]) * t->current;
 			if (r->stop || now < 0. || !t->command(now, &id, &iq)) {
 				mc_interface_release_motor();
 			} else {
-				if (id != 0.) {
-					mcpwm_foc_set_id_override(true, id * m_limit);
-				}
-				mc_interface_set_current(iq * m_limit);
+				drive(t, i, id, iq);
 			}
 			running |= !r->stop;
 		}
@@ -355,7 +444,12 @@ void test_run(const test_t *t, const motor_t *m, const options_t *o, result_t *r
 		r->rms = p->num ? sqrt(p->sum2 / p->num) : NAN;
 		r->worst = p->worst;
 		r->peak = p->peak / m_limit;
-		if (!r->stop) {
+		r->torque = p->set > 0. ? p->work / p->set : NAN;
+		if (t->fault != FAULT_CODE_NONE) {
+			r->stop = !r->stop ? "no fault" : strcmp(r->stop, fault_name(t->fault)) ? r->stop : NULL;
+		} else if (!r->stop && t->write > 0. && p->off == t->keep) {
+			r->stop = t->keep ? "switched off" : "settings not taken";
+		} else if (!r->stop) {
 			r->stop = !p->num ? "did not run" : r->rms > 15. || r->worst > 60. ? "angle error" :
 					p->wrong ? "wrong torque" : NULL;
 		}

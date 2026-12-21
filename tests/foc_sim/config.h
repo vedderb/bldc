@@ -18,6 +18,10 @@ bool config_set(mc_configuration *c, const char *name, const char *value);
 bool config_get(const mc_configuration *c, const char *name, double *value);
 // A motor configuration that VESC Tool has saved. The current offsets are not taken from it.
 bool config_load_xml(mc_configuration *c, const char *path);
+// Rounds it as the protocol between VESC Tool and the firmware does
+void config_transfer(mc_configuration *c);
+// Writes it as VESC Tool does, to the motor of this thread
+void config_write(mc_configuration *c);
 
 // Columns of the calibration file
 extern const char *const config_calibrated[];

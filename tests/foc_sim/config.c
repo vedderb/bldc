@@ -3,6 +3,7 @@
 #include "conf_general.h"
 #include "confgenerator.h"
 #include "hw.h"
+#include "mc_interface.h"
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -142,4 +143,17 @@ bool config_calibration(mc_configuration *c, const motor_t *m) {
 	}
 	conf_general_calc_apply_foc_cc_kp_ki_gain(c, 1000.0f);
 	return c->foc_lc_hfi_current > 0.f;
+}
+
+void config_transfer(mc_configuration *c) {
+	static uint8_t buffer[2 * sizeof(*c)];
+	confgenerator_serialize_mcconf(buffer, c);
+	confgenerator_deserialize_mcconf(buffer, c);
+}
+
+void config_write(mc_configuration *c) {
+	const mc_configuration *now = (const mc_configuration *)mc_interface_get_configuration();
+	memcpy(c->foc_offsets_voltage, now->foc_offsets_voltage, sizeof(c->foc_offsets_voltage)); // The firmware keeps them
+	config_transfer(c);
+	mc_interface_set_configuration(c);
 }

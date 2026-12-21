@@ -99,12 +99,30 @@ static void start(job_t *j) {
 }
 
 typedef struct {
+	double sum;
+	int num;
+} mean_t;
+
+typedef struct {
 	int rows, passed, known, overcurrent;
-	double sum, worst;
-	// Compared with the old run
-	int better, worse, missing, both;
-	double before, after; // Sums of those that passed in both
+	// Of the passed ones
+	mean_t error, torque;
+	double worst;
+	// Compared with the old run, for those that passed in both
+	int better, worse, missing;
+	mean_t error_old, error_new, torque_old, torque_new;
 } total_t;
+
+static void add(mean_t *m, double x) {
+	if (!isnan(x)) {
+		m->sum += x;
+		m->num++;
+	}
+}
+
+static double mean(mean_t m) {
+	return m.sum / fmax(1., m.num);
+}
 
 // Returns the file after a line feed, or only that when it is not there
 static char *read_rows(const char *path) {
@@ -132,27 +150,33 @@ static const char *find_row(const char *rows, const char *start) {
 	return row ? row + n : NULL;
 }
 
+// The columns have a dash without a value
+static double number(const char *text) {
+	return strcmp(text, "-") ? atof(text) : NAN;
+}
+
 // Returns whether the result differs from that of the old run, and writes the old one to text
 static bool compare(const result_t *r, const char *start, total_t *total, char *text, size_t size) {
 	const char *row = find_row(m_old, start);
-	char rms[16], stop[40];
-	if (!row || sscanf(row, "%15s %*s %*s %39[^,\n]", rms, stop) != 2) {
+	char rms[16], torque[16], stop[40];
+	if (!row || sscanf(row, "%15s %*s %*s %15s %39[^,\n]", rms, torque, stop) != 3) {
 		total->missing++;
 		return false;
 	}
 	const char *now = r->stop ? r->stop : "ok";
-	const double old = atof(rms), change = r->rms - old;
+	const double old = number(rms), change = r->rms - old, gain = r->torque - number(torque);
 	bool ok = !strcmp(stop, "ok"), better = !ok && !r->stop, worse = ok && r->stop;
 	if (ok && !r->stop) {
-		total->both++;
-		total->before += old;
-		total->after += r->rms;
-		better = change < -.2 - .1 * old;
-		worse = change > .2 + .1 * old;
+		add(&total->error_old, old);
+		add(&total->error_new, r->rms);
+		add(&total->torque_old, number(torque));
+		add(&total->torque_new, r->torque);
+		worse = change > .2 + .1 * old || gain < -.02;
+		better = !worse && (change < -.2 - .1 * old || gain > .02);
 	}
 	total->better += better;
 	total->worse += worse;
-	snprintf(text, size, "  %s, was %s %s", better ? "better" : worse ? "worse" : "different", rms, stop);
+	snprintf(text, size, "  %s, was %s %s %s", better ? "better" : worse ? "worse" : "different", rms, torque, stop);
 	return better || worse || strcmp(stop, now);
 }
 
@@ -160,17 +184,18 @@ static void report(const job_t *j, total_t *total) {
 	for (int i = 0; i < SIM_MOTORS; i++) {
 		result_t r = j->result[i];
 		if (!j->done) {
-			r = (result_t){.stop = "crashed", .rms = NAN};
+			r = (result_t){.stop = "crashed", .rms = NAN, .torque = NAN};
 		}
 		total->rows++;
 		total->overcurrent += r.stop && !strcmp(r.stop, "ABS_OVER_CURRENT");
 		if (!r.stop) {
 			total->passed++;
-			total->sum += r.rms;
+			add(&total->error, r.rms);
+			add(&total->torque, r.torque);
 			total->worst = fmax(total->worst, r.worst);
 		}
 
-		char row[64], old[80] = "";
+		char row[64], old[100] = "";
 		int n = snprintf(row, sizeof(row), "%-14s %-14s ", j->motor.name, test_name(j->test));
 		if (SIM_MOTORS > 1) {
 			n += snprintf(row + n, sizeof(row) - n, "%5d ", i + 1);
@@ -186,9 +211,14 @@ static void report(const job_t *j, total_t *total) {
 
 		printf("%s", row);
 		if (r.rms >= 0.) {
-			printf("%7.2f %7.1f %6.2f  ", r.rms, r.worst, r.peak);
+			printf("%7.2f %7.1f %6.2f ", r.rms, r.worst, r.peak);
 		} else {
-			printf("%7s %7s %6s  ", "-", "-", "-");
+			printf("%7s %7s %6s ", "-", "-", "-");
+		}
+		if (isnan(r.torque)) {
+			printf("%7s  ", "-");
+		} else {
+			printf("%7.3f  ", r.torque);
 		}
 		printf("%s%s%s\n", r.stop ? r.stop : "ok", !known ? "" : r.stop ? ", known" : ", failed before", old);
 	}
@@ -232,16 +262,18 @@ static int run_tests(job_t *jobs, int num) {
 	if (m_seeds > 1) {
 		printf("%5s ", "seed");
 	}
-	printf("%7s %7s %6s\n", "rms deg", "worst", "peak");
+	printf("%7s %7s %6s %7s\n", "rms deg", "worst", "peak", "torque");
 	total_t total = {0};
 	run(jobs, num, &total);
 	int failed = total.rows - total.passed - total.known;
 	printf("\n%s: %d of %d passed, %d known failures, %d new failures, %d overcurrent stops.\n"
-			"Angle error of the passed ones %.2f degrees RMS on average and %.1f at most.\n", BOARD, total.passed,
-			total.rows, total.known, failed, total.overcurrent, total.sum / fmax(1, total.passed), total.worst);
+			"The passed ones have an angle error of %.2f degrees RMS on average and %.1f at most, and a torque of %.3f.\n",
+			BOARD, total.passed, total.rows, total.known, failed, total.overcurrent, mean(total.error), total.worst,
+			mean(total.torque));
 	if (m_old) {
-		printf("%d better and %d worse. Angle error of those that passed both times %.2f degrees RMS on average, was %.2f.\n",
-				total.better, total.worse, total.after / fmax(1, total.both), total.before / fmax(1, total.both));
+		printf("%d better and %d worse. Those that passed both times have %.2f degrees RMS on average, was %.2f, and a "
+				"torque of %.3f, was %.3f.\n", total.better, total.worse, mean(total.error_new), mean(total.error_old),
+				mean(total.torque_new), mean(total.torque_old));
 	}
 	if (total.missing) {
 		printf("%d are not in the old run.\n", total.missing);

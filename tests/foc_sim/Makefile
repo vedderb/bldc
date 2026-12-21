@@ -58,7 +58,7 @@ failures: all
 define board_rules
 $(OUT)/$(1)/%.o: CFLAGS += -DBOARD='"$(1)"' -DHW_HEADER='"$(HW_$(1)).h"' -DHW_SOURCE='"$(HW_$(1)).c"'
 $(addprefix $(OUT)/$(1)/, $(notdir $(FIRMWARE:.c=.o))): CFLAGS += $(FW_CFLAGS)
-$(addprefix $(OUT)/$(1)/, $(SIM:.c=.o)): CFLAGS += -Wall -Wextra
+$(addprefix $(OUT)/$(1)/, $(SIM:.c=.o)): CFLAGS += -Wall -Wextra -Wno-missing-field-initializers
 # Replaced in sim.c
 $(OUT)/$(1)/stm32f4xx_tim.o: CFLAGS += -DTIM_SelectOCxM=unused
 $(OUT)/$(1)/config.o: $(OUT)/fields.h

@@ -1,4 +1,5 @@
 #include "sim.h"
+#include "config.h"
 #include "ch.h"
 #include "hal.h"
 #include "hw.h"
@@ -328,6 +329,7 @@ void sim_boot(void) {
 	conf_general_init();
 	for (int i = 0; i < SIM_MOTORS; i++) {
 		calibrate_offsets(i);
+		config_transfer(&sim_config[i]);
 		conf_general_store_mc_configuration(&sim_config[i], i == 1);
 	}
 	mc_interface_init(false);
