@@ -161,6 +161,18 @@ static inline __attribute__((always_inline)) float power_set(const motor_all_sta
 }
 
 /*
+ * The secant Lq of the saturated flux observer at the current id, iq. On motors that saturate it is well below
+ * the detected Lq, which made 1-DOF take over in torque reversals that the current controllers had the voltage for.
+ */
+static inline __attribute__((always_inline)) float lq_at(const motor_all_state_t *motor, float id, float iq) {
+	const foc_flux_state_t *f = &motor->m_flux;
+	if (f->lq > 0.0f) {
+		return f->leak + (f->iron0 - f->cross_lq * id) / sqrtf(1.0f + f->knee * SQ(iq));
+	}
+	return motor->p_lq;
+}
+
+/*
  * Whether the voltage for the MTPA currents of the torque is below v. When the battery current limits
  * the power to p_set, the currents are scaled down as along the MTPA curve at low current, as the
  * current controllers then have voltage left. That scales iq by k = p_set / p_mtpa and id by k^2.
@@ -172,8 +184,11 @@ static inline __attribute__((always_inline)) bool v_mtpa_below(const motor_all_s
 	float id = motor->m_1dof.id_set;
 	float iq = iq_set;
 	float lambda = conf->foc_motor_flux_linkage;
+	const bool scaled = p_set != p_mtpa && fabsf(p_mtpa) > 1e-6f;
+	const float k = scaled ? p_set / p_mtpa : 1.0f;
+	const float lq = lq_at(motor, id * SQ(k), iq * k);
 
-	if (p_set != p_mtpa && fabsf(p_mtpa) > 1e-6f) {
+	if (scaled) {
 		const float p_mtpa_sq = SQ(p_mtpa);
 		id *= SQ(p_set);
 		iq *= p_set * p_mtpa;
@@ -181,7 +196,7 @@ static inline __attribute__((always_inline)) bool v_mtpa_below(const motor_all_s
 		v *= p_mtpa_sq;
 	}
 
-	const float vd = conf->foc_motor_r * id - speed * motor->p_lq * iq;
+	const float vd = conf->foc_motor_r * id - speed * lq * iq;
 	const float vq = conf->foc_motor_r * iq + speed * (motor->p_ld * id + lambda);
 	return SQ(vd) + SQ(vq) < SQ(v);
 }
