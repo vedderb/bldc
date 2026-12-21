@@ -19,6 +19,7 @@ static void *m_arg;
 #define INIT_START
 #define ARG				m_arg
 #include "code.c"
+#include "raw_drive.c"
 
 // LispBM values are indices of cells, after the symbols
 enum { NIL, TRUE, TYPE_ERROR, EVAL_ERROR, FIRST };

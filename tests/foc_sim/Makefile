@@ -86,13 +86,14 @@ $(OUT)/fields.h: fields.awk $(ROOT)/datatypes.h
 	awk -f $^ > $@
 
 CAL_LIB := $(PKG)/sat_detect/cal_lib
-PACKAGE := package.c $(addprefix $(CAL_LIB)/, hfi_calibration.c hfi_saturation.c foc_flux_calibration.c \
+MD := $(PKG)/c_libs/motor_detect
+PACKAGE := package.c $(addprefix $(MD)/, hfi_calibration.c hfi_saturation.c foc_flux_calibration.c \
 	sat_model.c lib_math.c) $(PKG)/c_libs/utils/utils.c
 
-$(OUT)/package.so: $(PACKAGE) $(CAL_LIB)/code.c
+$(OUT)/package.so: $(PACKAGE) $(CAL_LIB)/code.c $(MD)/raw_drive.c
 	@mkdir -p $(@D)
 	$(CC) -shared -fPIC -O2 -std=gnu99 -ffp-contract=off -fno-math-errno $(FW_CFLAGS) -fvisibility=hidden \
-		-I. -I$(CAL_LIB) -I$(PKG)/c_libs $(PACKAGE) -o $@
+		-I. -I$(CAL_LIB) -I$(MD) -I$(PKG)/c_libs $(PACKAGE) -o $@
 
 calibration: all $(OUT)/package.so
 	@mkdir -p calibration
