@@ -3412,8 +3412,17 @@ static inline __attribute__((always_inline)) void adc_int_interpol_finish(
 	const float mod_q = state_m->mod_q;
 	const float ma = c * mod_d - s * mod_q;
 	const float mb = c * mod_q + s * mod_d;
-	state_m->mod_alpha_raw = ma;
-	state_m->mod_beta_raw  = mb;
+	// foc_svm clamps the duty cycles as this does. The flux observer integrates the stored vector, so it has
+	// to be the one that is applied, see control_current.
+	if (UTILS_UNLIKELY(motor_other->p_overmod_radius > 1.0f &&
+			SQ(ma) + SQ(mb) > SQ(g_foc_k.sqrt3_by_2 * motor_other->m_conf->l_max_duty))) {
+		const foc_vec2_t clipped = foc_svm_apply_and_limit(ma, mb, motor_other, NULL);
+		state_m->mod_alpha_raw = clipped.a;
+		state_m->mod_beta_raw = clipped.b;
+	} else {
+		state_m->mod_alpha_raw = ma;
+		state_m->mod_beta_raw  = mb;
+	}
 
 	uint32_t duty1, duty2, duty3;
 	foc_svm(ma, mb, motor_other, &duty1, &duty2, &duty3);
@@ -5723,6 +5732,10 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 		mod_alpha_out = clipped.a;
 		mod_beta_out = clipped.b;
 	}
+	// The flux observer integrates this as the voltage of the period. Unclipped it is far too large in
+	// 1-DOF control, which requests beyond the hexagon.
+	state_m->mod_alpha_raw = mod_alpha_out;
+	state_m->mod_beta_raw = mod_beta_out;
 	update_valpha_vbeta(motor, mod_alpha_out, mod_beta_out, voltage_normalize, true);
 
 	FOC_PROFILE_LINE_FINE();
