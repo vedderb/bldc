@@ -100,8 +100,6 @@ g30            slow/flip          1   22.56    90.4   1.23   0.894  angle lost
 g30            slow/flip          2   23.87    94.5   1.24   0.888  angle lost
 g30            slow_ip/flip       1   22.56    90.4   1.23   0.894  angle lost
 g30            slow_ip/flip       2   23.87    94.5   1.24   0.888  angle lost
-g30            hfi/limit          1    3.87    10.2   0.71   0.914  switched off
-g30            hfi/limit          2    3.87    10.4   0.72   0.943  switched off
 g30_wide       slow/flip          1   23.81    93.1   1.19   0.883  angle lost
 g30_wide       slow/flip          2   23.75    92.1   1.20   0.891  angle lost
 g30_wide       slow_ip/flip       1   23.81    93.1   1.19   0.883  angle lost
@@ -110,8 +108,6 @@ g30_fast       slow/flip          1   18.47    92.9   1.21   0.924  angle lost
 g30_fast       slow/flip          2   18.39    91.8   1.22   0.932  angle lost
 g30_fast       slow_ip/flip       1   18.47    92.8   1.21   0.924  angle lost
 g30_fast       slow_ip/flip       2   18.39    91.8   1.22   0.932  angle lost
-g30_fast       hfi/limit          1    6.48    15.1   0.71   0.883  switched off
-g30_fast       hfi/limit          2    4.54    10.6   0.72   0.941  switched off
 bbshd          slow/flip          2   18.71    91.8   1.12   0.943  angle lost
 bbshd          slow_ip/flip       2   18.71    91.8   1.12   0.943  angle lost
 bbshd          fast/no_drop       1   45.39   103.7   1.13       -  angle lost

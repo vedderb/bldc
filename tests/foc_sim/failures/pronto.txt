@@ -59,7 +59,6 @@ g30_wide       slow_ip/flip     23.80    93.2   1.19   0.884  angle lost
 g30_fast       slow/flip        18.47    93.0   1.21   0.924  angle lost
 g30_fast       slow_v7/flip     19.44    95.2   1.21   0.919  angle lost
 g30_fast       slow_ip/flip     18.47    93.0   1.21   0.924  angle lost
-g30_fast       hfi/limit         6.52    16.0   0.63   0.925  switched off
 bbshd          fast/no_drop     52.26   117.5   1.11       -  angle lost
 bbshd_7t       slow/flip        17.01    91.7   1.12   0.946  angle lost
 bbshd_7t       slow_v7/flip     16.99    91.1   1.12   0.947  angle lost
