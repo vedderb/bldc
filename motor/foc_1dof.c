@@ -547,6 +547,6 @@ bool foc_1dof_enter(motor_all_state_t *motor, float dt, float v_lin) {
 		return false;
 	}
 
-	start(motor, state_m->vd_int, state_m->vq_int, v_fund_cc);
+	start(motor, state_m->mod_d, state_m->mod_q, v_fund_cc);
 	return foc_1dof_run(motor, v_lin);
 }

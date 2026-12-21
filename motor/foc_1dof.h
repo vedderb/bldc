@@ -28,6 +28,7 @@
 typedef struct {
 	bool active;
 	bool at_limit;
+	bool cc_clipped; // The current controllers clipped vq in the last cycle
 	uint8_t cnt; // Cycles that the condition for entering or leaving has been met
 	bool esc_init; // esc_torque_lp has been seeded
 	float id_set; // MTPA currents before field weakening, for the torque target

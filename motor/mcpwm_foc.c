@@ -5438,6 +5438,7 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 	// Triangle inequality: sqrt(a^2 - b^2) >= a - |b| for 0 <= |b| <= a.
 	// Skip the 14-cycle VSQRT when neither vq nor vq_int can reach max_vq.
 	const float vq_safe = max_v_mag - fabsf(vd);
+	motor->m_1dof.cc_clipped = false;
 	if (UTILS_UNLIKELY(fabsf(vq) > vq_safe || fabsf(state_m->vq_int) > vq_safe)) {
 		float max_vq = sqrtf(SQ(max_v_mag) - SQ(vd));
 		UTILS_NAN_ZERO(max_vq);
@@ -5455,6 +5456,7 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 			state_m->vq_int -= Ierr_q * ki_dt;
 		}
 #endif
+		motor->m_1dof.cc_clipped = fabsf(vq) > max_vq;
 		utils_truncate_number_abs(&vq, max_vq);
 		utils_truncate_number_abs((float*)&state_m->vq_int, max_vq);
 	}

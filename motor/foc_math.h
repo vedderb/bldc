@@ -740,9 +740,11 @@ static inline bool foc_1dof_update(motor_all_state_t *motor, float dt, float v_l
 	// The conditions for entering that are seldom met, so that the rest of them, which is in flash, is not
 	// called before that. The flux estimate divides by the speed, and at low back-EMF there is voltage left
 	// anyway. Braking and speed control below their minimum speed set the voltage to 0, where the model
-	// would divide by it. The integrators wind up to the voltage limit when the current controllers saturate.
+	// would divide by it. Whether the current controllers clipped is tested, as their integrators stay below the
+	// voltage limit when decoupling supplies the back-EMF or the anti-windup holds them, and the applied
+	// voltage is below their limit in overmodulation.
 	// When braking (iq_set and speed oppose) with non-positive battery/motor min limits,
-	// power_set() is guaranteed <= 0 so 1-DOF cannot enter. Skip the v_int_sq check and flash call.
+	// power_set() is guaranteed <= 0 so 1-DOF cannot enter. Skip the clip check and flash call.
 	const float speed = motor->m_speed_est_fast;
 	if (UTILS_UNLIKELY(st->iq_set * speed <= 0.0f &&
 			conf->lo_in_current_min <= 0.0f && conf->lo_current_min <= 0.0f)) {
@@ -750,10 +752,7 @@ static inline bool foc_1dof_update(motor_all_state_t *motor, float dt, float v_l
 		return false;
 	}
 
-	const motor_state_t *state_m = &motor->m_motor_state;
-	const float v_int_sq = SQ(state_m->vd_int) + SQ(state_m->vq_int);
-	if (!(v_lin > 0.0f) || !(fabsf(speed) * conf->foc_motor_flux_linkage > 0.5f * v_lin) ||
-			!(v_int_sq >= SQ(0.98f * v_lin * motor->p_overmod_radius))) {
+	if (!(v_lin > 0.0f) || !(fabsf(speed) * conf->foc_motor_flux_linkage > 0.5f * v_lin) || !st->cc_clipped) {
 		st->cnt = 0;
 		return false;
 	}
