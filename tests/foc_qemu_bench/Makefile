@@ -25,8 +25,10 @@ OBJDUMP     := $(PREFIX)objdump
 SIZE        := $(PREFIX)size
 
 # QEMU 9.0 or newer with plugin support. qemu-plugin.h is expected next to
-# it (bin/ and include/), set QEMU_INC if it is somewhere else.
-QEMU        ?= qemu-system-arm
+# it (bin/ and include/), set QEMU_INC if it is somewhere else. Distribution
+# packages are often older, so a local build in ../qemu next to this
+# repository is preferred when it exists.
+QEMU        ?= $(firstword $(wildcard $(ROOT_DIR)/../qemu/install/bin/qemu-system-arm) qemu-system-arm)
 QEMU_INC    ?= $(abspath $(dir $(shell command -v $(QEMU)))../include)
 HOST_CC     ?= cc
 GLIB_CFLAGS := $(shell pkg-config --cflags glib-2.0)
