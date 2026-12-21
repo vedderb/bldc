@@ -86,6 +86,13 @@ static inline __attribute__((always_inline)) float mtpv_fit(const foc_consts_t *
 			w * fk->dof_mtpv_a3)));
 }
 
+// Over the current limit with the d axis current above its set point, the voltage is more than the current
+// needs. No voltage angle reduces that current, so the current controllers take over.
+static inline __attribute__((always_inline)) bool over_excited(const motor_all_state_t *motor) {
+	return motor->m_1dof.i_abs_filter > motor->p_current_max_abs &&
+			motor->m_motor_state.id_filter > motor->m_1dof.id_set;
+}
+
 /*
  * The torque that is requested, as the power p_mtpa = speed * torque. The torque is divided by
  * 1.5 * pole pairs. Returns the power with the battery current limit, which is not above 0 when it
@@ -232,6 +239,15 @@ static __attribute__((noinline)) FOC_NOIPA bool leave(motor_all_state_t *motor, 
 	sincos_1dof(ang, &s, &c);
 	state_m->vd_int = -SIGN(speed) * max_v_mag * s;
 	state_m->vq_int = SIGN(speed) * max_v_mag * c;
+	// The current controllers add the decoupling to their integrators, see control_2dof
+	const mc_foc_cc_decoupling_mode dec = motor->m_conf->foc_cc_decoupling;
+	if (dec == FOC_CC_DECOUPLING_CROSS || dec == FOC_CC_DECOUPLING_CROSS_BEMF) {
+		state_m->vd_int += speed * motor->p_lq * state_m->iq_filter;
+		state_m->vq_int -= speed * motor->p_ld * state_m->id_filter;
+	}
+	if (dec == FOC_CC_DECOUPLING_BEMF || dec == FOC_CC_DECOUPLING_CROSS_BEMF) {
+		state_m->vq_int -= speed * motor->m_conf->foc_motor_flux_linkage;
+	}
 	// Field weakening continues from the d axis current of 1-DOF, as it was held at 0 there. Ramping
 	// up from 0 after leaving gave a current spike when braking at high speed.
 	motor->m_i_fw_set = MIN(MAX(-state_m->id_filter, 0.0f), motor->m_conf->foc_fw_current_max);
@@ -476,7 +492,7 @@ static __attribute__((noinline, cold)) FOC_NOIPA bool foc_1dof_run_slow_stay(
 			!motor->m_phase_override && mode_allowed(motor->m_control_mode);
 	if (stay) {
 		stay = speed_abs * conf->foc_motor_flux_linkage > 0.5f * v_lin &&
-				!v_mtpa_below(motor, iq_set, p_mtpa, p_set, v_leave);
+				!v_mtpa_below(motor, iq_set, p_mtpa, p_set, v_leave) && !over_excited(motor);
 	}
 	if (stay) {
 		st->cnt = 0;
@@ -512,7 +528,8 @@ FOC_ICODERAM bool foc_1dof_run(motor_all_state_t *motor, float v_lin) {
 	const bool stay_fast = not_boosted && conf->foc_1dof_mode != FOC_1DOF_MODE_OFF && !motor->m_cc_was_hfi &&
 			!motor->m_phase_override && mode_allowed(motor->m_control_mode) &&
 			st->id_set <= 0.0f &&
-			speed_abs * (motor->p_ld * st->id_set + conf->foc_motor_flux_linkage) > v_leave;
+			speed_abs * (motor->p_ld * st->id_set + conf->foc_motor_flux_linkage) > v_leave &&
+			!over_excited(motor);
 	if (UTILS_UNLIKELY(!stay_fast)) {
 		return foc_1dof_run_slow_stay(motor, v_lin);
 	}
