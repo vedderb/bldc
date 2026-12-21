@@ -26,6 +26,7 @@ typedef struct {
 	float inv_top, span, current;
 	systime_t seen;
 	volatile uint8_t state;
+	uint8_t sum_over, start_over;
 	bool second, v7, locked;
 } raw_t;
 
@@ -47,6 +48,11 @@ static inline float sum_limit(float amps_per_count) {
 	float allowance = 48.f * amps_per_count;
 	return allowance > 4.5f ? allowance : 4.5f;
 }
+
+// Samples in a row over the sum limit that stop the drive. Switching
+// transients put single samples of phase shunts over it, 23 A at an RMS
+// of 3.9 A on the Maxim 120 PH, where a fault of a sensor or to ground lasts.
+#define SUM_SAMPLES 3
 
 static void finish(unsigned code) {
 	mcpwm_foc_raw_switch(raw.motor, false);
@@ -196,8 +202,9 @@ void foc_raw_adc(bool v7, const float *sample) {
 		float beta = (sample[1] - sample[2]) * ONE_BY_SQRT3;
 		norm2 = alpha * alpha + beta * beta;
 		float most = c->l_abs_current_max;
-		if (!(fabsf(sample[0] + sample[1] + sample[2]) < sum_limit(FAC_CURRENT) &&
-				fabsf(sample[0]) < most && fabsf(sample[1]) < most && fabsf(sample[2]) < most)) {
+		d->sum_over = fabsf(sample[0] + sample[1] + sample[2]) < sum_limit(FAC_CURRENT) ? 0 : d->sum_over + 1;
+		if (d->sum_over >= SUM_SAMPLES ||
+				!(fabsf(sample[0]) < most && fabsf(sample[1]) < most && fabsf(sample[2]) < most)) {
 			finish(FOC_RAW_LIMIT);
 			return;
 		}
@@ -213,8 +220,13 @@ void foc_raw_adc(bool v7, const float *sample) {
 		// With two ADCs it is one count.
 		float idle = 1.f + FAC_CURRENT;
 #endif
-		if (norm2 > idle * idle || ticks_left(false) < 1800) {
-			finish(FOC_RAW_NOT_IDLE);
+		// The bridge stays off until a sample is quiet and early. At half an
+		// ampere per count, as on the Maxim 120 PH, ADC noise alone crosses the idle limit.
+		bool late = ticks_left(false) < 1800;
+		if (late || norm2 > idle * idle) {
+			if (++d->start_over >= SUM_SAMPLES) {
+				finish(late ? FOC_RAW_TIMING : FOC_RAW_NOT_IDLE);
+			}
 			return;
 		}
 		mcpwm_foc_raw_switch(m, true);
