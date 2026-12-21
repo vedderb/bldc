@@ -3827,7 +3827,9 @@ static inline __attribute__((always_inline)) void set_current_targets(motor_all_
 	// The currents are only changed when field weakening is active
 	if (i_fw != 0.0) {
 //			id_set_tmp -= i_fw;
-		id_set_tmp = utils_max_abs(id_set_tmp, -i_fw);
+		// Positive MTPA d current raises the flux, so field weakening reduces it from the start instead of
+		// replacing it once larger, which jumped from +id to -id
+		id_set_tmp = id_set_tmp > 0.0f ? id_set_tmp - i_fw : utils_max_abs(id_set_tmp, -i_fw);
 		iq_set_tmp -= SIGN(mod_q) * i_fw * conf_now->foc_fw_q_current_factor;
 	}
 
