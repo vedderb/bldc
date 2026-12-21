@@ -1,4 +1,5 @@
 #include "config.h"
+#include "sim.h"
 #include "table.h"
 #include "conf_general.h"
 #include "confgenerator.h"
@@ -132,8 +133,17 @@ void config_motor(mc_configuration *c, const motor_t *m) {
 	c->l_erpm_abs_overspeed = 1e6;
 }
 
+// The calibration is that of a test board with the same current sensing
+#ifdef HW_HAS_PHASE_SHUNTS
+#define CALIBRATED		"pronto"
+#define CALIBRATED_DEAD	300.
+#else
+#define CALIBRATED		"duet_xs60"
+#define CALIBRATED_DEAD	200.
+#endif
+
 bool config_calibration(mc_configuration *c, const motor_t *m) {
-	table_t t = table_read("calibration/" BOARD ".csv", true);
+	table_t t = table_read("calibration/" CALIBRATED ".csv", true);
 	int row = t.rows ? table_row(&t, m->name) : 0;
 	if (!row) {
 		return false;
@@ -141,6 +151,9 @@ bool config_calibration(mc_configuration *c, const motor_t *m) {
 	for (int i = 0; config_calibrated[i]; i++) {
 		config_set(c, config_calibrated[i], table_text(&t, row, config_calibrated[i]));
 	}
+	// The rest does not depend on the board
+	c->foc_motor_r += sim_resistance(m);
+	c->foc_dt_us *= HW_DEAD_TIME_NSEC / CALIBRATED_DEAD;
 	conf_general_calc_apply_foc_cc_kp_ki_gain(c, 1000.0f);
 	return c->foc_lc_hfi_current > 0.f;
 }

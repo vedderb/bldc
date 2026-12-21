@@ -39,6 +39,7 @@ static void usage(void) {
 	printf("  %-14s %s\n  %-14s %s\n\n", "detect", "Motor detection of the firmware against the values of the motor",
 			"calibrate", "Detection and calibrations as a row of the calibration file, see README.md");
 	printf("  --motor <name>[,<name>...]  Motors of motors/motors.csv, default all\n"
+			"  --real                      The board as it is built, instead of one that fits each motor\n"
 			"  --set <parameter>=<number>  Set a parameter of the motor configuration\n"
 			"  --sim <effect>=<number>     Change the board or the heat of the motor, see below\n"
 			"  --mcconf <file>             Motor configuration saved with VESC Tool\n"
@@ -70,6 +71,11 @@ static void list_motors(void) {
 static void fail(const char *what, const char *arg) {
 	fprintf(stderr, "%s %s\n", what, arg);
 	exit(2);
+}
+
+// Whether the motor runs on this board
+static bool fits(int motor) {
+	return !sim_board || motor_get(motor).bus <= sim_board->voltage;
 }
 
 static bool selected(const char *name, const char *test) {
@@ -266,10 +272,13 @@ static int run_tests(job_t *jobs, int num) {
 	total_t total = {0};
 	run(jobs, num, &total);
 	int failed = total.rows - total.passed - total.known;
-	printf("\n%s: %d of %d passed, %d known failures, %d new failures, %d overcurrent stops.\n"
+	printf("\n%s: %d of %d passed, ", BOARD, total.passed, total.rows);
+	if (m_known[1]) {
+		printf("%d known failures, %d new failures, ", total.known, failed);
+	}
+	printf("%d overcurrent stops.\n"
 			"The passed ones have an angle error of %.2f degrees RMS on average and %.1f at most, and a torque of %.3f.\n",
-			BOARD, total.passed, total.rows, total.known, failed, total.overcurrent, mean(total.error), total.worst,
-			mean(total.torque));
+			total.overcurrent, mean(total.error), total.worst, mean(total.torque));
 	if (m_old) {
 		printf("%d better and %d worse. Those that passed both times have %.2f degrees RMS on average, was %.2f, and a "
 				"torque of %.3f, was %.3f.\n", total.better, total.worse, mean(total.error_new), mean(total.error_old),
@@ -298,6 +307,12 @@ int main(int argc, char **argv) {
 		}
 		if (!strcmp(a, "--verbose")) {
 			sim_verbose = true;
+			continue;
+		}
+		if (!strcmp(a, "--real")) {
+			static board_t board;
+			board = board_get();
+			sim_board = &board;
 			continue;
 		}
 		if (!strcmp(a, "--help") || ++i == argc) {
@@ -349,9 +364,9 @@ int main(int argc, char **argv) {
 
 	int motors[motor_count()], motor_num = 0;
 	if (!strcmp(m_motors, "all")) {
-		while (motor_num < motor_count()) {
-			motors[motor_num] = motor_num;
-			motor_num++;
+		for (int i = 0; i < motor_count(); i++) {
+			motors[motor_num] = i;
+			motor_num += fits(i);
 		}
 	} else {
 		char *names = strdup(m_motors);
@@ -359,6 +374,9 @@ int main(int argc, char **argv) {
 			int num = motor_find(name);
 			if (num < 0 || motor_num == motor_count()) {
 				fail("Unknown motor", name);
+			}
+			if (!fits(num)) {
+				fail("The board does not have the voltage for", name);
 			}
 			motors[motor_num++] = num;
 		}
@@ -401,6 +419,9 @@ int main(int argc, char **argv) {
 	}
 	for (int i = 0; i < num; i++) {
 		jobs[i].motor = motor_get(motors[i / m_seeds / chosen_num]);
+		if (sim_board) {
+			jobs[i].motor.current = fmin(jobs[i].motor.current, sim_board->current);
+		}
 		jobs[i].measure = measure;
 		jobs[i].test = measure ? NULL : chosen[i / m_seeds % chosen_num];
 		jobs[i].seed = m_options.seed + i % m_seeds;
@@ -414,6 +435,6 @@ int main(int argc, char **argv) {
 		run(jobs, num, NULL);
 		return 0;
 	}
-	m_known = read_rows(SIM_DIR "/failures/" BOARD ".txt");
+	m_known = read_rows(sim_board ? "" : SIM_DIR "/failures/" BOARD ".txt");
 	return run_tests(jobs, num);
 }

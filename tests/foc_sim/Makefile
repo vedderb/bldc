@@ -1,10 +1,14 @@
-# make              builds the simulator for each board in ../../build/foc_sim
+# make              builds the simulator for the boards of the tests in ../../build/foc_sim
+# make maxim_150    builds it for this board of boards.csv, and make boards for all of them
 # make test         runs all tests on all motors, and stops when one fails that is not in failures/
 # make failures     writes these files again
 # make calibration  measures the motors again with the Saturation Detection package, see README.md
 BOARDS := pronto duet_xs60
-HW_pronto := vesc/pronto/hw_pronto
-HW_duet_xs60 := vesc/duet_xs/hw_duet_xs60
+
+# Boards of boards.csv as <name>=<header>
+HEADERS := $(shell awk -F "[ ,]+" '!/^\#/ && $$1 != "board" {print $$1 "=" $$2}' boards.csv)
+ALL_BOARDS := $(foreach header,$(HEADERS),$(firstword $(subst =, ,$(header))))
+header = $(patsubst $(1)=%,%,$(filter $(1)=%,$(HEADERS)))
 
 ROOT := ../..
 OUT := $(ROOT)/build/foc_sim
@@ -17,7 +21,7 @@ FIRMWARE := $(addprefix $(ROOT)/, motor/mcpwm_foc.c motor/foc_math.c motor/foc_1
 	util/utils_math.c util/utils_sys.c util/crc.c util/digital_filter.c util/worker.c comm/buffer.c \
 	confgenerator.c conf_general.c) \
 	$(addprefix $(STDPERIPH)/src/stm32f4xx_, tim.c adc.c dma.c rcc.c flash.c)
-SIM := main.c tests.c calibrate.c config.c table.c sim.c motor.c bridge.c rtos.c firmware.c
+SIM := main.c tests.c calibrate.c config.c table.c sim.c board.c motor.c bridge.c rtos.c firmware.c
 OBJ := $(notdir $(FIRMWARE:.c=.o)) $(SIM:.c=.o)
 VPATH := $(sort $(dir $(FIRMWARE)))
 
@@ -38,9 +42,11 @@ ifeq ($(shell uname),Darwin)
 LDFLAGS := -Wl,-dead_strip
 endif
 
-.PHONY: all test failures calibration
+.PHONY: all boards test failures calibration $(ALL_BOARDS)
 
-all: $(BOARDS:%=$(OUT)/foc_sim_%)
+all: $(BOARDS)
+boards: $(ALL_BOARDS)
+$(ALL_BOARDS): %: $(OUT)/foc_sim_%
 
 test: all
 	@for board in $(BOARDS); do \
@@ -56,9 +62,10 @@ failures: all
 	done
 
 define board_rules
-$(OUT)/$(1)/%.o: CFLAGS += -DBOARD='"$(1)"' -DHW_HEADER='"$(HW_$(1)).h"' -DHW_SOURCE='"$(HW_$(1)).c"'
+$(OUT)/$(1)/%.o: CFLAGS += -DBOARD='"$(1)"' -DHW_HEADER='"$(call header,$(1)).h"' -DHW_SOURCE='"$(call header,$(1)).c"'
 $(addprefix $(OUT)/$(1)/, $(notdir $(FIRMWARE:.c=.o))): CFLAGS += $(FW_CFLAGS)
 $(addprefix $(OUT)/$(1)/, $(SIM:.c=.o)): CFLAGS += -Wall -Wextra -Wno-missing-field-initializers
+$(OUT)/$(1)/board.o: CFLAGS += -DBOARD_VALUES
 # Replaced in sim.c
 $(OUT)/$(1)/stm32f4xx_tim.o: CFLAGS += -DTIM_SelectOCxM=unused
 $(OUT)/$(1)/config.o: $(OUT)/fields.h
@@ -72,7 +79,7 @@ $(OUT)/foc_sim_$(1): $(addprefix $(OUT)/$(1)/, $(OBJ))
 
 -include $(addprefix $(OUT)/$(1)/, $(OBJ:.o=.d))
 endef
-$(foreach board,$(BOARDS),$(eval $(call board_rules,$(board))))
+$(foreach board,$(ALL_BOARDS),$(eval $(call board_rules,$(board))))
 
 $(OUT)/fields.h: fields.awk $(ROOT)/datatypes.h
 	@mkdir -p $(@D)

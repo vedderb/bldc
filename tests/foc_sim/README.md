@@ -35,6 +35,8 @@ foc_sim_pronto --help                                 # All tests and options
 `--set` takes the names that the XML files of VESC Tool have, with numbers for the options. `--sim` changes
 the board and the heat of the motor, see [below](#supply-sensors-and-heat).
 
+The other boards of VESC Labs are in `boards.csv`, and [Boards](#boards) has how to use them.
+
 | Tests | |
 | --- | --- |
 | `fast` | Observer up to the speed where the motor needs `--voltage` times the supply. The default is close to the duty cycle limit |
@@ -105,6 +107,25 @@ It cannot show whether the interrupt is fast enough. [foc_qemu_bench](../foc_qem
 encoders other than an ideal one on motor 1, temperature sensors and CAN are not simulated either, and the results are no
 substitute for a test on a real motor.
 
+## Boards
+
+```sh
+make maxim_150                                        # One board of boards.csv, or make boards for all of them
+foc_sim_maxim_150 all --real                          # All motors that it has the voltage for
+foc_sim_maxim_150 ride --real --motor qs138_90        # One of them
+```
+
+A board always brings what its firmware has: the way it samples the currents, its dead time and the number of motors.
+Without `--real` everything else is scaled to each motor, so that any motor runs on any board. `make test` does that.
+
+With `--real` the board is as it is built. The resistance and the output charge of its MOSFETs, its capacitors and its
+current filters come from `boards.csv`, and the shunts, the voltage dividers and the limits from its hardware header.
+Motors that need more voltage than its limit are left out, and the others get no more current than its limit. The
+battery and the cables still fit the motor, and the known failures are not used, as they are those of the scaled
+boards. The values are typical ones of the parts at 25 degrees, not measured on the boards.
+
+A new board is a new row in `boards.csv`.
+
 ## Supply, sensors and heat
 
 `--sim` changes these, and `--help` has the defaults. All of them can be 0 except `capacitors`, so
@@ -120,6 +141,8 @@ substitute for a test on a real motor.
 | `volt_noise`, `current_noise` | Noise in ADC counts RMS |
 | `winding` | Part that the resistance of a hot winding is higher |
 | `magnets` | Part of their strength that hot magnets lose. They stay cooler than the winding |
+
+`capacitors` and `esr` do nothing with `--real`, as the board has its own.
 
 The defaults of the supply and the heat are typical values, not measured ones. Full load is the full supply voltage
 with the current limit of the motors, and the supply scales with it. At 50 V and 50 A the defaults are 50 mOhm and
@@ -145,6 +168,9 @@ make -j8 calibration PKG=/path/to/vesc_pkg
 `PKG` has to be on a branch with the LC-HFI calibration. The library of the package is built for the computer and
 uses the raw drive of the simulated firmware. This takes a few minutes.
 
+The other boards use the calibration of the Pronto or the Duet XS60, whichever has the same kind of shunts. Only the
+resistance and the dead time compensation in it depend on the board, and they are changed to fit.
+
 ## Files
 
 | | |
@@ -152,6 +178,7 @@ uses the raw drive of the simulated firmware. This takes a few minutes.
 | `main.c` | Command line, one process for each run, report |
 | `tests.c` | The tests, their pass criteria |
 | `sim.c`, `rtos.c` | Interrupts, timers and ADC, threads |
+| `board.c`, `boards.csv` | Boards as they are built |
 | `bridge.c`, `motor.c` | Bridge and motor |
 | `config.c`, `calibrate.c`, `package.c` | Configuration, detection and calibration |
 | `firmware.c`, `host/` | What the motor control code needs from the rest of the firmware, ChibiOS and the MCU |

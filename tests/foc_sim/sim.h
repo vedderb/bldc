@@ -2,6 +2,7 @@
 #ifndef SIM_H_
 #define SIM_H_
 
+#include "board.h"
 #include "bridge.h"
 #include "motor.h"
 #include "datatypes.h"
@@ -38,6 +39,11 @@ bool sim_set(const char *name, double value); // False when it is not valid
 void sim_print_effects(void);
 // Supply voltage while each motor draws this current from it
 double sim_supply_voltage(double current);
+
+// The board as it is built, or NULL for one that fits the motor
+extern const board_t *sim_board;
+// Resistance of a phase of it, over that of a board that fits the motor
+double sim_resistance(const motor_t *m);
 
 extern bool sim_verbose; // Print the messages of the firmware
 

@@ -15,8 +15,10 @@
 #endif
 
 // The shunts and the voltage dividers fit the motor, see sim_attach
+#ifndef BOARD_VALUES
 extern double sim_shunt[2], sim_vin_r1;
 #define CURRENT_SHUNT_RES	sim_shunt[0]
 #define VIN_R1				sim_vin_r1
+#endif
 
 #endif /* TARGET_H_ */

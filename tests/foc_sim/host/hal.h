@@ -26,7 +26,7 @@ typedef void (*stm32_dmaisr_t)(void *p, uint32_t flags);
 #define PAL_STM32_OSPEED_HIGHEST		0
 
 #define palReadPort(port)				((port)->IDR)
-#define palReadPad(port, pad)			(((port)->IDR >> (pad)) & 1)
+#define palReadPad(port, pad)			1 // Pulled up
 #define palSetPad(port, pad)			((void)((port)->ODR |= 1u << (pad)))
 #define palClearPad(port, pad)			((void)((port)->ODR &= ~(1u << (pad))))
 #define palSetPadMode(port, pad, mode)	((void)(port))

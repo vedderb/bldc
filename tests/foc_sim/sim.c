@@ -25,6 +25,7 @@ DWT_Type sim_dwt;
 CoreDebug_Type sim_core_debug;
 double sim_shunt[2] = {.0005, .0005};
 double sim_vin_r1 = 39000.;
+const board_t *sim_board;
 
 drive_t sim_drive[SIM_MOTORS];
 mc_configuration sim_config[SIM_MOTORS];
@@ -104,7 +105,23 @@ static void supply_init(const motor_t *m) {
 	m_supply.r = sim_effects.sag * z;
 	m_supply.l = sim_effects.cable * 1e-6 * z;
 	m_supply.c = sim_effects.capacitors * 1e-3 / z;
-	m_supply.esr = m_supply.r > 0. ? sim_effects.esr * z : 0.;
+	m_supply.esr = sim_effects.esr * z;
+	if (sim_board) {
+		m_supply.c = sim_board->c;
+		m_supply.esr = sim_board->esr;
+	}
+	if (m_supply.r <= 0.) {
+		m_supply.esr = 0.; // Constant voltage
+	}
+}
+
+// The switches and the wires
+static double fitting_resistance(const motor_t *m) {
+	return fmin(.0018, .04 * m->bus / m->current);
+}
+
+double sim_resistance(const motor_t *m) {
+	return sim_board ? sim_board->r - fitting_resistance(m) : 0.;
 }
 
 static void supply_run(double out, double dt) {
@@ -123,18 +140,20 @@ void sim_attach(int motor, const motor_t *m, double angle, uint32_t seed) {
 	drive_t *d = &sim_drive[motor];
 	bridge_t *b = &d->bridge;
 	const bool high_voltage = m->bus > 150.;
-	const double range = 1.7 * m->current;
+	const board_t *real = sim_board;
+	const double amps_per_count = real ? V_REG / 4095. / (real->shunt * CURRENT_AMP_GAIN) : 1.7 * m->current / 2048.;
 	*b = (bridge_t){
 			.bus = m->bus,
 			.dead = HW_DEAD_TIME_NSEC * 1e-9,
 			.diode = high_voltage ? 1.2 : .75,
-			.charge = (high_voltage ? 1.5e-9 : 4e-9) * m->bus,
+			// The charge of MOSFETs grows with about the square root of the voltage
+			.charge = real ? real->charge * sqrt(m->bus / real->at) : (high_voltage ? 1.5e-9 : 4e-9) * m->bus,
 #ifndef HW_HAS_PHASE_SHUNTS
 			.low_side = true,
 #endif
-			.filter = 1.2e-6,
-			.amps_per_count = range / 2048.,
-			.noise = sim_effects.current_noise * range / 2048.,
+			.filter = real ? real->filter : 1.2e-6,
+			.amps_per_count = amps_per_count,
+			.noise = sim_effects.current_noise * amps_per_count,
 			.random = 2654435761u * (2 * seed + motor + 1),
 	};
 	for (int i = 0; i < 3; i++) {
@@ -146,10 +165,10 @@ void sim_attach(int motor, const motor_t *m, double angle, uint32_t seed) {
 	supply_init(m);
 
 	motor_init(&d->shaft, m, angle);
-	d->shaft.r += fmin(.0018, .04 * m->bus / m->current); // The switches and the wires
+	d->shaft.r += fitting_resistance(m) + sim_resistance(m);
 
 	sim_shunt[motor] = V_REG / 4095. / (b->amps_per_count * CURRENT_AMP_GAIN);
-	sim_vin_r1 = VIN_R2 * (1.6 * m->bus / V_REG - 1.);
+	sim_vin_r1 = real ? real->vin_r1 : VIN_R2 * (1.6 * m->bus / V_REG - 1.);
 }
 
 // The one of the standard library keeps the address of the register in 32 bits

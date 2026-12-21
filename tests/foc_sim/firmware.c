@@ -24,6 +24,10 @@ void hw_init_gpio(void) {}
 uint8_t hw_id_from_uuid(void) { return 0; }
 void ledpwm_set_intensity(unsigned int led, float intensity) { (void)led; (void)intensity; }
 void ledpwm_update_pwm(void) {}
+// MOSFETs of the boards with several sensors for them
+float hw_get_temp_mos(void) { return 25.f; }
+float hw100_400_get_temp(void) { return 25.f; }
+float hw_classicp_get_temp(void) { return 25.f; }
 
 // The TIM5 count is set before each interrupt
 void timer_init(void) {}
