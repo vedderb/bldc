@@ -133,6 +133,7 @@ void calibrate_run(const motor_t *m, const options_t *o, char *text, size_t size
 	const mc_configuration found = *(const mc_configuration *)mc_interface_get_configuration();
 	mc_configuration c;
 	config_motor(&c, m);
+	memcpy(c.foc_offsets_voltage, found.foc_offsets_voltage, sizeof(c.foc_offsets_voltage));
 	if (res < 0) {
 		snprintf(note, sizeof(note), "# %s: detection failed: %s\n", m->name, reason(res));
 		for (int i = 0; i < SIM_MOTORS; i++) {

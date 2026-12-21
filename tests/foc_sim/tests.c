@@ -20,6 +20,13 @@ typedef enum {
 	RIDE // The shaft is free, with a flywheel
 } kind_t;
 
+// From the calibration on, which --sim winding and --sim magnets set
+typedef enum {
+	COLD,
+	WINDING, // Hot after a short time
+	HOT // With the magnets
+} heat_t;
+
 // Currents are in parts of the current limit and speeds in parts of the limit for the kind of test,
 // which test_speed calculates. The time starts when the motor is switched on, and with LC-HFI when
 // that has found the angle.
@@ -29,7 +36,7 @@ struct test {
 	mc_foc_control_sample_mode mode;
 	double seconds;
 	double current, speed;
-	double heat; // Resistance over that at the calibration
+	heat_t heat;
 	// The current at a time, false to switch the motor off
 	bool (*command)(double t, double *id, double *iq);
 	double (*shaft)(double t); // Speed over that of the test
@@ -132,16 +139,18 @@ static bool ride(double t, double *id, double *iq) {
 #define IP		FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL
 
 #define OBSERVER_TESTS(type, info, mode) \
-		{"fast" type "/flip", "Torque reversal" info, FAST, mode, .16, .25, .93, 1., flip, swing_high}, \
-		{"fast" type "/weaken", "Field weakening current" info, FAST, mode, .16, 1., -.98, 1., weaken, swing_high}, \
-		{"fast" type "/ramp", "Constant current" info, FAST, mode, .16, .6, 1., 1., steady, swing_high}, \
-		{"fast" type "/chop", "Several torque reversals" info, FAST, mode, .16, .8, -.77, 1., chop, swing_high}, \
-		{"fast" type "/brake", "From full drive to full brake current" info, FAST, mode, .16, 1., .86, 1., brake, swing_high}, \
-		{"fast" type "/unload", "The current goes away, hot motor" info, FAST, mode, .16, 1., -.93, 1.3, unload, swing_high}, \
-		{"slow" type "/flip", "Torque reversal, hot motor" info, SLOW, mode, .16, 1., .14, 1.3, flip, swing_low}, \
-		{"slow" type "/weaken", "Field weakening current" info, SLOW, mode, .16, 1., -.52, 1., weaken, swing_low}, \
-		{"slow" type "/sine", "Current of both axes in all directions, hot motor" info, SLOW, mode, .16, 1., -.14, 1.3, sine, swing_low}, \
-		{"slow" type "/chop", "Several torque reversals" info, SLOW, mode, .16, .8, -.37, 1., chop, swing_low}
+		{"fast" type "/flip", "Torque reversal" info, FAST, mode, .16, .25, .93, COLD, flip, swing_high}, \
+		{"fast" type "/weaken", "Field weakening current" info, FAST, mode, .16, 1., -.98, COLD, weaken, swing_high}, \
+		{"fast" type "/ramp", "Constant current" info, FAST, mode, .16, .6, 1., COLD, steady, swing_high}, \
+		{"fast" type "/chop", "Several torque reversals" info, FAST, mode, .16, .8, -.77, COLD, chop, swing_high}, \
+		{"fast" type "/brake", "From full drive to full brake current" info, FAST, mode, .16, 1., .86, COLD, brake, swing_high}, \
+		{"fast" type "/unload", "The current goes away, hot winding" info, FAST, mode, .16, 1., -.93, WINDING, unload, swing_high}, \
+		{"fast" type "/hot", "Several torque reversals, hot motor" info, FAST, mode, .16, .8, -.77, HOT, chop, swing_high}, \
+		{"slow" type "/flip", "Torque reversal, hot winding" info, SLOW, mode, .16, 1., .14, WINDING, flip, swing_low}, \
+		{"slow" type "/weaken", "Field weakening current" info, SLOW, mode, .16, 1., -.52, COLD, weaken, swing_low}, \
+		{"slow" type "/sine", "Current of both axes in all directions, hot winding" info, SLOW, mode, .16, 1., -.14, WINDING, sine, swing_low}, \
+		{"slow" type "/chop", "Several torque reversals" info, SLOW, mode, .16, .8, -.37, COLD, chop, swing_low}, \
+		{"slow" type "/hot", "Several torque reversals, hot motor" info, SLOW, mode, .16, .8, -.37, HOT, chop, swing_low}
 
 static const test_t m_tests[] = {
 		OBSERVER_TESTS("", "", V0),
@@ -151,13 +160,14 @@ static const test_t m_tests[] = {
 #endif
 		OBSERVER_TESTS("_ip", ", sampling in V0 with interpolation", IP),
 
-		{"hfi/steps", "Load steps on a blocked rotor", HFI, V0, .36, 1., 0., 1., steps, stand},
-		{"hfi/creep", "Load steps at low speed", HFI, V0, .36, 1., -.15, 1., steps, creep},
-		{"hfi/turn", "Through zero speed under load", HFI, V0, .36, 1., .6, 1., load, turn},
-		{"hfi/handover", "To the observer and back under load", HFI, V0, .36, .5, 1.6, 1., load, turn},
-		{"hfi/restart", "Off and on again under load", HFI, V0, .30, .6, 0., 1., restart, stand},
+		{"hfi/steps", "Load steps on a blocked rotor", HFI, V0, .36, 1., 0., COLD, steps, stand},
+		{"hfi/creep", "Load steps at low speed", HFI, V0, .36, 1., -.15, COLD, steps, creep},
+		{"hfi/turn", "Through zero speed under load", HFI, V0, .36, 1., .6, COLD, load, turn},
+		{"hfi/handover", "To the observer and back under load", HFI, V0, .36, .5, 1.6, COLD, load, turn},
+		{"hfi/restart", "Off and on again under load", HFI, V0, .30, .6, 0., COLD, restart, stand},
+		{"hfi/hot", "Through zero speed under load, hot motor", HFI, V0, .36, 1., .6, HOT, load, turn},
 
-		{"ride", "Accelerates a flywheel, coasts, brakes into reverse and to a stop", RIDE, V0, 1., 1., 1., 1., ride, stand},
+		{"ride", "Accelerates a flywheel, coasts, brakes into reverse and to a stop", RIDE, V0, 1., 1., 1., COLD, ride, stand},
 };
 
 const test_t *test_get(int num) {
@@ -247,7 +257,8 @@ static double test_speed(const test_t *t, const shaft_t *s, const mc_configurati
 #ifdef HW_HAS_PHASE_SHUNTS
 	rate *= c->foc_control_sample_mode == V7 ? 2. : 1.;
 #endif
-	double i = m_limit * t->current, drop = s->m.r * t->heat * i, voltage = part * s->m.bus;
+	double i = m_limit * t->current, drop = s->r * i;
+	double voltage = part * sim_supply_voltage(1.5 * part * i);
 	vec_t psi = motor_flux(s, (vec_t){0., i});
 	double flux = hypot(psi.x, psi.y), across = drop * psi.y / flux;
 	double back = sqrt(fmax(0., voltage * voltage - across * across)) - drop * psi.x / flux;
@@ -282,6 +293,8 @@ void test_run(const test_t *t, const motor_t *m, const options_t *o, result_t *r
 		sim_config[i] = *c;
 		random_uniform(&random);
 		sim_attach(i, m, M_PI * random_uniform(&random), o->seed);
+		motor_heat(&sim_drive[i].shaft, t->heat == COLD ? 0. : sim_effects.winding,
+				t->heat == HOT ? sim_effects.magnets : 0.);
 	}
 	const double speed = test_speed(t, &sim_drive[0].shaft, c, o->voltage);
 	sim_boot();
@@ -291,7 +304,6 @@ void test_run(const test_t *t, const motor_t *m, const options_t *o, result_t *r
 	const double dir[] = {1., -1.};
 	for (int i = 0; i < SIM_MOTORS; i++) {
 		shaft_t *s = &sim_drive[i].shaft;
-		s->r *= t->heat;
 		s->driven = true;
 		s->speed = dir[i] * speed * t->shaft(0.);
 		if (t->kind == RIDE) {

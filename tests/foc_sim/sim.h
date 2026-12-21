@@ -16,7 +16,15 @@
 typedef struct {
 	bridge_t bridge;
 	shaft_t shaft;
+	double volt_gain[3]; // Errors of the dividers at the phases
 } drive_t;
+
+// What is different from an ideal board and a cold motor, see m_effects in sim.c
+typedef struct {
+	double sag, capacitors;
+	double volt_error, volt_noise, current_error, current_noise;
+	double winding, magnets;
+} sim_effects_t;
 
 extern drive_t sim_drive[SIM_MOTORS];
 // The configurations that the firmware loads when it boots
@@ -25,10 +33,16 @@ extern mc_configuration sim_config[SIM_MOTORS];
 // they were in the zero vector V0.
 extern void (*sim_monitor)(int motor, bool v0);
 
+extern sim_effects_t sim_effects;
+bool sim_set(const char *name, double value); // False when it is not valid
+void sim_print_effects(void);
+// Supply voltage while each motor draws this current from it
+double sim_supply_voltage(double current);
+
 extern bool sim_verbose; // Print the messages of the firmware
 
 // Sets the motor, and the shunts and voltage dividers of the board to a range that fits it.
-// The noise and the errors of the current sensors follow from the seed. Call before sim_boot.
+// The noise and the errors of the sensors follow from the seed. Call before sim_boot.
 void sim_attach(int motor, const motor_t *m, double angle, uint32_t seed);
 void sim_boot(void);
 // Writes the signals of the first motor to a CSV file, one row for each V0 sample

@@ -6,7 +6,7 @@ period with the currents that the simulated ADC has sampled, and what they write
 simulated bridge. The configuration is stored and loaded at boot, and the motor detection runs as it does on
 the board.
 
-All tests on all motors and both boards take less than a minute on a recent computer, so they can run after each
+All tests on all motors and both boards take about a minute on a recent computer, so they can run after each
 change.
 
 ## Use
@@ -27,11 +27,13 @@ foc_sim_pronto all                                    # All tests on all motors
 foc_sim_pronto fast slow --set foc_observer_type=2    # Another observer
 foc_sim_pronto ride --motor skate --mcconf my.xml     # Motor configuration from VESC Tool
 foc_sim_pronto hfi/turn --motor skate --trace t.csv   # Signals of this run
+foc_sim_pronto fast --sim sag=.1 --sim magnets=.08    # A softer supply and hotter magnets
 foc_sim_pronto detect --motor skate,bbshd             # Motor detection against the real values
 foc_sim_pronto --help                                 # All tests and options
 ```
 
-`--set` takes the names that the XML files of VESC Tool have, with numbers for the options.
+`--set` takes the names that the XML files of VESC Tool have, with numbers for the options. `--sim` changes
+the board and the heat of the motor, see [below](#supply-sensors-and-heat).
 
 | Tests | |
 | --- | --- |
@@ -40,6 +42,7 @@ foc_sim_pronto --help                                 # All tests and options
 | `fast_v7`, `slow_v7` | The same with sampling in V0 and V7, only on the Pronto. The Duet has no current in its shunts in V7 |
 | `fast_ip`, `slow_ip` | The same with sampling in V0 and interpolation |
 | `hfi` | LC-HFI from standstill to the handover to the observer |
+| `fast/hot`, `slow/hot`, `hfi/hot` | A hot motor, with the calibration of the cold one |
 | `ride` | A flywheel from standstill to full speed, in both directions |
 
 Each line has the RMS and the largest error of the angle that the current controller used, in electrical degrees
@@ -81,15 +84,40 @@ what the firmware prints, such as the values at a fault.
 ## What is simulated
 
 * The bridge with dead time, output capacitance, diodes and resistance, at the times of the timer compares
-* The ADC with 12 bits, noise, gain and offset errors, the filter of the amplifiers and the sampling times,
-  also those of the second motor. The shunts and voltage dividers of the board are scaled to each motor.
+* The battery with its cables and the capacitors of the board, which both motors of the Duet share
+* The ADC with 12 bits, noise, gain and offset errors, the filter of the current amplifiers and the sampling
+  times, also those of the second motor. The shunts and voltage dividers of the board are scaled to each motor.
 * The motor with saturation of both axes and between them, slotting, eddy currents and cogging, see
   [motors/README.md](motors/README.md)
+* The higher resistance and the weaker magnets of a hot motor
 * Threads that run in simulated time, so all of the firmware between them and the interrupts takes no time
 
 It cannot show whether the interrupt is fast enough. [foc_qemu_bench](../foc_qemu_bench) is for that. Hall sensors,
-encoders other than an ideal one on motor 1, temperatures and CAN are not simulated either, and the results are no
+encoders other than an ideal one on motor 1, temperature sensors and CAN are not simulated either, and the results are no
 substitute for a test on a real motor.
+
+## Supply, sensors and heat
+
+`--sim` changes these, and `--help` has the defaults. All of them can be 0 except `capacitors`, so
+`--sim sag=0 --sim volt_error=0` gives a constant supply voltage and exact voltage dividers.
+
+| Effect | |
+| --- | --- |
+| `sag` | Part of the supply voltage that the battery and the cables lose at full load |
+| `capacitors` | Time in ms that full load would take to empty the capacitors of the board |
+| `volt_error`, `current_error` | Largest gain error of the voltage dividers and of the current sensors |
+| `volt_noise`, `current_noise` | Noise in ADC counts RMS |
+| `winding` | Part that the resistance of a hot winding is higher |
+| `magnets` | Part of their strength that hot magnets lose. They stay cooler than the winding |
+
+The defaults of the supply and the heat are typical values, not measured ones. Full load is the full supply voltage
+with the current limit of the motors. The battery also takes current back, so its voltage rises when a motor brakes.
+
+The errors of the voltage dividers give an offset between the phases, which the firmware finds with its offset
+calibration. That takes longer than a test, so the tests start with its result. The error at the input stays.
+
+Hot magnets are weaker everywhere by the same part, as a constant current against them. This takes too much flux from
+motors with much saturation, and makes the poles harder to tell apart than they are with interior magnets.
 
 ## Calibration
 

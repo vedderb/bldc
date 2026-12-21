@@ -7,7 +7,7 @@
 
 typedef struct {
 	// Power stage
-	double bus;
+	double bus; // Supply voltage now
 	double dead; // Dead time, s
 	double diode; // Forward voltage
 	double charge; // Coulomb that a phase node takes to move over the bus voltage
@@ -22,12 +22,14 @@ typedef struct {
 	// State
 	bool enabled; // PWM, or all low sides on when brake is set. Otherwise all switches are off.
 	bool brake;
+	double common; // Voltage of all phases over the bus voltage while only one switches
 	bool high[3];
 	double blank[3]; // Rest of the dead time
 	double node[3]; // Voltage of the nodes over the bus voltage
 	double sensed[3]; // Amplifier outputs, in A
 	bool open; // No current flows
 	double terminal[3]; // Terminal voltages, averaged over the last period
+	double drawn; // Coulomb from the supply, for sim.c to take
 	uint32_t random;
 } bridge_t;
 

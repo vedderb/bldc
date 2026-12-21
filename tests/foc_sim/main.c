@@ -40,6 +40,7 @@ static void usage(void) {
 			"calibrate", "Detection and calibrations as a row of the calibration file, see README.md");
 	printf("  --motor <name>[,<name>...]  Motors of motors/motors.csv, default all\n"
 			"  --set <parameter>=<number>  Set a parameter of the motor configuration\n"
+			"  --sim <effect>=<number>     Change the board or the heat of the motor, see below\n"
 			"  --mcconf <file>             Motor configuration saved with VESC Tool\n"
 			"  --voltage <part>            Part of the input voltage that the motor needs at the highest\n"
 			"                              speed of the fast tests, default %g. The duty cycle limit of\n"
@@ -53,6 +54,8 @@ static void usage(void) {
 			"  --verbose                   Show the messages of the firmware, such as the values at a fault\n"
 			"  --list                      Show the motors\n",
 			m_options.voltage, m_options.seed);
+	printf("\nEffects for --sim and their defaults:\n\n");
+	sim_print_effects();
 }
 
 static void list_motors(void) {
@@ -274,6 +277,12 @@ int main(int argc, char **argv) {
 			m_motors = value;
 		} else if (!strcmp(a, "--set")) {
 			set[m_options.set_num++] = value;
+		} else if (!strcmp(a, "--sim")) {
+			char name[32];
+			double number;
+			if (sscanf(value, "%31[^=]=%lf", name, &number) != 2 || !sim_set(name, number)) {
+				fail("Not an effect:", value);
+			}
 		} else if (!strcmp(a, "--mcconf")) {
 			m_options.xml = value;
 		} else if (!strcmp(a, "--voltage")) {

@@ -45,6 +45,7 @@ typedef struct {
 	motor_t m;
 	const motor_map_t *map;
 	double r; // Resistance now, with that of the bridge
+	double demag; // The d current that the magnets have lost
 
 	// State
 	vec_t flux; // Stator flux linkage in the stator frame
@@ -69,6 +70,8 @@ motor_t motor_get(int num);
 int motor_find(const char *name); // -1 when it is not there
 
 void motor_init(shaft_t *s, const motor_t *m, double angle); // At rest
+// Raises the resistance by the part winding, and weakens the magnets by the part magnets. At rest.
+void motor_heat(shaft_t *s, double winding, double magnets);
 vec_t motor_flux(const shaft_t *s, vec_t i_dq); // At a constant current
 // Apply a voltage in the stator frame
 void motor_step(shaft_t *s, vec_t v, double dt);

@@ -97,7 +97,7 @@ void config_board(mc_configuration *c, const motor_t *m) {
 	c->l_battery_cut_start = .6 * m->bus;
 	c->l_battery_cut_end = .5 * m->bus;
 
-	// The simulated sensors have no offset that a calibration at boot would have to find
+	// sim_boot sets the voltage offsets, and the current sensors have none
 	c->foc_offsets_cal_mode = 0;
 	for (int i = 0; i < 3; i++) {
 		c->foc_offsets_current[i] = 2048;

@@ -80,6 +80,7 @@ static void step(bridge_t *b, shaft_t *s, double dt) {
 	sense(b, before, now, dt);
 	for (int i = 0; i < 3; i++) {
 		b->terminal[i] += dt * v[i];
+		b->drawn += dt * .5 * (before[i] + now[i]) * fmax(0., fmin(1., v[i] / b->bus));
 	}
 }
 
@@ -104,8 +105,8 @@ static void run_off(bridge_t *b, shaft_t *s, double dt) {
 	}
 	sense(b, zero, zero, dt);
 	for (int i = 0; i < 3; i++) {
-		// The dividers on the phases hold the lowest one at ground
-		b->terminal[i] += dt * (v[i] - low);
+		// The dividers on the phases hold the lowest one at ground, unless a phase switches
+		b->terminal[i] += dt * (v[i] - low + b->common * b->bus);
 		b->node[i] = fmin(1., (v[i] - low) / b->bus);
 	}
 }

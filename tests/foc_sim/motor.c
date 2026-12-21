@@ -335,7 +335,8 @@ static loop_t loop_current(const shaft_t *s, vec_t psi, double angle) {
 			.outside = fabs(i) > m->limit || hypot(x, y) > 1.3};
 }
 
-static vec_t static_current(const shaft_t *s, vec_t psi, double angle, double *dh, bool *outside) {
+// With the magnets at their full flux
+static vec_t cold_current(const shaft_t *s, vec_t psi, double angle, double *dh, bool *outside) {
 	if (!s->map) {
 		*outside = false;
 		return polynomial_current(&s->m, psi, angle, dh);
@@ -350,6 +351,11 @@ static vec_t static_current(const shaft_t *s, vec_t psi, double angle, double *d
 		return (vec_t){i.x + l.i_dq.x, i.y + l.i_dq.y};
 	}
 	return (vec_t){i.x / n, i.y / n};
+}
+
+static vec_t static_current(const shaft_t *s, vec_t psi, double angle, double *dh, bool *outside) {
+	vec_t i = cold_current(s, psi, angle, dh, outside);
+	return (vec_t){i.x + s->demag, i.y};
 }
 
 // Currents and torque of the state
@@ -462,6 +468,35 @@ vec_t motor_step_open(shaft_t *s, double dt) {
 	return (vec_t){(s->flux.x - before.x) / dt, (s->flux.y - before.y) / dt};
 }
 
+static void settle_rest(shaft_t *s, double flux) {
+	settle_open(s, (vec_t){flux, 0.});
+	for (int i = 0; i < 10 && s->map && s->map->delta; i++) {
+		// No current around the loop either
+		s->loop = loop_current(s, s->dq, s->angle).flux;
+		settle_open(s, s->dq);
+	}
+}
+
+void motor_heat(shaft_t *s, double winding, double magnets) {
+	const int angles = 12;
+	const double flux = (1. - magnets) * s->m.flux;
+	s->r *= 1. + winding;
+	s->m.r *= 1. + winding;
+	s->demag = 0.;
+	if (magnets != 0.) {
+		// The magnets are a constant current along d, and a weaker one leaves this flux. In field
+		// solutions with weaker magnets the iron is as saturated as here. Their flux is the same
+		// with little saturation, and falls less with much of it.
+		double sum = 0., dh;
+		bool outside;
+		for (int i = 0; i < angles; i++) {
+			sum += cold_current(s, (vec_t){flux, 0.}, i * M_PI / 3. / angles, &dh, &outside).x;
+		}
+		s->demag = -sum / angles;
+	}
+	settle_rest(s, flux);
+}
+
 void motor_init(shaft_t *s, const motor_t *m, double angle) {
 	*s = (shaft_t){.m = *m, .r = m->r, .angle = angle};
 	if (m->turns == 0.) {
@@ -473,10 +508,5 @@ void motor_init(shaft_t *s, const motor_t *m, double angle) {
 	if (m->map) {
 		s->map = map_load(m->map);
 	}
-	settle_open(s, (vec_t){m->flux, 0.});
-	for (int i = 0; i < 10 && s->map && s->map->delta; i++) {
-		// No current around the loop either
-		s->loop = loop_current(s, s->dq, s->angle).flux;
-		settle_open(s, s->dq);
-	}
+	settle_rest(s, m->flux);
 }

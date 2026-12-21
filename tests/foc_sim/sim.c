@@ -17,6 +17,7 @@
 #define ADC_DELAY		(2. / 168e6 + 15. / ADC_CLOCK)
 #define ADC_CYCLES		27.
 #define INTERRUPT_DELAY	2e-6
+#define SUPPLY_STEP		4e-6 // The supply voltage is constant for this time
 
 uint32_t sim_peripherals[0x30000 / 4] __attribute__((aligned(8)));
 DWT_Type sim_dwt;
@@ -27,6 +28,35 @@ double sim_vin_r1 = 39000.;
 drive_t sim_drive[SIM_MOTORS];
 mc_configuration sim_config[SIM_MOTORS];
 void (*sim_monitor)(int motor, bool v0);
+
+// Battery and cables, and the capacitors of the board. The motors share it.
+static struct {
+	double source, r, l, c;
+	double v, i; // State
+	double gain; // Error of the divider
+} m_supply;
+
+sim_effects_t sim_effects = {
+		.sag = .05, .capacitors = .5,
+		.volt_error = .01, .volt_noise = 1., .current_error = .01, .current_noise = .42,
+		.winding = .3, .magnets = .04, // 75 K, and 35 K for neodymium
+};
+
+static const struct {
+	const char *name;
+	double *value, least;
+	const char *help;
+} m_effects[] = {
+		{"sag", &sim_effects.sag, 0., "Part of the supply voltage lost at full load, 0 for a constant voltage"},
+		{"capacitors", &sim_effects.capacitors, .01, "Time in ms that full load would take to empty them"},
+		{"volt_error", &sim_effects.volt_error, 0., "Largest gain error of the voltage dividers"},
+		{"volt_noise", &sim_effects.volt_noise, 0., "Noise of the voltages, ADC counts RMS"},
+		{"current_error", &sim_effects.current_error, 0., "Largest gain error of the current sensors"},
+		{"current_noise", &sim_effects.current_noise, 0., "Noise of the currents, ADC counts RMS"},
+		{"winding", &sim_effects.winding, 0., "Part that the resistance of a hot winding is higher"},
+		{"magnets", &sim_effects.magnets, 0., "Part of their strength that hot magnets lose"},
+};
+#define EFFECTS			(sizeof(m_effects) / sizeof(m_effects[0]))
 
 static FILE *m_trace;
 static double m_time;
@@ -39,6 +69,44 @@ static TIM_TypeDef *timer(int motor) {
 
 double sim_time(void) {
 	return m_time;
+}
+
+bool sim_set(const char *name, double value) {
+	for (size_t i = 0; i < EFFECTS; i++) {
+		if (!strcmp(m_effects[i].name, name) && value >= m_effects[i].least) {
+			*m_effects[i].value = value;
+			return true;
+		}
+	}
+	return false;
+}
+
+void sim_print_effects(void) {
+	for (size_t i = 0; i < EFFECTS; i++) {
+		printf("  %-14s %-5g %s\n", m_effects[i].name, *m_effects[i].value, m_effects[i].help);
+	}
+}
+
+double sim_supply_voltage(double current) {
+	return m_supply.source - SIM_MOTORS * m_supply.r * current;
+}
+
+static void supply_init(const motor_t *m) {
+	// Full load is an input current as large as the current limit of the motors. The cables have
+	// 1.5 uH at 50 V and 50 A, scaled to the load of these motors.
+	const double z = m->bus / (SIM_MOTORS * m->current);
+	m_supply.source = m_supply.v = m->bus;
+	m_supply.r = sim_effects.sag * z;
+	m_supply.l = 1.5e-6 * z;
+	m_supply.c = sim_effects.capacitors * 1e-3 / z;
+}
+
+static void supply_run(double drawn, double dt) {
+	if (m_supply.r <= 0.) {
+		return;
+	}
+	m_supply.i = (m_supply.i + dt * (m_supply.source - m_supply.v) / m_supply.l) / (1. + dt * m_supply.r / m_supply.l);
+	m_supply.v += (dt * m_supply.i - drawn) / m_supply.c;
 }
 
 void sim_attach(int motor, const motor_t *m, double angle, uint32_t seed) {
@@ -56,13 +124,16 @@ void sim_attach(int motor, const motor_t *m, double angle, uint32_t seed) {
 #endif
 			.filter = 1.2e-6,
 			.amps_per_count = range / 2048.,
-			.noise = .42 * range / 2048.,
+			.noise = sim_effects.current_noise * range / 2048.,
 			.random = 2654435761u * (2 * seed + motor + 1),
 	};
 	for (int i = 0; i < 3; i++) {
-		b->gain[i] = .01 * random_uniform(&b->random);
+		b->gain[i] = sim_effects.current_error * random_uniform(&b->random);
 		b->offset[i] = .5 * b->amps_per_count * random_uniform(&b->random);
+		d->volt_gain[i] = 1. + sim_effects.volt_error * random_uniform(&b->random);
 	}
+	m_supply.gain = 1. + sim_effects.volt_error * random_uniform(&b->random);
+	supply_init(m);
 
 	motor_init(&d->shaft, m, angle);
 	d->shaft.r += fmin(.0018, .04 * m->bus / m->current); // The switches and the wires
@@ -80,7 +151,7 @@ void TIM_SelectOCxM(TIM_TypeDef *t, uint16_t channel, uint16_t mode) {
 }
 
 // The output modes and enables are preloaded until a COM event. The offset calibration switches
-// one phase at a time, which gives no current, so that the bridge is off for the simulation.
+// one phase at a time with half the duty cycle, which gives no current.
 static void update_outputs(int motor) {
 	TIM_TypeDef *t = timer(motor);
 	if (!(t->EGR & TIM_EGR_COMG)) {
@@ -90,6 +161,7 @@ static void update_outputs(int motor) {
 	const uint32_t low_sides = TIM_CCER_CC1NE | TIM_CCER_CC2NE | TIM_CCER_CC3NE;
 	bridge_t *b = &sim_drive[motor].bridge;
 	b->enabled = (t->CCER & low_sides) == low_sides;
+	b->common = !b->enabled && (t->CCER & low_sides) ? .5 : 0.;
 	b->brake = b->enabled && (t->CCMR1 & TIM_CCMR1_OC1M) != TIM_OCMode_PWM1;
 }
 
@@ -108,7 +180,8 @@ static uint16_t adc_code(double x) {
 }
 
 static uint16_t adc_volts(double volts) {
-	return adc_code(volts / (V_REG / 4095. * (VIN_R1 + VIN_R2) / VIN_R2));
+	double noise = sim_effects.volt_noise * random_normal(&sim_drive[0].bridge.random);
+	return adc_code(volts / (V_REG / 4095. * (VIN_R1 + VIN_R2) / VIN_R2) + noise);
 }
 
 static void sample(int motor, double period) {
@@ -133,10 +206,10 @@ static void sample(int motor, double period) {
 #else
 		ADC_Value[current[motor][i]] = adc_code(2048. + counts[i]);
 #endif
-		ADC_Value[voltage[motor][i]] = adc_volts(b->terminal[i] / period);
+		ADC_Value[voltage[motor][i]] = adc_volts(sim_drive[motor].volt_gain[i] * b->terminal[i] / period);
 		b->terminal[i] = 0.;
 	}
-	ADC_Value[ADC_IND_VIN_SENS] = adc_volts(b->bus);
+	ADC_Value[ADC_IND_VIN_SENS] = adc_volts(m_supply.gain * m_supply.v);
 }
 
 // The timers when the interrupt runs. It takes no time for them.
@@ -158,7 +231,7 @@ void sim_trace(const char *path) {
 		fprintf(stderr, "Cannot write %s\n", path);
 		exit(2);
 	}
-	fprintf(m_trace, "time,running,angle_error,erpm,erpm_est,id,iq,id_target,iq_target,vd,vq,torque\n");
+	fprintf(m_trace, "time,running,angle_error,erpm,erpm_est,id,iq,id_target,iq_target,vd,vq,torque,bus\n");
 }
 
 static void trace(void) {
@@ -166,25 +239,41 @@ static void trace(void) {
 	const motor_state_t *st = &m->m_motor_state;
 	const shaft_t *s = &sim_drive[0].shaft;
 	const double rpm = 30. / M_PI;
-	fprintf(m_trace, "%.6f,%d,%.2f,%.1f,%.1f,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g\n", m_time,
+	fprintf(m_trace, "%.6f,%d,%.2f,%.1f,%.1f,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.5g\n", m_time,
 			m->m_state == MC_STATE_RUNNING, remainder(st->phase - s->angle, 2. * M_PI) * (180. / M_PI),
 			s->speed * rpm, m->m_speed_est_fast * rpm, s->i_dq.x, s->i_dq.y, st->id_target, st->iq_target,
-			st->vd, st->vq, s->torque);
+			st->vd, st->vq, s->torque, m_supply.v);
+}
+
+// Runs the bridges and their supply from t0 to t1 of a half period
+static void power(uint32_t top, double period, double t0, double t1) {
+	while (t0 < t1) {
+		double next = fmin(t1, t0 + SUPPLY_STEP), drawn = 0.;
+		for (int i = 0; i < SIM_MOTORS; i++) {
+			bridge_t *b = &sim_drive[i].bridge;
+			b->bus = m_supply.v;
+			b->drawn = 0.;
+			bridge_run(b, &sim_drive[i].shaft, m_compare[i], top, m_up != (i == 1), period, t0, next);
+			drawn += b->drawn;
+		}
+		supply_run(drawn, next - t0);
+		t0 = next;
+	}
 }
 
 static void half_period(void) {
 	m_up = !m_up;
 	const uint32_t top = TIM1->ARR;
 	const double period = top / 168e6;
-
-	double at[SIM_MOTORS];
 	for (int i = 0; i < SIM_MOTORS; i++) {
-		drive_t *d = &sim_drive[i];
-		bool up = m_up != (i == 1);
-		at[i] = ADC_DELAY + i * ADC_CYCLES / ADC_CLOCK;
 		update_compares(i);
-		bridge_run(&d->bridge, &d->shaft, m_compare[i], top, up, period, 0., at[i]);
+	}
+	double now = 0.;
+	for (int i = 0; i < SIM_MOTORS; i++) {
+		double at = ADC_DELAY + i * ADC_CYCLES / ADC_CLOCK;
+		power(top, period, now, at);
 		sample(i, period);
+		now = at;
 	}
 
 	set_timers(m_time + INTERRUPT_DELAY);
@@ -203,10 +292,7 @@ static void half_period(void) {
 		trace();
 	}
 
-	for (int i = 0; i < SIM_MOTORS; i++) {
-		drive_t *d = &sim_drive[i];
-		bridge_run(&d->bridge, &d->shaft, m_compare[i], top, m_up != (i == 1), period, at[i], period);
-	}
+	power(top, period, now, period);
 	m_time += period;
 	rtos_poll();
 }
@@ -224,15 +310,24 @@ void sim_run(double seconds) {
 	}
 }
 
+// The result of the offset calibration of the firmware, which would take 3 s for each run
+static void calibrate_offsets(int motor) {
+	const double *gain = sim_drive[motor].volt_gain, mean = (gain[0] + gain[1] + gain[2]) / 3.;
+	for (int i = 0; i < 3; i++) {
+		sim_config[motor].foc_offsets_voltage[i] = (gain[i] - mean) * .5 * m_supply.source * VIN_R2 / (VIN_R1 + VIN_R2);
+	}
+}
+
 void sim_boot(void) {
 	foc_consts_init();
-	ADC_Value[ADC_IND_VIN_SENS] = adc_volts(sim_drive[0].bridge.bus);
+	ADC_Value[ADC_IND_VIN_SENS] = adc_volts(m_supply.gain * m_supply.v);
 	ADC_Value[ADC_IND_TEMP_MOS] = 2048; // 25 degrees
 #ifdef ADC_IND_TEMP_MOS_M2
 	ADC_Value[ADC_IND_TEMP_MOS_M2] = 2048;
 #endif
 	conf_general_init();
 	for (int i = 0; i < SIM_MOTORS; i++) {
+		calibrate_offsets(i);
 		conf_general_store_mc_configuration(&sim_config[i], i == 1);
 	}
 	mc_interface_init(false);
