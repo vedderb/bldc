@@ -86,12 +86,14 @@ static void step(bridge_t *b, shaft_t *s, double dt) {
 
 // All switches are off. The diodes conduct until the current is gone.
 static void run_off(bridge_t *b, shaft_t *s, double dt) {
+	// Less current cannot take a node from one rail to the other. It would swing between the
+	// capacitance and the inductance.
+	const double least = fmax(.01 * s->m.current, 1.5 * sqrt(b->charge * b->bus / fmin(s->m.ld, s->m.lq)));
 	while (dt > 0. && !b->open) {
 		double h = fmin(dt, OFF_STEP), before = hypot(s->i.x, s->i.y);
 		step(b, s, h);
 		dt -= h;
-		// The rest would swing between the capacitance and the inductance
-		b->open = before < .01 * s->m.current || before < 2. * b->charge / OFF_STEP;
+		b->open = before < least;
 	}
 	if (dt <= 0.) {
 		return;
