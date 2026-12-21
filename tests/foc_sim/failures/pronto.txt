@@ -1,0 +1,348 @@
+motor          test           rms deg   worst   peak  torque
+wide           hfi/duty          4.32    11.4   1.04   0.575  wrong torque
+gl35           slow/flip        42.18    96.4   1.01       -  angle lost
+gl35           slow/sine        56.05    97.3   0.77       -  angle lost
+gl35           slow_v7/flip     49.02   104.6   1.02       -  angle lost
+gl35           slow_v7/sine     59.14    98.5   0.77       -  angle lost
+gl35           slow_ip/flip     42.19    96.4   1.01       -  angle lost
+gl35           slow_ip/sine     56.05    97.3   0.77       -  angle lost
+gl35           hfi/steps            -       -      -       -  not calibrated
+gl35           hfi/creep            -       -      -       -  not calibrated
+gl35           hfi/turn             -       -      -       -  not calibrated
+gl35           hfi/handover         -       -      -       -  not calibrated
+gl35           hfi/restart          -       -      -       -  not calibrated
+gl35           hfi/duty             -       -      -       -  not calibrated
+gl35           hfi/mtpa             -       -      -       -  not calibrated
+gl35           hfi/limit            -       -      -       -  not calibrated
+gl35           hfi/slot             -       -      -       -  not calibrated
+gl35           hfi/scan             -       -      -       -  not calibrated
+gl35           hfi/hot              -       -      -       -  not calibrated
+gl35           ride                 -       -      -       -  not calibrated
+rc_6s          hfi/creep        23.61    91.4   1.10   0.920  angle lost
+rc_6s          hfi/turn         17.29    97.5   1.14   0.759  angle lost
+rc_6s          hfi/handover     12.57    94.3   0.97   1.037  angle lost
+rc_6s          hfi/mtpa         17.29    97.5   1.14   0.892  angle lost
+rc_6s          hfi/hot          21.74    96.7   1.13   0.685  angle lost
+rc_r           hfi/creep        23.31    93.1   1.09   0.857  angle lost
+rc_r           hfi/turn         16.01    93.2   1.14   0.695  angle lost
+rc_r           hfi/handover     12.31    95.2   0.96   1.009  angle lost
+rc_r           hfi/mtpa         16.01    93.2   1.14   0.818  angle lost
+rc_r           hfi/hot          22.86    91.7   1.13   0.599  angle lost
+ec4_30         hfi/steps            -       -      -       -  not calibrated
+ec4_30         hfi/creep            -       -      -       -  not calibrated
+ec4_30         hfi/turn             -       -      -       -  not calibrated
+ec4_30         hfi/handover         -       -      -       -  not calibrated
+ec4_30         hfi/restart          -       -      -       -  not calibrated
+ec4_30         hfi/duty             -       -      -       -  not calibrated
+ec4_30         hfi/mtpa             -       -      -       -  not calibrated
+ec4_30         hfi/limit            -       -      -       -  not calibrated
+ec4_30         hfi/slot             -       -      -       -  not calibrated
+ec4_30         hfi/scan             -       -      -       -  not calibrated
+ec4_30         hfi/hot              -       -      -       -  not calibrated
+ec4_30         ride                 -       -      -       -  not calibrated
+takuma_v1      hfi/turn         13.17    70.0   1.14   0.803  angle error
+takuma_v1      hfi/handover     11.45   100.3   0.96   0.981  angle lost
+takuma_v1      hfi/mtpa         13.17    70.0   1.14   0.945  angle error
+takuma_v1      hfi/hot          15.75    63.5   1.12   0.786  angle error
+hypercore      slow/flip        19.18    91.9   1.29   0.908  angle lost
+hypercore      slow_v7/flip     20.46    96.5   1.29   0.899  angle lost
+hypercore      slow_ip/flip     19.18    91.9   1.29   0.908  angle lost
+qs205_5t       slow/flip         9.14    63.6   1.49   0.976  ABS_OVER_CURRENT
+qs205_5t       slow_v7/flip      9.28    63.9   1.49   0.975  ABS_OVER_CURRENT
+qs205_5t       slow_ip/flip      9.14    63.6   1.49   0.976  ABS_OVER_CURRENT
+g30            slow/flip        23.40    93.8   1.22   0.890  angle lost
+g30            slow_v7/flip     23.84    93.4   1.22   0.887  angle lost
+g30            slow_ip/flip     23.39    93.8   1.22   0.890  angle lost
+g30_wide       slow/flip        23.87    91.6   1.19   0.883  angle lost
+g30_wide       slow_v7/flip     23.85    91.3   1.19   0.883  angle lost
+g30_wide       slow_ip/flip     23.87    91.6   1.19   0.883  angle lost
+g30_fast       slow/flip        18.67    92.9   1.20   0.923  angle lost
+g30_fast       slow_v7/flip     19.66    95.2   1.20   0.918  angle lost
+g30_fast       slow_ip/flip     18.67    92.9   1.20   0.923  angle lost
+bbshd          fast/no_drop     48.38   109.8   1.12       -  angle lost
+bbshd_7t       slow/flip        18.51    96.0   1.16   0.945  angle lost
+bbshd_7t       slow_v7/flip     18.88    98.2   1.12   0.943  angle lost
+bbshd_7t       slow_ip/flip     18.51    96.0   1.16   0.945  angle lost
+qs138_90_light hfi/duty          4.50    14.7   0.96   0.454  wrong torque
+qs138_90_light hfi/hot         116.07   128.3   0.88       -  angle lost
+sting          hfi/duty          2.72    12.2   0.99   0.551  wrong torque
+model3_21      fast/no_drop     76.42   122.6   0.65       -  angle lost
+model3_21      hfi/steps            -       -      -       -  not calibrated
+model3_21      hfi/creep            -       -      -       -  not calibrated
+model3_21      hfi/turn             -       -      -       -  not calibrated
+model3_21      hfi/handover         -       -      -       -  not calibrated
+model3_21      hfi/restart          -       -      -       -  not calibrated
+model3_21      hfi/duty             -       -      -       -  not calibrated
+model3_21      hfi/mtpa             -       -      -       -  not calibrated
+model3_21      hfi/limit            -       -      -       -  not calibrated
+model3_21      hfi/slot             -       -      -       -  not calibrated
+model3_21      hfi/scan             -       -      -       -  not calibrated
+model3_21      hfi/hot              -       -      -       -  not calibrated
+model3_21      ride                 -       -      -       -  not calibrated
+model3_3d6     fast/no_drop     65.99    96.6   0.61       -  angle lost
+model3_3d6     hfi/steps            -       -      -       -  not calibrated
+model3_3d6     hfi/creep            -       -      -       -  not calibrated
+model3_3d6     hfi/turn             -       -      -       -  not calibrated
+model3_3d6     hfi/handover         -       -      -       -  not calibrated
+model3_3d6     hfi/restart          -       -      -       -  not calibrated
+model3_3d6     hfi/duty             -       -      -       -  not calibrated
+model3_3d6     hfi/mtpa             -       -      -       -  not calibrated
+model3_3d6     hfi/limit            -       -      -       -  not calibrated
+model3_3d6     hfi/slot             -       -      -       -  not calibrated
+model3_3d6     hfi/scan             -       -      -       -  not calibrated
+model3_3d6     hfi/hot              -       -      -       -  not calibrated
+model3_3d6     ride                 -       -      -       -  not calibrated
+icem24         fast/no_drop     68.92    99.6   0.62       -  angle lost
+icem24         hfi/steps            -       -      -       -  not calibrated
+icem24         hfi/creep            -       -      -       -  not calibrated
+icem24         hfi/turn             -       -      -       -  not calibrated
+icem24         hfi/handover         -       -      -       -  not calibrated
+icem24         hfi/restart          -       -      -       -  not calibrated
+icem24         hfi/duty             -       -      -       -  not calibrated
+icem24         hfi/mtpa             -       -      -       -  not calibrated
+icem24         hfi/limit            -       -      -       -  not calibrated
+icem24         hfi/slot             -       -      -       -  not calibrated
+icem24         hfi/scan             -       -      -       -  not calibrated
+icem24         hfi/hot              -       -      -       -  not calibrated
+icem24         ride                 -       -      -       -  not calibrated
+bmw_i3         fast/weaken      53.31    96.9   1.59       -  ABS_OVER_CURRENT
+bmw_i3         fast/ramp        42.78   107.5   1.50       -  ABS_OVER_CURRENT
+bmw_i3         fast/chop        43.78    91.5   1.54       -  ABS_OVER_CURRENT
+bmw_i3         fast/brake       53.60    88.2   1.49       -  ABS_OVER_CURRENT
+bmw_i3         fast/unload      55.70    90.1   1.51       -  ABS_OVER_CURRENT
+bmw_i3         fast/hot         48.30    98.6   1.61       -  ABS_OVER_CURRENT
+bmw_i3         slow/flip        35.74    92.5   1.07   1.250  angle lost
+bmw_i3         slow/weaken      50.92   101.2   1.23       -  angle lost
+bmw_i3         slow/sine        43.83    93.9   1.00   0.192  angle lost
+bmw_i3         slow/chop        52.71   111.7   1.05       -  angle lost
+bmw_i3         slow/hot         53.55   114.9   1.04       -  angle lost
+bmw_i3         fast_v7/weaken   51.49    93.1   1.53       -  ABS_OVER_CURRENT
+bmw_i3         fast_v7/ramp     42.54   106.3   1.50       -  ABS_OVER_CURRENT
+bmw_i3         fast_v7/chop     41.86    87.3   1.59       -  ABS_OVER_CURRENT
+bmw_i3         fast_v7/brake    51.16    84.2   1.63       -  ABS_OVER_CURRENT
+bmw_i3         fast_v7/unload   53.13    86.0   1.61       -  ABS_OVER_CURRENT
+bmw_i3         fast_v7/hot      45.93    93.8   1.54       -  ABS_OVER_CURRENT
+bmw_i3         slow_v7/flip     30.39    98.8   1.17       -  angle lost
+bmw_i3         slow_v7/weaken   49.19    98.3   1.54       -  ABS_OVER_CURRENT
+bmw_i3         slow_v7/sine     43.34   104.1   0.99  -0.108  angle lost
+bmw_i3         slow_v7/chop     59.87   134.6   1.33       -  angle lost
+bmw_i3         slow_v7/hot      62.53   140.6   1.31       -  angle lost
+bmw_i3         fast_ip/weaken   51.73    92.1   1.52       -  ABS_OVER_CURRENT
+bmw_i3         fast_ip/ramp     44.84   112.4   1.51       -  ABS_OVER_CURRENT
+bmw_i3         fast_ip/chop     44.74    93.4   1.58       -  ABS_OVER_CURRENT
+bmw_i3         fast_ip/brake    55.04    90.2   1.54       -  ABS_OVER_CURRENT
+bmw_i3         fast_ip/unload   57.36    92.3   1.55       -  ABS_OVER_CURRENT
+bmw_i3         fast_ip/hot      46.41    93.5   1.50       -  ABS_OVER_CURRENT
+bmw_i3         slow_ip/flip     35.73    92.3   1.07   1.250  angle lost
+bmw_i3         slow_ip/weaken   50.96   101.3   1.23       -  angle lost
+bmw_i3         slow_ip/sine     43.82    93.9   1.00   0.192  angle lost
+bmw_i3         slow_ip/chop     52.68   111.6   1.05       -  angle lost
+bmw_i3         slow_ip/hot      53.52   114.8   1.04       -  angle lost
+bmw_i3         fast/mtpa        37.44    80.2   1.33       -  outside the motor map
+bmw_i3         fast/no_drop     48.30    98.6   1.61       -  ABS_OVER_CURRENT
+bmw_i3         hfi/steps            -       -      -       -  not calibrated
+bmw_i3         hfi/creep            -       -      -       -  not calibrated
+bmw_i3         hfi/turn             -       -      -       -  not calibrated
+bmw_i3         hfi/handover         -       -      -       -  not calibrated
+bmw_i3         hfi/restart          -       -      -       -  not calibrated
+bmw_i3         hfi/duty             -       -      -       -  not calibrated
+bmw_i3         hfi/mtpa             -       -      -       -  not calibrated
+bmw_i3         hfi/limit            -       -      -       -  not calibrated
+bmw_i3         hfi/slot             -       -      -       -  not calibrated
+bmw_i3         hfi/scan             -       -      -       -  not calibrated
+bmw_i3         hfi/hot              -       -      -       -  not calibrated
+bmw_i3         ride                 -       -      -       -  not calibrated
+upb52          hfi/duty          1.41     5.1   0.88   0.460  wrong torque
+ornl_ipm       fast/no_drop     21.39    56.4   1.54       -  ABS_OVER_CURRENT
+ornl_ipm       hfi/duty          0.66     2.6   0.41   0.124  wrong torque
+prius04        slow/flip        28.76    91.4   1.00   0.829  angle lost
+prius04        slow_v7/flip     28.10    90.4   1.00   0.837  angle lost
+prius04        slow_ip/flip     28.77    91.4   1.00   0.829  angle lost
+prius04        fast/no_drop     54.14   118.6   0.88       -  angle lost
+prius04        hfi/steps        15.87    35.0   1.06  -0.110  angle error
+prius04        hfi/creep        18.52    49.4   1.09  -0.142  angle error
+prius04        hfi/turn         21.31    26.7   1.04  -0.209  angle error
+prius04        hfi/duty          7.27    18.6   0.72   0.016  wrong torque
+prius04        hfi/mtpa         21.31    26.7   1.04  -0.237  angle error
+prius04        hfi/hot          18.16    26.1   1.05  -0.214  angle error
+prius04        ride             21.15    48.8   1.05  -0.204  angle error
+peic_v12       slow/flip        17.52    96.9   1.34   0.916  angle lost
+peic_v12       slow_v7/flip     16.89    92.2   1.31   0.918  angle lost
+peic_v12       slow_ip/flip     17.53    96.9   1.33   0.916  angle lost
+peic_v12       hfi/duty          0.62     2.2   0.56   0.272  wrong torque
+thor           fast/weaken      43.52    94.4   1.09       -  angle lost
+thor           fast/ramp        40.29   100.7   0.84       -  angle lost
+thor           fast/chop        45.64   105.4   0.95       -  angle lost
+thor           fast/brake       44.23    91.7   1.15       -  angle lost
+thor           fast/unload      49.22   107.7   1.17       -  angle lost
+thor           fast/hot         46.36   108.4   0.95       -  angle lost
+thor           slow/flip        33.18   105.8   1.07   1.477  angle lost
+thor           slow/weaken      44.25    97.7   1.02       -  angle lost
+thor           slow/sine        45.20    93.6   1.01  -0.000  angle lost
+thor           slow/chop        45.85   111.1   0.88  -0.396  angle lost
+thor           slow/hot         41.25    93.2   0.88  -0.528  angle lost
+thor           fast_v7/weaken   43.60    94.5   1.09       -  angle lost
+thor           fast_v7/ramp     40.10   100.0   0.84       -  angle lost
+thor           fast_v7/chop     45.65   105.4   0.95       -  angle lost
+thor           fast_v7/brake    44.43    92.2   1.15       -  angle lost
+thor           fast_v7/unload   49.23   107.7   1.17       -  angle lost
+thor           fast_v7/hot      46.39   108.4   0.95       -  angle lost
+thor           slow_v7/flip     38.33   102.2   1.03   1.449  angle lost
+thor           slow_v7/weaken   44.33    97.8   1.02       -  angle lost
+thor           slow_v7/sine     45.11    93.2   1.01  -0.000  angle lost
+thor           slow_v7/chop     45.67   109.8   0.88  -0.398  angle lost
+thor           slow_v7/hot      41.19    92.8   0.88  -0.529  angle lost
+thor           fast_ip/weaken   43.53    94.4   1.09       -  angle lost
+thor           fast_ip/ramp     40.33   100.9   0.84       -  angle lost
+thor           fast_ip/chop     45.64   105.4   0.95       -  angle lost
+thor           fast_ip/brake    44.23    91.7   1.15       -  angle lost
+thor           fast_ip/unload   49.22   107.7   1.17       -  angle lost
+thor           fast_ip/hot      46.37   108.4   0.95       -  angle lost
+thor           slow_ip/flip     34.10   116.4   1.07   1.462  angle lost
+thor           slow_ip/weaken   44.25    97.7   1.02       -  angle lost
+thor           slow_ip/sine     45.19    93.6   1.01  -0.000  angle lost
+thor           slow_ip/chop     45.86   111.1   0.88  -0.396  angle lost
+thor           slow_ip/hot      41.25    93.2   0.88  -0.528  angle lost
+thor           fast/mtpa        50.13   111.5   0.96       -  angle lost
+thor           fast/no_drop     46.36   108.4   0.95       -  angle lost
+thor           hfi/handover     17.43    95.9   0.71   0.185  angle lost
+thor           hfi/duty          1.76     6.2   0.39   0.038  wrong torque
+brusa          fast/weaken       7.84    27.9   1.52       -  ABS_OVER_CURRENT
+brusa          fast/ramp        10.55    40.8   1.49   1.084  ABS_OVER_CURRENT
+brusa          fast/chop         6.12    21.5   1.59       -  ABS_OVER_CURRENT
+brusa          fast/brake        6.69    21.7   1.57       -  ABS_OVER_CURRENT
+brusa          fast/unload       6.98    23.3   1.56       -  ABS_OVER_CURRENT
+brusa          fast/hot          6.30    18.7   1.59       -  ABS_OVER_CURRENT
+brusa          slow/flip        32.21   104.2   1.15   1.660  angle lost
+brusa          slow/weaken      15.43    43.3   1.49       -  ABS_OVER_CURRENT
+brusa          slow/sine        29.27    91.2   1.09   0.740  angle lost
+brusa          slow/chop        30.68    52.1   1.50   0.226  ABS_OVER_CURRENT
+brusa          slow/hot         38.49    92.9   1.19  -0.058  angle lost
+brusa          fast_v7/weaken    6.98    24.4   1.62       -  ABS_OVER_CURRENT
+brusa          fast_v7/ramp     10.77    43.1   1.55   1.103  ABS_OVER_CURRENT
+brusa          fast_v7/chop      5.62    18.7   1.50       -  ABS_OVER_CURRENT
+brusa          fast_v7/brake     5.99    18.4   1.52       -  ABS_OVER_CURRENT
+brusa          fast_v7/unload    6.43    20.6   1.58       -  ABS_OVER_CURRENT
+brusa          fast_v7/hot       5.90    15.5   1.64       -  ABS_OVER_CURRENT
+brusa          slow_v7/flip     33.04   129.3   1.38   2.054  angle lost
+brusa          slow_v7/weaken    6.26    19.8   1.56       -  ABS_OVER_CURRENT
+brusa          slow_v7/sine     31.76    96.5   1.27   0.560  angle lost
+brusa          slow_v7/chop      9.42    29.8   1.53       -  ABS_OVER_CURRENT
+brusa          slow_v7/hot       9.32    29.2   1.49       -  ABS_OVER_CURRENT
+brusa          fast_ip/weaken    8.35    30.3   1.68       -  ABS_OVER_CURRENT
+brusa          fast_ip/ramp     10.92    42.6   1.52   1.094  ABS_OVER_CURRENT
+brusa          fast_ip/chop      6.15    21.5   1.61       -  ABS_OVER_CURRENT
+brusa          fast_ip/brake     6.63    21.4   1.58       -  ABS_OVER_CURRENT
+brusa          fast_ip/unload    7.05    23.3   1.54       -  ABS_OVER_CURRENT
+brusa          fast_ip/hot       6.32    18.7   1.61       -  ABS_OVER_CURRENT
+brusa          slow_ip/flip     32.07   100.0   1.15   1.661  angle lost
+brusa          slow_ip/weaken   15.44    43.4   1.49       -  ABS_OVER_CURRENT
+brusa          slow_ip/sine     29.29    90.5   1.09   0.739  angle lost
+brusa          slow_ip/chop     30.74    52.2   1.51   0.225  ABS_OVER_CURRENT
+brusa          slow_ip/hot      38.57    93.2   1.19  -0.059  angle lost
+brusa          fast/mtpa         5.27    17.8   1.61       -  ABS_OVER_CURRENT
+brusa          fast/no_drop      6.30    18.7   1.59       -  ABS_OVER_CURRENT
+brusa          hfi/steps            -       -      -       -  not calibrated
+brusa          hfi/creep            -       -      -       -  not calibrated
+brusa          hfi/turn             -       -      -       -  not calibrated
+brusa          hfi/handover         -       -      -       -  not calibrated
+brusa          hfi/restart          -       -      -       -  not calibrated
+brusa          hfi/duty             -       -      -       -  not calibrated
+brusa          hfi/mtpa             -       -      -       -  not calibrated
+brusa          hfi/limit            -       -      -       -  not calibrated
+brusa          hfi/slot             -       -      -       -  not calibrated
+brusa          hfi/scan             -       -      -       -  not calibrated
+brusa          hfi/hot              -       -      -       -  not calibrated
+brusa          ride                 -       -      -       -  not calibrated
+baldor         fast/weaken      51.31   114.7   0.99       -  angle lost
+baldor         fast/ramp        43.19   104.4   0.71       -  angle lost
+baldor         fast/chop        43.25    91.5   0.87       -  angle lost
+baldor         fast/brake       48.92   105.6   1.07       -  angle lost
+baldor         fast/unload      46.50    94.1   1.09       -  angle lost
+baldor         fast/hot         43.36    91.9   0.87       -  angle lost
+baldor         slow/flip        34.04   138.0   1.02   1.568  angle lost
+baldor         slow/weaken      44.52    98.0   0.96  -0.510  angle lost
+baldor         slow/sine        48.77    92.1   1.00  -0.205  angle lost
+baldor         slow/chop        43.04    97.2   0.84  -0.570  angle lost
+baldor         slow/hot         43.33    97.5   0.84  -0.612  angle lost
+baldor         fast_v7/weaken   51.47   114.7   0.99       -  angle lost
+baldor         fast_v7/ramp     43.37   104.8   0.71       -  angle lost
+baldor         fast_v7/chop     43.30    91.5   0.87       -  angle lost
+baldor         fast_v7/brake    49.12   104.2   1.07       -  angle lost
+baldor         fast_v7/unload   46.71    94.5   1.09       -  angle lost
+baldor         fast_v7/hot      43.41    91.9   0.87       -  angle lost
+baldor         slow_v7/flip     32.31    93.3   1.01   1.584  angle lost
+baldor         slow_v7/weaken   44.48    95.9   0.96  -0.507  angle lost
+baldor         slow_v7/sine     48.76    92.5   1.00  -0.195  angle lost
+baldor         slow_v7/chop     42.94    95.3   0.84  -0.573  angle lost
+baldor         slow_v7/hot      43.32    96.6   0.84  -0.612  angle lost
+baldor         fast_ip/weaken   51.33   114.6   0.99       -  angle lost
+baldor         fast_ip/ramp     43.21   104.4   0.71       -  angle lost
+baldor         fast_ip/chop     43.25    91.5   0.87       -  angle lost
+baldor         fast_ip/brake    48.92   105.6   1.07       -  angle lost
+baldor         fast_ip/unload   46.51    94.1   1.09       -  angle lost
+baldor         fast_ip/hot      43.36    91.9   0.87       -  angle lost
+baldor         slow_ip/flip     33.45   119.4   1.02   1.568  angle lost
+baldor         slow_ip/weaken   44.52    98.0   0.96  -0.510  angle lost
+baldor         slow_ip/sine     48.77    92.1   1.00  -0.205  angle lost
+baldor         slow_ip/chop     43.03    97.2   0.84  -0.570  angle lost
+baldor         slow_ip/hot      43.33    97.5   0.84  -0.612  angle lost
+baldor         fast/mtpa        53.33   112.4   0.85       -  angle lost
+baldor         fast/no_drop     43.36    91.9   0.87       -  angle lost
+baldor         hfi/steps         4.46    13.3   1.06   0.025  wrong torque
+baldor         hfi/creep         4.11     9.2   1.31   0.026  outside the motor map
+baldor         hfi/turn          2.64     8.5   1.10  -0.071  wrong torque
+baldor         hfi/handover     24.31   101.8   0.73   0.192  angle lost
+baldor         hfi/duty          3.14     8.8   0.26   0.026  wrong torque
+baldor         hfi/mtpa          2.74     8.4   1.10  -0.073  wrong torque
+baldor         hfi/slot        171.23   174.5   0.75       -  angle lost
+baldor         hfi/hot           2.88     8.4   1.10  -0.140  wrong torque
+baldor         ride              1.59    10.5   1.05  -0.057  wrong torque
+ipm750         slow/flip        21.07    94.1   1.15   0.924  angle lost
+ipm750         slow_v7/flip     21.83    95.1   1.15   0.919  angle lost
+ipm750         slow_ip/flip     21.07    94.1   1.15   0.923  angle lost
+linear         hfi/steps            -       -      -       -  not calibrated
+linear         hfi/creep            -       -      -       -  not calibrated
+linear         hfi/turn             -       -      -       -  not calibrated
+linear         hfi/handover         -       -      -       -  not calibrated
+linear         hfi/restart          -       -      -       -  not calibrated
+linear         hfi/duty             -       -      -       -  not calibrated
+linear         hfi/mtpa             -       -      -       -  not calibrated
+linear         hfi/limit            -       -      -       -  not calibrated
+linear         hfi/slot             -       -      -       -  not calibrated
+linear         hfi/scan             -       -      -       -  not calibrated
+linear         hfi/hot              -       -      -       -  not calibrated
+linear         ride                 -       -      -       -  not calibrated
+round          hfi/steps            -       -      -       -  not calibrated
+round          hfi/creep            -       -      -       -  not calibrated
+round          hfi/turn             -       -      -       -  not calibrated
+round          hfi/handover         -       -      -       -  not calibrated
+round          hfi/restart          -       -      -       -  not calibrated
+round          hfi/duty             -       -      -       -  not calibrated
+round          hfi/mtpa             -       -      -       -  not calibrated
+round          hfi/limit            -       -      -       -  not calibrated
+round          hfi/slot             -       -      -       -  not calibrated
+round          hfi/scan             -       -      -       -  not calibrated
+round          hfi/hot              -       -      -       -  not calibrated
+round          ride                 -       -      -       -  not calibrated
+magnet_linear  hfi/steps            -       -      -       -  not calibrated
+magnet_linear  hfi/creep            -       -      -       -  not calibrated
+magnet_linear  hfi/turn             -       -      -       -  not calibrated
+magnet_linear  hfi/handover         -       -      -       -  not calibrated
+magnet_linear  hfi/restart          -       -      -       -  not calibrated
+magnet_linear  hfi/duty             -       -      -       -  not calibrated
+magnet_linear  hfi/mtpa             -       -      -       -  not calibrated
+magnet_linear  hfi/limit            -       -      -       -  not calibrated
+magnet_linear  hfi/slot             -       -      -       -  not calibrated
+magnet_linear  hfi/scan             -       -      -       -  not calibrated
+magnet_linear  hfi/hot              -       -      -       -  not calibrated
+magnet_linear  ride                 -       -      -       -  not calibrated
+smooth         hfi/steps        20.50    92.5   1.06   0.498  angle lost
+smooth         hfi/creep        42.76    92.4   1.08  -0.202  angle lost
+smooth         hfi/turn         38.03    91.0   1.07   0.127  angle lost
+smooth         hfi/handover     21.32    79.8   0.92   0.865  angle error
+smooth         hfi/restart      30.80    60.4   0.91   0.566  angle error
+smooth         hfi/duty         16.41    41.6   1.06   0.480  angle error
+smooth         hfi/mtpa         38.03    91.0   1.07   0.149  angle lost
+smooth         hfi/hot          49.21   100.5   1.07  -0.724  angle lost
+smooth         ride             56.20    92.4   1.08  -0.140  angle lost

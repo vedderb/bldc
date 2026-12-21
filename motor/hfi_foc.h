@@ -31,6 +31,8 @@ typedef struct {
 	float coast_time, coast_turn;
 	float ceiling_s3, crossover, r_inv_pm, mod_mag;
 	float least; // d current that stays without q current
+	float slot; // From the configuration, where that in sat has a limit
+	float span; // Part of the current limit that the q current can have beside its d current
 	float step; // Amps in one step of the current measurement
 	hfi_sat_t sat;
 } hfi_foc_t;

@@ -125,10 +125,11 @@ HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m
 	cfg->hold_inv = blank * (1.f / NODE_CHARGE);
 }
 
-static bool same_profile(const hfi_cal_t *cal, const mc_configuration *c) {
+static bool same_profile(const hfi_foc_t *h, const mc_configuration *c) {
+	const hfi_cal_t *cal = &h->sat.cal;
 	hfi_cal_t now = profile(c);
 	return cal->invert == now.invert && cal->bias == now.bias && cal->floor == now.floor && cal->load == now.load &&
-			cal->slot == now.slot && !memcmp(cal->cross, now.cross, sizeof(now.cross));
+			h->slot == now.slot && !memcmp(cal->cross, now.cross, sizeof(now.cross));
 }
 
 // Compare with the running carrier. The configuration may have been
@@ -136,7 +137,6 @@ static bool same_profile(const hfi_cal_t *cal, const mc_configuration *c) {
 HFI_COLD_OS bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m) {
 	const mc_configuration *c = m->m_conf;
 	const hfi_settings_t *cfg = &h->cfg;
-	const hfi_cal_t *cal = &h->sat.cal;
 	float ld = m->p_ld;
 	float lq = m->p_lq;
 	hfi_sat_normalize_axes(&ld, &lq);
@@ -144,7 +144,7 @@ HFI_COLD_OS bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m) {
 	if (c->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI &&
 			c->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0 && cfg->dt == m->p_dt &&
 			cfg->ld == ld && cfg->lq == lq && cfg->current == c->foc_lc_hfi_current &&
-			same_profile(cal, c)) {
+			same_profile(h, c)) {
 		return true;
 	}
 	h->scanned = false;
@@ -175,6 +175,8 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, bool moving) {
 	}
 	h->transfer = false;
 	h->least = cal.floor * cal.load;
+	h->slot = cal.slot;
+	h->span = hfi_sat_span(cal.bias, cal.floor);
 	h->rising = (uint16_t)(.01f / cfg->dt);
 	h->still = !moving;
 	h->locked = moving;
@@ -509,6 +511,11 @@ HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA void limits_cold(hfi_foc_
 		if (clamped) {
 			q = fabsf(st->iq_filter);
 		}
+		if (!duty_short(m)) {
+			float q_max = m->p_current_max_abs * h->span;
+			*iq = clamp_abs_f(*iq, q_max);
+			q = min_f(q, q_max);
+		}
 		*id = max_f(s->bias * q, h->least);
 		if (h->rising) {
 			// Until that current is there the saliency can be the wrong
@@ -542,9 +549,15 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, flo
 		return;
 	}
 	// Some motors keep their saliency under load only with d current,
-	// and some have none without d current either.
+	// and some have none without d current either. The q current leaves
+	// room for it in the current limit.
 	hfi_sat_t *s = &h->sat;
-	*id = max_f(s->bias * fabsf(*iq), h->least);
+	float q = fabsf(*iq), q_max = m->p_current_max_abs * h->span;
+	if (UTILS_UNLIKELY(q > q_max)) {
+		q = q_max;
+		*iq = *iq > 0.f ? q : -q;
+	}
+	*id = max_f(s->bias * q, h->least);
 	limits_apply_ceiling(h, m, s->volts);
 }
 
