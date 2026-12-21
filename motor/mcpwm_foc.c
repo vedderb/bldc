@@ -191,6 +191,38 @@ static thread_t *worker_thds[WORKER_THD_NUM];
 #define M_MOTOR(is_second_motor)  (((void)is_second_motor), &m_motor_1)
 #endif
 
+#ifdef HW_HAS_PHASE_FILTERS
+static inline __attribute__((always_inline)) void phase_volts(const motor_all_state_t *motor,
+		float *v_alpha, float *v_beta) {
+	int32_t v0, v1, v2;
+#ifdef HW_HAS_DUAL_MOTORS
+#ifdef HW_HAS_3_SHUNTS
+	if (&m_motor_1 != motor) {
+		v0 = ADC_V_L4; v1 = ADC_V_L5; v2 = ADC_V_L6;
+	} else {
+		v0 = ADC_V_L1; v1 = ADC_V_L2; v2 = ADC_V_L3;
+	}
+#else
+	if (&m_motor_1 != motor) {
+		v0 = ADC_V_L4; v1 = ADC_V_L6; v2 = ADC_V_L5;
+	} else {
+		v0 = ADC_V_L1; v1 = ADC_V_L3; v2 = ADC_V_L2;
+	}
+#endif
+#else
+#ifdef HW_HAS_3_SHUNTS
+	v0 = ADC_V_L1; v1 = ADC_V_L2; v2 = ADC_V_L3;
+#else
+	v0 = ADC_V_L1; v1 = ADC_V_L3; v2 = ADC_V_L2;
+#endif
+#endif
+	const float ph_adc = ((float)(VIN_R1 + VIN_R2) / (float)VIN_R2) *
+			(float)ADC_VOLTS_PH_FACTOR * (float)(V_REG / 4096.0);
+	*v_alpha = (float)(2 * v0 - v1 - v2) * (ph_adc * (1.0f / 3.0f)) - motor->p_v_alpha_ofs;
+	*v_beta  = (float)(v1 - v2) * (ph_adc * (float)ONE_BY_SQRT3) - motor->p_v_beta_ofs;
+}
+#endif
+
 #ifdef HFI_SAT_FOC
 static bool hfi_bridge_idle(const volatile motor_all_state_t *m) {
 	return m->m_state == MC_STATE_OFF && m->m_pwm_mode == FOC_PWM_DISABLED &&
@@ -255,6 +287,12 @@ const motor_all_state_t *mcpwm_foc_raw_peer(const motor_all_state_t *m) {
 	return NULL;
 #endif
 }
+
+#ifdef HW_HAS_PHASE_FILTERS
+void mcpwm_foc_raw_phase_volts(const motor_all_state_t *m, float *alpha, float *beta) {
+	phase_volts(m, alpha, beta);
+}
+#endif
 
 void mcpwm_foc_raw_duty(const motor_all_state_t *m, uint32_t a, uint32_t b, uint32_t c) {
 #ifdef HW_HAS_DUAL_MOTORS
@@ -6113,32 +6151,8 @@ static inline __attribute__((always_inline)) void update_valpha_vbeta(motor_all_
 			// deceleration warm-up band above foc_phase_filter_max_erpm and skip
 			// the ADC reads + Clarke + VSQRT above that speed or when disabled.
 			if (abs_speed < motor->p_pf_warmup_rad) {
-				int32_t v0, v1, v2;
-#ifdef HW_HAS_DUAL_MOTORS
-#ifdef HW_HAS_3_SHUNTS
-				if (&m_motor_1 != motor) {
-					v0 = ADC_V_L4; v1 = ADC_V_L5; v2 = ADC_V_L6;
-				} else {
-					v0 = ADC_V_L1; v1 = ADC_V_L2; v2 = ADC_V_L3;
-				}
-#else
-				if (&m_motor_1 != motor) {
-					v0 = ADC_V_L4; v1 = ADC_V_L6; v2 = ADC_V_L5;
-				} else {
-					v0 = ADC_V_L1; v1 = ADC_V_L3; v2 = ADC_V_L2;
-				}
-#endif
-#else
-#ifdef HW_HAS_3_SHUNTS
-				v0 = ADC_V_L1; v1 = ADC_V_L2; v2 = ADC_V_L3;
-#else
-				v0 = ADC_V_L1; v1 = ADC_V_L3; v2 = ADC_V_L2;
-#endif
-#endif
-				const float ph_adc = ((float)(VIN_R1 + VIN_R2) / (float)VIN_R2) *
-						(float)ADC_VOLTS_PH_FACTOR * (float)(V_REG / 4096.0);
-				const float v_alpha = (float)(2 * v0 - v1 - v2) * (ph_adc * (1.0f / 3.0f)) - motor->p_v_alpha_ofs;
-				const float v_beta  = (float)(v1 - v2) * (ph_adc * (float)ONE_BY_SQRT3) - motor->p_v_beta_ofs;
+				float v_alpha, v_beta;
+				phase_volts(motor, &v_alpha, &v_beta);
 
 				const float v_mag_sq = SQ(v_alpha) + SQ(v_beta);
 				const float mod_mag_sq = SQ(mod_alpha) + SQ(mod_beta);

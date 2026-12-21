@@ -325,6 +325,7 @@ typedef struct {
 	uint32_t top; // Timer counts of the PWM period
 	uint32_t settle; // Counts that the shunt amplifiers need at each end of a period
 	bool phase_shunts; // The currents are also sampled at V7
+	bool phase_volts; // The samples have the voltages at the phases
 } foc_raw_info_t;
 
 typedef struct {
@@ -334,6 +335,8 @@ typedef struct {
 	float applied[2]; // Alpha and beta volts of the compares in force at this sample
 	uint32_t tick; // Samples since the start, even at V0
 	bool v7;
+	// Alpha and beta volts at the phases, after the bridge, from the phase filters
+	float measured[2];
 } foc_raw_sample_t;
 
 // The state of the drive, and the codes that end it. The callback returns

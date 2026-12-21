@@ -20,6 +20,7 @@ typedef struct {
 	uint32_t top; // Timer counts of the PWM period
 	uint32_t settle; // Counts that the shunt amplifiers need at each end of a period
 	bool phase_shunts; // The currents are also sampled at V7
+	bool phase_volts; // The samples have the voltages at the phases
 } foc_raw_info_t;
 
 typedef struct {
@@ -29,6 +30,8 @@ typedef struct {
 	float applied[2]; // Alpha and beta volts of the compares in force at this sample
 	uint32_t tick; // Samples since the start, even at V0
 	bool v7;
+	// Alpha and beta volts at the phases, after the bridge, from the phase filters
+	float measured[2];
 } foc_raw_sample_t;
 
 // The state of the drive, and the codes that end it. The callback returns
@@ -87,5 +90,8 @@ bool mcpwm_foc_raw_release_brake(float current);
 const motor_all_state_t *mcpwm_foc_raw_peer(const motor_all_state_t *m);
 void mcpwm_foc_raw_switch(motor_all_state_t *m, bool run);
 void mcpwm_foc_raw_duty(const motor_all_state_t *m, uint32_t a, uint32_t b, uint32_t c);
+#ifdef HW_HAS_PHASE_FILTERS
+void mcpwm_foc_raw_phase_volts(const motor_all_state_t *m, float *alpha, float *beta);
+#endif
 
 #endif

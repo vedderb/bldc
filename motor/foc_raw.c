@@ -235,6 +235,9 @@ void foc_raw_adc(bool v7, const float *sample) {
 	float a = d->applied.v[0], b = d->applied.v[1], third = d->applied.v[2];
 	foc_raw_sample_t s = {.currents = sample, .bus = bus, .v_bus = st->v_bus, .tick = d->ticks, .v7 = v7,
 			.applied = {(2.f * a - b - third) * (scale / 3.f), (b - third) * (scale * ONE_BY_SQRT3)}};
+#ifdef HW_HAS_PHASE_FILTERS
+	mcpwm_foc_raw_phase_volts(m, s.measured, s.measured + 1);
+#endif
 	d->v7 = v7;
 	int code = d->cb(d->arg, &s);
 	if (!foc_raw_motor) {
@@ -264,6 +267,9 @@ bool foc_raw_info(foc_raw_info_t *info) {
 			.settle = HFI_SAT_SETTLE_TICKS,
 #ifdef HW_HAS_PHASE_SHUNTS
 			.phase_shunts = true,
+#endif
+#ifdef HW_HAS_PHASE_FILTERS
+			.phase_volts = true,
 #endif
 	};
 	return top > 4U * HFI_SAT_SETTLE_TICKS;
