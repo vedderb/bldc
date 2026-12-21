@@ -79,7 +79,7 @@
 #define CURRENT_CAL3 				get_cal3()
 
 // Input voltage
-#define GET_INPUT_VOLTAGE()			((V_REG / 4095.0) * (float)ADC_Value[ADC_IND_VIN_SENS] * ((VIN_R1 + VIN_R2) / VIN_R2))
+#define GET_INPUT_VOLTAGE()			((float)ADC_Value[ADC_IND_VIN_SENS] * ((V_REG / 4095.0) * ((VIN_R1 + VIN_R2) / VIN_R2)))
 
 // NTC Termistors
 #define NTC_RES(adc_val)			((4095.0 * 10000.0) / adc_val - 10000.0)
@@ -89,7 +89,7 @@
 #define NTC_TEMP_MOTOR(beta)		25
 
 // Voltage on ADC channel
-#define ADC_VOLTS(ch)				((float)ADC_Value[ch] / 4096.0 * V_REG)
+#define ADC_VOLTS(ch)				((float)ADC_Value[ch] * (V_REG / 4096.0))
 
 // LEDs
 #define LED_GREEN_GPIO				GPIOD
@@ -205,10 +205,6 @@
 #define MCCONF_L_CURRENT_MIN		-40.0	// Current limit in Amperes (Lower)
 #define MCCONF_L_IN_CURRENT_MAX		30.0	// Input current limit in Amperes (Upper)
 #define MCCONF_L_IN_CURRENT_MIN		-30.0	// Input current limit in Amperes (Lower)
-
-// Defaults for BLDC
-#define MCCONF_M_BLDC_F_SW_MIN			10000 // Minimum switching frequency in bldc mode
-#define MCCONF_SL_MIN_ERPM_CYCLE_INT_LIMIT	4000.0	// Minimum RPM to calculate the BEMF coupling from
 
 // Setting limits
 #define HW_LIM_CURRENT				-50.0, 50.0 

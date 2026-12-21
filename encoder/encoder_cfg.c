@@ -18,6 +18,7 @@
  */
 
 #include "encoder_cfg.h"
+#include "conf_general.h"
 #include "hw.h"
 #include "ch.h"
 #include "hal.h"
@@ -146,7 +147,7 @@ ABI_config_t encoder_cfg_ABI = {
 		{0, 0, 0, 0}, // State
 };
 
-ENCSINCOS_config_t encoder_cfg_sincos = {0};
+FOC_CCMRAM ENCSINCOS_config_t encoder_cfg_sincos;
 
 TS5700N8501_config_t encoder_cfg_TS5700N8501 = {
 #if defined(HW_ADC_EXT_GPIO) && defined(HW_ADC_EXT_GPIO)

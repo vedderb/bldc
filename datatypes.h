@@ -39,23 +39,6 @@ typedef enum {
 } mc_state;
 
 typedef enum {
-	PWM_MODE_NONSYNCHRONOUS_HISW = 0, // This mode is not recommended
-	PWM_MODE_SYNCHRONOUS, // The recommended and most tested mode
-	PWM_MODE_BIPOLAR // Some glitches occasionally, can kill MOSFETs
-} mc_pwm_mode;
-
-typedef enum {
-	COMM_MODE_INTEGRATE = 0,
-	COMM_MODE_DELAY
-} mc_comm_mode;
-
-typedef enum {
-	SENSOR_MODE_SENSORLESS = 0,
-	SENSOR_MODE_SENSORED,
-	SENSOR_MODE_HYBRID
-} mc_sensor_mode;
-
-typedef enum {
 	FOC_SENSOR_MODE_SENSORLESS = 0,
 	FOC_SENSOR_MODE_ENCODER,
 	FOC_SENSOR_MODE_HALL,
@@ -65,7 +48,8 @@ typedef enum {
 	FOC_SENSOR_MODE_HFI_V3,
 	FOC_SENSOR_MODE_HFI_V4,
 	FOC_SENSOR_MODE_HFI_V5,
-	FOC_SENSOR_MODE_ENCODER_AB
+	FOC_SENSOR_MODE_ENCODER_AB,
+	FOC_SENSOR_MODE_LC_HFI // Replaced by sensorless without HFI_SAT_FOC
 } mc_foc_sensor_mode;
 
 typedef enum {
@@ -111,10 +95,10 @@ typedef enum {
 	TEMP_SENSOR_DISABLED
 } temp_sensor_type;
 
+// mc_interface runs 0 and any other number as FOC.
 typedef enum {
-	MOTOR_TYPE_BLDC = 0,
-	MOTOR_TYPE_DC,
-	MOTOR_TYPE_FOC
+	MOTOR_TYPE_DC = 1,
+	MOTOR_TYPE_FOC = 2
 } mc_motor_type;
 
 // FOC current controller decoupling mode.
@@ -133,6 +117,7 @@ typedef enum {
 	FOC_OBSERVER_MXV,
 	FOC_OBSERVER_MXV_LAMBDA_COMP,
 	FOC_OBSERVER_MXV_LAMBDA_COMP_LIN,
+	FOC_OBSERVER_SATURATED_FLUX, // Replaced by the default observer without FOC_FLUX_OBSERVER
 } mc_foc_observer_type;
 
 typedef enum {
@@ -225,16 +210,6 @@ typedef enum {
 	SENSOR_PORT_MODE_MT6835_SPI_HW,
 	SENSOR_PORT_MODE_PWM_ABI_INVERTED,
 } sensor_port_mode;
-
-typedef struct {
-	float cycle_int_limit;
-	float cycle_int_limit_running;
-	float cycle_int_limit_max;
-	float comm_time_sum;
-	float comm_time_sum_min_rpm;
-	int32_t comms;
-	float time_at_comm;
-} mc_rpm_dep_struct;
 
 typedef enum {
 	DRV8301_OC_LIMIT = 0,
@@ -410,8 +385,6 @@ typedef struct {
 	float l_max_erpm;
 	float l_erpm_abs_overspeed;
 	float l_erpm_start;
-	float l_max_erpm_fbrake;
-	float l_max_erpm_fbrake_cc;
 	float l_min_vin;
 	float l_max_vin;
 	float l_battery_cut_start;
@@ -440,23 +413,7 @@ typedef struct {
 	float lo_in_current_max;
 	float lo_in_current_min;
 
-	// BLDC switching and drive
-	mc_pwm_mode pwm_mode;
-	mc_comm_mode comm_mode;
 	mc_motor_type motor_type;
-	mc_sensor_mode sensor_mode;
-
-	// Sensorless (bldc)
-	float sl_min_erpm;
-	float sl_min_erpm_cycle_int_limit;
-	float sl_max_fullbreak_current_dir_change;
-	float sl_cycle_int_limit;
-	float sl_phase_advance_at_br;
-	float sl_cycle_int_rpm_br;
-	float sl_bemf_coupling_k;
-	// Hall sensor
-	int8_t hall_table[8];
-	float hall_sl_erpm;
 
 	// FOC
 	float foc_current_kp;
@@ -502,6 +459,10 @@ typedef struct {
 	float foc_sat_ix; // Cross saturation current in A, Lq halves at id = foc_sat_ix
 	float foc_sat_ixx; // Quadratic cross saturation current in A, Lq halves at |id| = foc_sat_ixx
 	float foc_sat_ik; // Knee current in A, below which Lq stays nearly flat with iq
+	float foc_flux_lq; // Unsaturated Lq in percent of the detected Lq, for the saturated flux observer
+	// Fall of the secant Lq of the saturated flux observer where the unsaturated Lq times iq equals
+	// the flux linkage. 0 turns it off.
+	float foc_flux_drop;
 	float foc_temp_comp_base_temp;
 	float foc_current_filter_const;
 	mc_foc_cc_decoupling_mode foc_cc_decoupling;
@@ -520,6 +481,19 @@ typedef struct {
 	uint16_t foc_hfi_start_samples;
 	float foc_hfi_obs_ovr_sec;
 	foc_hfi_samples foc_hfi_samples;
+	// LC-HFI, load calibrated high frequency injection
+	float foc_lc_hfi_current; // Calibration current. Zero without a calibration.
+	float foc_lc_hfi_load; // Largest current of the calibration under load
+	// Percent of the carrier current that crosses a carrier on the pole
+	// at that current: the part that grows with the q current and the
+	// part that grows with its square
+	float foc_lc_hfi_cross[2];
+	// Percent that the slots of the stator add to it without load, as the
+	// sine of six times the angle of the rotor
+	float foc_lc_hfi_slot;
+	float foc_lc_hfi_bias; // d current in percent of the q current
+	float foc_lc_hfi_floor; // Least d current in percent of the load current
+	bool foc_lc_hfi_invert; // Turn the pole decision by 180 degrees
 	uint8_t foc_offsets_cal_mode;
 	float foc_offsets_current[3];
 	float foc_offsets_voltage[3];
@@ -586,8 +560,6 @@ typedef struct {
 	bool m_invert_direction;
 	drv8301_oc_mode m_drv8301_oc_mode;
 	int m_drv8301_oc_adj;
-	float m_bldc_f_sw_min;
-	float m_bldc_f_sw_max;
 	float m_dc_f_sw;
 	float m_ntc_motor_beta;
 	out_aux_mode m_out_aux_mode;
@@ -1270,7 +1242,6 @@ typedef struct {
 	float rpm;
 	int tacho;
 	int cycles_running;
-	int comm_step;
 	float temperature;
 	int drv8301_faults;
 	const char *info_str;

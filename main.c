@@ -29,8 +29,8 @@
 #include <stdlib.h>
 
 #include "mc_interface.h"
-#include "mcpwm.h"
 #include "mcpwm_foc.h"
+#include "foc_math.h"
 #include "ledpwm.h"
 #include "comm_usb.h"
 #include "ledpwm.h"
@@ -72,17 +72,17 @@
 /*
  * HW resources used:
  *
- * TIM1: mcpwm
+ * TIM1: mcpwm_dc
  * TIM2: mcpwm_foc
  * TIM5: timer
- * TIM8: mcpwm
+ * TIM8: mcpwm_dc
  * TIM3: servo_dec/Encoder (HW_R2)/pwm_servo
  * TIM4: WS2811/WS2812 LEDs/Encoder (other HW)
  *
  * DMA/stream	Device		Function
  * 1, 2			I2C1		Nunchuk, temp on rev 4.5
  * 1, 7			I2C1		Nunchuk, temp on rev 4.5
- * 2, 4			ADC			mcpwm
+ * 2, 4			ADC			mcpwm_dc
  *
  */
 
@@ -201,10 +201,6 @@ static THD_FUNCTION(periodic_thread, arg) {
 	chRegSetThreadName("Main periodic");
 
 	for(;;) {
-		if (mc_interface_get_state() == MC_STATE_DETECTING) {
-			commands_send_rotor_pos(mcpwm_get_detect_pos());
-		}
-
 		disp_pos_mode display_mode = commands_get_disp_pos_mode();
 
 		switch (display_mode) {
@@ -346,6 +342,7 @@ static void foc_memory_init(void) {
 
 	memset(__sram2_dma_start__, 0, __sram2_dma_end__ - __sram2_dma_start__);
 	memset(__ram4_clear_start__, 0, __ram4_clear_end__ - __ram4_clear_start__);
+	foc_consts_init();
 
 	// Nothing runs from RAM with HW_FOC_ISR_IN_FLASH
 	const size_t icoderam_size = __icoderam_end__ - __icoderam_start__;

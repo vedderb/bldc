@@ -22,7 +22,6 @@
 #include "ch.h"
 #include "hal.h"
 #include "terminal.h"
-#include "mcpwm.h"
 #include "mcpwm_foc.h"
 #include "mc_interface.h"
 #include "commands.h"
@@ -133,6 +132,85 @@ static void crash_diag(void) {
 	}
 }
 
+static __attribute__((section(".text2"), noinline)) float parse_f(const char *s) {
+	float v = -1.0f;
+	sscanf(s, "%f", &v);
+	return v;
+}
+
+static __attribute__((section(".text2"), noinline)) void print_fault_hint(const char *fmt, int fault) {
+	commands_printf(fmt, mc_interface_fault_to_string(fault));
+	commands_printf("For more info type \"faults\" to view all logged faults\n");
+}
+
+static __attribute__((section(".text2"), noinline)) void print_foc_detect_motor(
+		const char *l_unit, bool show_temp_base, int res) {
+	const volatile mc_configuration *mcconf = mc_interface_get_configuration();
+	commands_printf("Motor Current       : %.1f A", (double)(mcconf->l_current_max));
+	commands_printf("Motor R             : %.2f mOhm", (double)(mcconf->foc_motor_r * 1e3));
+	commands_printf("Motor L             : %.2f %s", (double)(mcconf->foc_motor_l * 1e6), l_unit);
+	commands_printf("Motor Flux Linkage  : %.3f mWb", (double)(mcconf->foc_motor_flux_linkage * 1e3));
+	commands_printf("Temp Comp           : %s", mcconf->foc_temp_comp ? "true" : "false");
+	if (show_temp_base && mcconf->foc_temp_comp) {
+		commands_printf("Temp Comp Base Temp : %.1f degC", (double)mcconf->foc_temp_comp_base_temp);
+	}
+	if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS) {
+		commands_printf("No sensors found, using sensorless mode.\n");
+	} else if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_HALL) {
+		commands_printf("Found hall sensors, using them.\n");
+	} else if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER) {
+		commands_printf("Found AS5047 encoder, using it.\n");
+	} else {
+		commands_printf("Detection error: %d\n", res);
+	}
+}
+
+static __attribute__((section(".text2"), noinline)) void run_foc_detect_all(int argc, char **argv, bool can) {
+	if (argc != 2) {
+		commands_printf("This command requires one argument. [Max_power_loss]\n");
+		return;
+	}
+	float max_power_loss = parse_f(argv[1]);
+	commands_printf("Running detection...");
+	if (!(max_power_loss > 0.0)) {
+		commands_printf("Invalid argument. Max power loss must be greater than 0\n");
+		return;
+	}
+	int motor_thread_old = mc_interface_get_motor_thread();
+	int res = can ? conf_general_detect_apply_all_foc_can(true, max_power_loss, 0.0, 0.0, 0.0, 0.0, NULL)
+			: conf_general_detect_apply_all_foc(max_power_loss, true, true);
+	commands_printf(can ? "Res: %d" : "Result: %d", res);
+	mc_interface_select_motor_thread(1);
+	if (res >= 0) {
+		const char *l_unit = can ? "microH" : "uH";
+		commands_printf("Detection finished and applied. Results:");
+#ifdef HW_HAS_DUAL_MOTORS
+		commands_printf("\nMOTOR 1\n");
+#endif
+		print_foc_detect_motor(l_unit, true, res);
+#ifdef HW_HAS_DUAL_MOTORS
+		mc_interface_select_motor_thread(2);
+		commands_printf("\nMOTOR 2\n");
+		print_foc_detect_motor(l_unit, false, res);
+		if (can) {
+			commands_printf("\nNote that this is only printing values of motors 1");
+			commands_printf("and 2 of the currently connected unit, other motors");
+			commands_printf("may have been detected, but won't be printed here");
+		}
+#endif
+	} else {
+		if (res == -10) {
+			commands_printf("Could not measure flux linkage.");
+		} else if (res == -11) {
+			commands_printf("Persistent fault occurred during detection.");
+		} else {
+			print_fault_hint("Fault code occurred during detection: %s\n", res + 100); // faults are offset by -100 here
+		}
+		commands_printf("Detection failed.\n");
+	}
+	mc_interface_select_motor_thread(motor_thread_old);
+}
+
 __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 	// Echo command so user can see what they previously ran
 	commands_printf("-> %s \n", str);
@@ -215,7 +293,6 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 				commands_printf("RPM              : %.1f", (double)fault_vec[i].rpm);
 				commands_printf("Tacho            : %d", fault_vec[i].tacho);
 				commands_printf("Cycles running   : %d", fault_vec[i].cycles_running);
-				commands_printf("Comm step        : %d", fault_vec[i].comm_step);
 				commands_printf("Temperature      : %.2f", (double)fault_vec[i].temperature);
 #ifdef HW_HAS_DRV8301
 				if (fault_vec[i].fault == FAULT_CODE_DRV) {
@@ -250,67 +327,6 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 #ifdef HW_HAS_GATE_DRIVER_SUPPLY_MONITOR
 		commands_printf("Gate driver power supply output voltage: %.2f\n", (double)GET_GATE_DRIVER_SUPPLY_VOLTAGE());
 #endif
-	} else if (strcmp(argv[0], "param_detect") == 0) {
-		// Use COMM_MODE_DELAY and try to figure out the motor parameters.
-		if (argc == 4) {
-			float current = -1.0;
-			float min_rpm = -1.0;
-			float low_duty = -1.0;
-			sscanf(argv[1], "%f", &current);
-			sscanf(argv[2], "%f", &min_rpm);
-			sscanf(argv[3], "%f", &low_duty);
-			commands_printf("Detecting parameters for BLDC...");
-			if (current > 0.0 && current < mc_interface_get_configuration()->l_current_max &&
-					min_rpm > 10.0 && min_rpm < 3000.0 &&
-					low_duty > 0.02 && low_duty < 0.8) {
-
-				float cycle_integrator;
-				float coupling_k;
-				int8_t hall_table[8];
-				int hall_res;
-				if (conf_general_detect_motor_param(current, min_rpm, low_duty, &cycle_integrator, &coupling_k, hall_table, &hall_res)) {
-					commands_printf("Cycle integrator limit: %.2f", (double)cycle_integrator);
-					commands_printf("Coupling factor: %.2f", (double)coupling_k);
-
-					if (hall_res == 0) {
-						commands_printf("Detected hall sensor table:");
-						commands_printf("%i, %i, %i, %i, %i, %i, %i, %i\n",
-								hall_table[0], hall_table[1], hall_table[2], hall_table[3],
-								hall_table[4], hall_table[5], hall_table[6], hall_table[7]);
-					} else if (hall_res == -1) {
-						commands_printf("Hall sensor detection failed:");
-						commands_printf("%i, %i, %i, %i, %i, %i, %i, %i\n",
-								hall_table[0], hall_table[1], hall_table[2], hall_table[3],
-								hall_table[4], hall_table[5], hall_table[6], hall_table[7]);
-					} else if (hall_res == -2) {
-						commands_printf("WS2811 enabled. Hall sensors cannot be used.\n");
-					} else if (hall_res == -3) {
-						commands_printf("Encoder enabled. Hall sensors cannot be used.\n");
-					}
-				} else {
-					commands_printf("Detection failed. Try again with different parameters.\n");
-				}
-			} else {
-				commands_printf("Invalid argument(s)");
-				if (!(current > 0.0 && current < mc_interface_get_configuration()->l_current_max)) {
-					commands_printf("Current must be between 0.0 and %.2f", (double)mc_interface_get_configuration()->l_current_max);
-				}
-				if (!(min_rpm > 10.0 && min_rpm < 3000.0)) {
-					commands_printf("ERPM must be between 10 and 3000");
-				}
-				if (!(low_duty > 0.02 && low_duty < 0.8)) {
-					commands_printf("Duty must be between 0.02 and 0.8");
-				}
-				commands_printf(" ");
-			}
-		} else {
-			commands_printf("This command requires three arguments. [current erpm duty]\n");
-		}
-	} else if (strcmp(argv[0], "rpm_dep") == 0) {
-		mc_rpm_dep_struct rpm_dep = mcpwm_get_rpm_dep();
-		commands_printf("Cycle int limit: %.2f", (double)rpm_dep.cycle_int_limit);
-		commands_printf("Cycle int limit running: %.2f", (double)rpm_dep.cycle_int_limit_running);
-		commands_printf("Cycle int limit max: %.2f\n", (double)rpm_dep.cycle_int_limit_max);
 	} else if (strcmp(argv[0], "foc_encoder_detect") == 0) {
 		if (argc == 2) {
 			float current = -1.0;
@@ -410,41 +426,6 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 			}
 		} else {
 			commands_printf("This command requires one argument. [duty]\n");
-		}
-	} else if (strcmp(argv[0], "measure_linkage") == 0) {
-		if (argc == 5) {
-			float current = -1.0;
-			float duty = -1.0;
-			float min_erpm = -1.0;
-			float res = -1.0;
-			sscanf(argv[1], "%f", &current);
-			sscanf(argv[2], "%f", &duty);
-			sscanf(argv[3], "%f", &min_erpm);
-			sscanf(argv[4], "%f", &res);
-			commands_printf("Measuring flux linkage...");
-			if (current > 0.0 && current <= mc_interface_get_configuration()->l_current_max &&
-					min_erpm > 0.0 && duty > 0.02 && duty <= 0.9 && res >= 0.0) {
-				float linkage;
-				conf_general_measure_flux_linkage(current, duty, min_erpm, res, &linkage);
-				commands_printf("Flux linkage: %.7f\n", (double)linkage);
-			} else {
-				commands_printf("Invalid argument(s).");
-				if (!(current > 0.0 && current <= mc_interface_get_configuration()->l_current_max)) {
-					commands_printf("Current must be between 0.0 and %.2f", (double)mc_interface_get_configuration()->l_current_max);
-				}
-				if (!(duty > 0.02 && duty <= 0.9)) {
-					commands_printf("Duty must be between 0.02 and 0.9");
-				}
-				if (!(min_erpm > 0.0)) {
-					commands_printf("ERPM must be greater than 0.0");
-				}
-				if (!(res >= 0.0)) {
-					commands_printf("Resistance must be greater than 0.0");
-				}
-				commands_printf(" ");
-			}
-		} else {
-			commands_printf("This command requires four arguments. [current duty min_erpm resistance]\n");
 		}
 	} else if (strcmp(argv[0], "measure_res_ind") == 0) {
 		mc_configuration *mcconf = mempools_alloc_mcconf();
@@ -857,161 +838,9 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 			commands_printf("This command requires three arguments. [current time angle]\n");
 		}
 	} else if (strcmp(argv[0], "foc_detect_apply_all") == 0) {
-		if (argc == 2) {
-			float max_power_loss = -1.0;
-			sscanf(argv[1], "%f", &max_power_loss);
-			commands_printf("Running detection...");
-			if (max_power_loss > 0.0) {
-				int motor_thread_old = mc_interface_get_motor_thread();
-
-				int res = conf_general_detect_apply_all_foc(max_power_loss, true, true);
-
-				commands_printf("Result: %d", res);
-				mc_interface_select_motor_thread(1);
-
-				if (res >= 0) {
-					commands_printf("Detection finished and applied. Results:");
-					const volatile mc_configuration *mcconf = mc_interface_get_configuration();
-#ifdef HW_HAS_DUAL_MOTORS
-					commands_printf("\nMOTOR 1\n");
-#endif
-					commands_printf("Motor Current       : %.1f A", (double)(mcconf->l_current_max));
-					commands_printf("Motor R             : %.2f mOhm", (double)(mcconf->foc_motor_r * 1e3));
-					commands_printf("Motor L             : %.2f uH", (double)(mcconf->foc_motor_l * 1e6));
-					commands_printf("Motor Flux Linkage  : %.3f mWb", (double)(mcconf->foc_motor_flux_linkage * 1e3));
-					commands_printf("Temp Comp           : %s", mcconf->foc_temp_comp ? "true" : "false");
-					if (mcconf->foc_temp_comp) {
-						commands_printf("Temp Comp Base Temp : %.1f degC", (double)mcconf->foc_temp_comp_base_temp);
-					}
-
-					if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS) {
-						commands_printf("No sensors found, using sensorless mode.\n");
-					} else if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_HALL) {
-						commands_printf("Found hall sensors, using them.\n");
-					} else if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER) {
-						commands_printf("Found AS5047 encoder, using it.\n");
-					} else {
-						commands_printf("Detection error: %d\n", res);
-					}
-#ifdef HW_HAS_DUAL_MOTORS
-					mc_interface_select_motor_thread(2);
-					mcconf = mc_interface_get_configuration();
-					commands_printf("\nMOTOR 2\n");
-					commands_printf("Motor Current       : %.1f A", (double)(mcconf->l_current_max));
-					commands_printf("Motor R             : %.2f mOhm", (double)(mcconf->foc_motor_r * 1e3));
-					commands_printf("Motor L             : %.2f uH", (double)(mcconf->foc_motor_l * 1e6));
-					commands_printf("Motor Flux Linkage  : %.3f mWb", (double)(mcconf->foc_motor_flux_linkage * 1e3));
-					commands_printf("Temp Comp           : %s", mcconf->foc_temp_comp ? "true" : "false");
-					if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS) {
-						commands_printf("No sensors found, using sensorless mode.\n");
-					} else if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_HALL) {
-						commands_printf("Found hall sensors, using them.\n");
-					} else if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER) {
-						commands_printf("Found AS5047 encoder, using it.\n");
-					} else {
-						commands_printf("Detection error: %d\n", res);
-					}
-#endif
-				} else {
-					if (res == -10) {
-						commands_printf("Could not measure flux linkage.");
-					} else if (res == -11) {
-						commands_printf("Persistent fault occurred during detection.");
-					} else {
-						commands_printf("Fault code occurred during detection: %s\n", mc_interface_fault_to_string(res+100)); // faults are offset by -100 here
-						commands_printf("For more info type \"faults\" to view all logged faults\n");
-					}
-
-
-					commands_printf("Detection failed.\n");
-				}
-
-				mc_interface_select_motor_thread(motor_thread_old);
-			} else {
-				commands_printf("Invalid argument. Max power loss must be greater than 0\n");
-			}
-		} else {
-			commands_printf("This command requires one argument. [Max_power_loss]\n");
-		}
+		run_foc_detect_all(argc, argv, false);
 	} else if (strcmp(argv[0], "foc_detect_apply_all_can") == 0) {
-		if (argc == 2) {
-			float max_power_loss = -1.0;
-			sscanf(argv[1], "%f", &max_power_loss);
-			commands_printf("Running detection...");
-			if (max_power_loss > 0.0) {
-				int motor_thread_old = mc_interface_get_motor_thread();
-
-				int res = conf_general_detect_apply_all_foc_can(true, max_power_loss, 0.0, 0.0, 0.0, 0.0, NULL);
-
-				commands_printf("Res: %d", res);
-				mc_interface_select_motor_thread(1);
-
-				if (res >= 0) {
-					commands_printf("Detection finished and applied. Results:");
-#ifdef HW_HAS_DUAL_MOTORS
-					commands_printf("\nMOTOR 1\n");
-#endif
-					const volatile mc_configuration *mcconf = mc_interface_get_configuration();
-					commands_printf("Motor Current       : %.1f A", (double)(mcconf->l_current_max));
-					commands_printf("Motor R             : %.2f mOhm", (double)(mcconf->foc_motor_r * 1e3));
-					commands_printf("Motor L             : %.2f microH", (double)(mcconf->foc_motor_l * 1e6));
-					commands_printf("Motor Flux Linkage  : %.3f mWb", (double)(mcconf->foc_motor_flux_linkage * 1e3));
-					commands_printf("Temp Comp           : %s", mcconf->foc_temp_comp ? "true" : "false");
-					if (mcconf->foc_temp_comp) {
-						commands_printf("Temp Comp Base Temp : %.1f degC", (double)mcconf->foc_temp_comp_base_temp);
-					}
-
-					if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS) {
-						commands_printf("No sensors found, using sensorless mode.\n");
-					} else if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_HALL) {
-						commands_printf("Found hall sensors, using them.\n");
-					} else if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER) {
-						commands_printf("Found AS5047 encoder, using it.\n");
-					} else {
-						commands_printf("Detection error: %d\n", res);
-					}
-#ifdef HW_HAS_DUAL_MOTORS
-					mc_interface_select_motor_thread(2);
-					mcconf = mc_interface_get_configuration();
-					commands_printf("\nMOTOR 2\n");
-					commands_printf("Motor Current       : %.1f A", (double)(mcconf->l_current_max));
-					commands_printf("Motor R             : %.2f mOhm", (double)(mcconf->foc_motor_r * 1e3));
-					commands_printf("Motor L             : %.2f microH", (double)(mcconf->foc_motor_l * 1e6));
-					commands_printf("Motor Flux Linkage  : %.3f mWb", (double)(mcconf->foc_motor_flux_linkage * 1e3));
-					commands_printf("Temp Comp           : %s", mcconf->foc_temp_comp ? "true" : "false");
-					if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS) {
-						commands_printf("No sensors found, using sensorless mode.\n");
-					} else if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_HALL) {
-						commands_printf("Found hall sensors, using them.\n");
-					} else if (mcconf->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER) {
-						commands_printf("Found AS5047 encoder, using it.\n");
-					} else {
-						commands_printf("Detection error: %d\n", res);
-					}
-					commands_printf("\nNote that this is only printing values of motors 1");
-					commands_printf("and 2 of the currently connected unit, other motors");
-					commands_printf("may have been detected, but won't be printed here");
-#endif
-				} else {
-					if (res == -10) {
-						commands_printf("Could not measure flux linkage.");
-					} else if (res == -11) {
-						commands_printf("Persistent fault occurred during detection.");
-					} else {
-						commands_printf("Fault code occurred during detection: %s\n", mc_interface_fault_to_string(res+100)); // faults are offset by -100 here
-						commands_printf("For more info type \"faults\" to view all logged faults\n");
-					}
-
-					commands_printf("Detection failed.\n");
-				}
-
-				mc_interface_select_motor_thread(motor_thread_old);
-			} else {
-				commands_printf("Invalid argument. Max power loss must be greater than 0\n");
-			}
-		} else {
-			commands_printf("This command requires one argument. [Max_power_loss]\n");
-		}
+		run_foc_detect_all(argc, argv, true);
 	} else if (strcmp(argv[0], "uptime") == 0) {
 		commands_printf("Uptime: %.2f s\n", (double)chVTGetSystemTimeX() / (double)CH_CFG_ST_FREQUENCY);
 	} else if (strcmp(argv[0], "hall_analyze") == 0) {
@@ -1204,116 +1033,107 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 
 	// The help command
 	else if (strcmp(argv[0], "help") == 0) {
-		commands_printf("Valid commands are:");
-		commands_printf("help");
-		commands_printf("  Show this help");
+		static const char help_lines[] =
+			"Valid commands are:\0"
+			"help\0"
+			"  Show this help\0"
 
-		commands_printf("mem");
-		commands_printf("  Show memory usage");
+			"mem\0"
+			"  Show memory usage\0"
 
-		commands_printf("threads");
-		commands_printf("  List all threads");
+			"threads\0"
+			"  List all threads\0"
 
-		commands_printf("fault");
-		commands_printf("  Prints the current fault code");
+			"fault\0"
+			"  Prints the current fault code\0"
 
-		commands_printf("faults");
-		commands_printf("  Prints all stored fault codes and conditions when they arrived");
+			"faults\0"
+			"  Prints all stored fault codes and conditions when they arrived\0"
 
-		commands_printf("stop");
-		commands_printf("  Stops all motors");
+			"stop\0"
+			"  Stops all motors\0"
 
-		commands_printf("volt");
-		commands_printf("  Prints different voltages");
+			"volt\0"
+			"  Prints different voltages\0"
 
-		commands_printf("param_detect [current] [min_rpm] [low_duty]");
-		commands_printf("  Spin up the motor in COMM_MODE_DELAY and compute its parameters.");
-		commands_printf("  This test should be performed without load on the motor.");
-		commands_printf("  Example: param_detect 5.0 600 0.06");
+			"foc_encoder_detect [current]\0"
+			"  Run the motor at 1Hz on open loop and compute encoder settings\0"
 
-		commands_printf("rpm_dep");
-		commands_printf("  Prints some rpm-dep values");
+			"measure_res [current]\0"
+			"  Lock the motor with a current and calculate its resistance\0"
 
-		commands_printf("foc_encoder_detect [current]");
-		commands_printf("  Run the motor at 1Hz on open loop and compute encoder settings");
+			"measure_ind [duty]\0"
+			"  Send short voltage pulses, measure the current and calculate the motor inductance\0"
 
-		commands_printf("measure_res [current]");
-		commands_printf("  Lock the motor with a current and calculate its resistance");
+			"measure_res_ind\0"
+			"  Measure the motor resistance and inductance with an incremental adaptive algorithm.\0"
 
-		commands_printf("measure_ind [duty]");
-		commands_printf("  Send short voltage pulses, measure the current and calculate the motor inductance");
+			"measure_linkage_foc [duty]\0"
+			"  Run the motor with FOC and measure the flux linkage.\0"
 
-		commands_printf("measure_linkage [current] [duty] [min_erpm] [motor_res]");
-		commands_printf("  Run the motor in BLDC delay mode and measure the flux linkage");
-		commands_printf("  example measure_linkage 5 0.5 700 0.076");
-		commands_printf("  tip: measure the resistance with measure_res first");
+			"measure_linkage_openloop [current] [duty] [erpm_per_sec] [motor_res] [motor_ind]\0"
+			"  Run the motor in openloop FOC and measure the flux linkage\0"
+			"  example measure_linkage_openloop 5 0.5 1000 0.076 0.000015\0"
+			"  tip: measure the resistance with measure_res first\0"
 
-		commands_printf("measure_res_ind");
-		commands_printf("  Measure the motor resistance and inductance with an incremental adaptive algorithm.");
+			"foc_state\0"
+			"  Print some FOC state variables.\0"
 
-		commands_printf("measure_linkage_foc [duty]");
-		commands_printf("  Run the motor with FOC and measure the flux linkage.");
+			"foc_dc_cal\0"
+			"  Calibrate current and voltage DC offsets.\0"
 
-		commands_printf("measure_linkage_openloop [current] [duty] [erpm_per_sec] [motor_res] [motor_ind]");
-		commands_printf("  Run the motor in openloop FOC and measure the flux linkage");
-		commands_printf("  example measure_linkage_openloop 5 0.5 1000 0.076 0.000015");
-		commands_printf("  tip: measure the resistance with measure_res first");
+			"hw_status\0"
+			"  Print some hardware status information.\0"
 
-		commands_printf("foc_state");
-		commands_printf("  Print some FOC state variables.");
+			"foc_openloop [current] [erpm]\0"
+			"  Create an open loop rotating current vector.\0"
 
-		commands_printf("foc_dc_cal");
-		commands_printf("  Calibrate current and voltage DC offsets.");
+			"foc_openloop_duty [duty] [erpm]\0"
+			"  Create an open loop rotating voltage vector.\0"
 
-		commands_printf("hw_status");
-		commands_printf("  Print some hardware status information.");
+			"nrf_ext_set_enabled [enabled]\0"
+			"  Enable or disable external NRF51822.\0"
 
-		commands_printf("foc_openloop [current] [erpm]");
-		commands_printf("  Create an open loop rotating current vector.");
+			"foc_sensors_detect_apply [current]\0"
+			"  Automatically detect FOC sensors, and apply settings on success.\0"
 
-		commands_printf("foc_openloop_duty [duty] [erpm]");
-		commands_printf("  Create an open loop rotating voltage vector.");
+			"rotor_lock_openloop [current_A] [time_S] [angle_DEG]\0"
+			"  Lock the motor with a current for a given time. Time 0 means forever, or\0"
+			"  or until the heartbeat packets stop.\0"
 
-		commands_printf("nrf_ext_set_enabled [enabled]");
-		commands_printf("  Enable or disable external NRF51822.");
+			"foc_detect_apply_all [max_power_loss_W]\0"
+			"  Detect and apply all motor settings, based on maximum resistive motor power losses.\0"
 
-		commands_printf("foc_sensors_detect_apply [current]");
-		commands_printf("  Automatically detect FOC sensors, and apply settings on success.");
+			"foc_detect_apply_all_can [max_power_loss_W]\0"
+			"  Detect and apply all motor settings, based on maximum resistive motor power losses. Also\0"
+			"  initiates detection in all VESCs found on the CAN-bus.\0"
 
-		commands_printf("rotor_lock_openloop [current_A] [time_S] [angle_DEG]");
-		commands_printf("  Lock the motor with a current for a given time. Time 0 means forever, or");
-		commands_printf("  or until the heartbeat packets stop.");
+			"uptime\0"
+			"  Prints how many seconds have passed since boot.\0"
 
-		commands_printf("foc_detect_apply_all [max_power_loss_W]");
-		commands_printf("  Detect and apply all motor settings, based on maximum resistive motor power losses.");
+			"hall_analyze [current]\0"
+			"  Rotate motor in open loop and analyze hall sensors.\0"
 
-		commands_printf("foc_detect_apply_all_can [max_power_loss_W]");
-		commands_printf("  Detect and apply all motor settings, based on maximum resistive motor power losses. Also");
-		commands_printf("  initiates detection in all VESCs found on the CAN-bus.");
+			"crc\0"
+			"  Print CRC values.\0"
 
-		commands_printf("uptime");
-		commands_printf("  Prints how many seconds have passed since boot.");
+			"drv_reset_faults\0"
+			"  Reset gate driver faults (if possible).\0"
 
-		commands_printf("hall_analyze [current]");
-		commands_printf("  Rotate motor in open loop and analyze hall sensors.");
+			"update_pid_pos_offset [angle_now] [store]\0"
+			"  Update position PID offset.\0"
 
-		commands_printf("crc");
-		commands_printf("  Print CRC values.");
+			"fw_info\0"
+			"  Print detailed firmware info.\0"
 
-		commands_printf("drv_reset_faults");
-		commands_printf("  Reset gate driver faults (if possible).");
+			"rebootwdt\0"
+			"  Reboot using the watchdog timer.\0"
 
-		commands_printf("update_pid_pos_offset [angle_now] [store]");
-		commands_printf("  Update position PID offset.");
-
-		commands_printf("fw_info");
-		commands_printf("  Print detailed firmware info.");
-
-		commands_printf("rebootwdt");
-		commands_printf("  Reboot using the watchdog timer.");
-
-		commands_printf("crash_diag [clear]");
-		commands_printf("  Print (or clear) the crash/reset diagnostics.");
+			"crash_diag [clear]\0"
+			"  Print (or clear) the crash/reset diagnostics.\0";
+		for (const char *p = help_lines; *p; p += strlen(p) + 1) {
+			commands_printf("%s", p);
+		}
 
 		for (int i = 0;i < callback_write;i++) {
 			if (callbacks[i].cbf == 0) {

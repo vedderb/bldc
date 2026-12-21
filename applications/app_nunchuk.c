@@ -42,7 +42,11 @@
 
 // Threads
 static THD_FUNCTION(chuk_thread, arg);
-__attribute__((section(".ram4"))) static THD_WORKING_AREA(chuk_thread_wa, 512);
+// Dual HFI uses core-coupled RAM for the two estimators in the current ISR.
+#if !defined(HFI_SAT_FOC) || !defined(HW_HAS_DUAL_MOTORS)
+__attribute__((section(".ram4")))
+#endif
+static THD_WORKING_AREA(chuk_thread_wa, 512);
 static THD_FUNCTION(output_thread, arg);
 __attribute__((section(".ram4"))) static THD_WORKING_AREA(output_thread_wa, 512);
 

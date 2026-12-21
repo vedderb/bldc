@@ -24,15 +24,6 @@
 #ifndef MCCONF_DEFAULT_MOTOR_TYPE
 #define MCCONF_DEFAULT_MOTOR_TYPE		MOTOR_TYPE_FOC
 #endif
-#ifndef MCCONF_PWM_MODE
-#define MCCONF_PWM_MODE					PWM_MODE_SYNCHRONOUS // Default PWM mode
-#endif
-#ifndef MCCONF_SENSOR_MODE
-#define MCCONF_SENSOR_MODE				SENSOR_MODE_SENSORLESS // Sensor mode
-#endif
-#ifndef MCCONF_COMM_MODE
-#define MCCONF_COMM_MODE				COMM_MODE_INTEGRATE	// The commutation mode to use
-#endif
 
 // Limits
 #ifndef MCCONF_L_CURRENT_MAX
@@ -88,12 +79,6 @@
 #endif
 #ifndef MCCONF_L_MAX_DUTY
 #define MCCONF_L_MAX_DUTY				0.95	// Maximum duty cycle
-#endif
-#ifndef MCCONF_L_CURR_MAX_RPM_FBRAKE
-#define MCCONF_L_CURR_MAX_RPM_FBRAKE	300		// Maximum electrical RPM to use full brake at
-#endif
-#ifndef MCCONF_L_CURR_MAX_RPM_FBRAKE_CC
-#define MCCONF_L_CURR_MAX_RPM_FBRAKE_CC	1500	// Maximum electrical RPM to use full brake at with current control
 #endif
 #ifndef MCCONF_L_LIM_TEMP_FET_START
 #define MCCONF_L_LIM_TEMP_FET_START		85.0	// MOSFET temperature where current limiting should begin
@@ -204,58 +189,6 @@
 #endif
 #ifndef MCCONF_CC_RAMP_STEP
 #define MCCONF_CC_RAMP_STEP				0.04	// Maximum duty cycle ramping step in CC mode
-#endif
-
-// BLDC
-#ifndef MCCONF_SL_MIN_RPM
-#define MCCONF_SL_MIN_RPM				150		// Auto-commutate below this RPM
-#endif
-#ifndef MCCONF_SL_MIN_ERPM_CYCLE_INT_LIMIT
-#define MCCONF_SL_MIN_ERPM_CYCLE_INT_LIMIT	1100.0	// Minimum RPM to calculate the BEMF coupling from
-#endif
-#ifndef MCCONF_SL_CYCLE_INT_LIMIT
-#define MCCONF_SL_CYCLE_INT_LIMIT		62.0	// Flux integrator limit 0 ERPM
-#endif
-#ifndef MCCONF_SL_BEMF_COUPLING_K
-#define MCCONF_SL_BEMF_COUPLING_K		600.0	// Input voltage to bemf coupling constant
-#endif
-#ifndef MCCONF_SL_PHASE_ADVANCE_AT_BR
-#define MCCONF_SL_PHASE_ADVANCE_AT_BR	0.8		// Flux integrator limit percentage at MCPWM_CYCLE_INT_START_RPM_BR ERPM
-#endif
-#ifndef MCCONF_SL_CYCLE_INT_BR
-#define MCCONF_SL_CYCLE_INT_BR			80000.0	// RPM border between the START and LOW interval
-#endif
-#ifndef MCCONF_SL_MAX_FB_CURR_DIR_CHANGE
-#define MCCONF_SL_MAX_FB_CURR_DIR_CHANGE	10.0	// Maximum current during full brake during which a direction change is allowed
-#endif
-
-// BLDC hall sensor table
-#ifndef MCCONF_HALL_TAB_0
-#define MCCONF_HALL_TAB_0				-1
-#endif
-#ifndef MCCONF_HALL_TAB_1
-#define MCCONF_HALL_TAB_1				1
-#endif
-#ifndef MCCONF_HALL_TAB_2
-#define MCCONF_HALL_TAB_2				3
-#endif
-#ifndef MCCONF_HALL_TAB_3
-#define MCCONF_HALL_TAB_3				2
-#endif
-#ifndef MCCONF_HALL_TAB_4
-#define MCCONF_HALL_TAB_4				5
-#endif
-#ifndef MCCONF_HALL_TAB_5
-#define MCCONF_HALL_TAB_5				6
-#endif
-#ifndef MCCONF_HALL_TAB_6
-#define MCCONF_HALL_TAB_6				4
-#endif
-#ifndef MCCONF_HALL_TAB_7
-#define MCCONF_HALL_TAB_7				-1
-#endif
-#ifndef MCCONF_HALL_ERPM
-#define MCCONF_HALL_ERPM				2000.0	// ERPM above which sensorless commutation is used in hybrid mode
 #endif
 
 // FOC
@@ -460,6 +393,37 @@
 #ifndef MCCONF_FOC_HFI_SAMPLES
 #define MCCONF_FOC_HFI_SAMPLES			HFI_SAMPLES_16 // Samples per motor revolution for HFI
 #endif
+#ifndef MCCONF_FOC_LC_HFI_INVERT
+#define MCCONF_FOC_LC_HFI_INVERT		false // Turn the magnetic pole decision by 180 degrees
+#endif
+#ifndef MCCONF_FOC_LC_HFI_CROSS_0
+#define MCCONF_FOC_LC_HFI_CROSS_0		0.0 // Percent of the carrier current that crosses the carrier at the load current, the part that grows with the q current
+#endif
+#ifndef MCCONF_FOC_LC_HFI_CROSS_1
+#define MCCONF_FOC_LC_HFI_CROSS_1		0.0 // The part that grows with the square of the q current
+#endif
+#ifndef MCCONF_FOC_LC_HFI_SLOT
+#define MCCONF_FOC_LC_HFI_SLOT			0.0 // Percent that the slots of the stator add to it without load
+#endif
+#ifndef MCCONF_FOC_LC_HFI_LOAD
+#define MCCONF_FOC_LC_HFI_LOAD			0.0 // Largest current of the calibration under load
+#endif
+#ifndef MCCONF_FOC_LC_HFI_BIAS
+#define MCCONF_FOC_LC_HFI_BIAS			0.0 // d current in percent of the q current
+#endif
+#ifndef MCCONF_FOC_LC_HFI_FLOOR
+#define MCCONF_FOC_LC_HFI_FLOOR		0.0 // Least d current in percent of the load current
+#endif
+#ifndef MCCONF_FOC_LC_HFI_CURRENT
+#define MCCONF_FOC_LC_HFI_CURRENT		0.0 // Calibration current, zero without a calibration
+#endif
+#ifndef MCCONF_FOC_FLUX_LQ
+// The stock measurement gives about 90 percent of the unsaturated Lq
+#define MCCONF_FOC_FLUX_LQ				111.0 // Unsaturated Lq in percent of the detected Lq
+#endif
+#ifndef MCCONF_FOC_FLUX_DROP
+#define MCCONF_FOC_FLUX_DROP			0.0 // Fall of Lq of the saturated flux observer, 0 is off
+#endif
 #ifndef MCCONF_FOC_OFFSETS_CAL_MODE
 #define MCCONF_FOC_OFFSETS_CAL_MODE		1 // Offset calibration mode
 #endif
@@ -604,12 +568,6 @@
 #endif
 #ifndef MCCONF_M_DRV8301_OC_ADJ
 #define MCCONF_M_DRV8301_OC_ADJ			16 // DRV8301 over current protection threshold
-#endif
-#ifndef MCCONF_M_BLDC_F_SW_MIN
-#define MCCONF_M_BLDC_F_SW_MIN			3000 // Minimum switching frequency in bldc mode
-#endif
-#ifndef MCCONF_M_BLDC_F_SW_MAX
-#define MCCONF_M_BLDC_F_SW_MAX			35000 // Maximum switching frequency in bldc mode
 #endif
 #ifndef MCCONF_M_DC_F_SW
 #define MCCONF_M_DC_F_SW				25000 // Switching frequency in dc mode

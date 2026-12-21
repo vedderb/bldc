@@ -70,4 +70,15 @@ static inline encoder_type_t encoder_is_configured(void) {
 	return m_encoder_type_now;
 }
 
+/**
+ * The same as encoder_index_found, without a call for the encoders that have no index.
+ */
+static inline bool encoder_index_found_fast(void) {
+	if (m_encoder_type_now != ENCODER_TYPE_ABI && m_encoder_type_now != ENCODER_TYPE_PWM_ABI) {
+		return true;
+	}
+
+	return encoder_index_found();
+}
+
 #endif /* ENCODER_ENCODER_H_ */

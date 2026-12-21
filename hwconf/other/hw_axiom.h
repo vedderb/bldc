@@ -144,7 +144,7 @@
 #define MCCONF_MAX_CURRENT_UNBALANCE_RATE	0.3		// Fault if more than 30% of the time the motor is unbalanced
 
 // Input voltage
-#define GET_INPUT_VOLTAGE()				((V_REG / 4095.0) * (float)ADC_Value[ADC_IND_VIN_SENS] * (HVDC_TRANSFER_FUNCTION))
+#define GET_INPUT_VOLTAGE()				((float)ADC_Value[ADC_IND_VIN_SENS] * ((V_REG / 4095.0) * (HVDC_TRANSFER_FUNCTION)))
 
 //Input current
 #define GET_INPUT_CURRENT()				hw_axiom_read_input_current()
@@ -177,7 +177,7 @@
 #define NTC_TEMP_MOTOR(beta)			25.0
 #endif
 // Voltage on ADC channel
-#define ADC_VOLTS(ch)					((float)ADC_Value[ch] / 4096.0 * V_REG)
+#define ADC_VOLTS(ch)					((float)ADC_Value[ch] * (V_REG / 4096.0))
 
 // Sin/Cos Encoder signals
 #define ENCODER_SIN_VOLTS				ADC_VOLTS(ADC_IND_EXT)
@@ -191,18 +191,6 @@
 #endif
 
 #define ANGLE_TO_DAC_VALUE(angle)		( angle * 512.0 + 0x800 )//angle between -pi to pi
-
-// Double samples in beginning and end for positive current measurement.
-// Useful when the shunt sense traces have noise that causes offset.
-#ifndef CURR1_DOUBLE_SAMPLE
-#define CURR1_DOUBLE_SAMPLE		0
-#endif
-#ifndef CURR2_DOUBLE_SAMPLE
-#define CURR2_DOUBLE_SAMPLE		0
-#endif
-#ifndef CURR3_DOUBLE_SAMPLE
-#define CURR3_DOUBLE_SAMPLE		0
-#endif
 
 // COMM-port ADC GPIOs
 #define HW_ADC_EXT_GPIO			GPIOC

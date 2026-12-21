@@ -31,6 +31,7 @@ void mc_interface_select_motor_thread(int motor);
 int mc_interface_get_motor_thread(void);
 const volatile mc_configuration* mc_interface_get_configuration(void);
 void mc_interface_set_configuration(mc_configuration *configuration);
+void mc_interface_sanitize_configuration(mc_configuration *conf);
 unsigned mc_interface_calc_crc(mc_configuration* conf, bool is_motor_2);
 bool mc_interface_dccal_done(void);
 void mc_interface_set_pwm_callback(void (*p_func)(void));
@@ -78,7 +79,6 @@ float mc_interface_get_tot_current_in_filtered(void);
 float mc_interface_get_input_voltage_filtered(void);
 int mc_interface_get_tachometer_value(bool reset);
 int mc_interface_get_tachometer_abs_value(bool reset);
-float mc_interface_get_last_inj_adc_isr_duration(void);
 float mc_interface_read_reset_avg_motor_current(void);
 float mc_interface_read_reset_avg_input_current(void);
 float mc_interface_read_reset_avg_id(void);
@@ -88,7 +88,6 @@ float mc_interface_read_reset_avg_vq(void);
 float mc_interface_get_pid_pos_set(void);
 float mc_interface_get_pid_pos_now(void);
 void mc_interface_update_pid_pos_offset(float angle_now, bool store);
-float mc_interface_get_last_sample_adc_isr_duration(void);
 void mc_interface_sample_print_data(debug_sampling_mode mode, uint16_t len, uint8_t decimation, bool raw, 
 		void(*reply_func)(unsigned char *data, unsigned int len));
 float mc_interface_temp_fet_filtered(void);
@@ -135,9 +134,7 @@ void mc_interface_set_fault_info(const char *str, int argn, float arg0, float ar
 void mc_interface_fault_stop(mc_fault_code fault, bool is_second_motor, bool is_isr);
 int mc_interface_try_input(void);
 void mc_interface_mc_timer_isr(bool is_second_motor, float dt);
-
-// Interrupt handlers
-void mc_interface_adc_inj_int_handler(void);
+void mc_interface_mc_timer_isr_foc(bool is_second_motor, float dt, float input_voltage);
 
 // External variables
 extern volatile uint16_t ADC_Value[];

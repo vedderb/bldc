@@ -23,6 +23,9 @@
 #include <stdint.h>
 #include "stm32f4xx_conf.h"
 
+// Counts of the timer in a second
+#define TIMER_HZ					1.4e7
+
 void timer_init(void);
 static inline uint32_t timer_time_now(void) {
 	return TIM5->CNT;

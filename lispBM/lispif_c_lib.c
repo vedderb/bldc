@@ -32,6 +32,7 @@
 #include "eval_bc.h"
 #include "extensions/lbm_dyn_lib.h"
 #include "utils.h"
+#include "foc_raw.h" // Types of the raw drive in vesc_c_if.h
 #include "c_libs/vesc_c_if.h"
 #include "worker.h"
 #include "app.h"
@@ -483,8 +484,6 @@ static float lib_get_cfg_float(CFG_PARAM p) {
 		case CFG_PARAM_l_min_erpm: res = mcconf->l_min_erpm; break;
 		case CFG_PARAM_l_max_erpm: res = mcconf->l_max_erpm; break;
 		case CFG_PARAM_l_erpm_start: res = mcconf->l_erpm_start; break;
-		case CFG_PARAM_l_max_erpm_fbrake: res = mcconf->l_max_erpm_fbrake; break;
-		case CFG_PARAM_l_max_erpm_fbrake_cc: res = mcconf->l_max_erpm_fbrake_cc; break;
 		case CFG_PARAM_l_min_vin: res = mcconf->l_min_vin; break;
 		case CFG_PARAM_l_max_vin: res = mcconf->l_max_vin; break;
 		case CFG_PARAM_l_battery_cut_start: res = mcconf->l_battery_cut_start; break;
@@ -570,8 +569,6 @@ static bool lib_set_cfg_float(CFG_PARAM p, float value) {
 		case CFG_PARAM_l_min_erpm: mcconf->l_min_erpm = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_max_erpm: mcconf->l_max_erpm = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_erpm_start: mcconf->l_erpm_start = value; changed_mc = 1; res = true; break;
-		case CFG_PARAM_l_max_erpm_fbrake: mcconf->l_max_erpm_fbrake = value; changed_mc = 1; res = true; break;
-		case CFG_PARAM_l_max_erpm_fbrake_cc: mcconf->l_max_erpm_fbrake_cc = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_min_vin: mcconf->l_min_vin = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_max_vin: mcconf->l_max_vin = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_battery_cut_start: mcconf->l_battery_cut_start = value; changed_mc = 1; res = true; break;
@@ -1127,6 +1124,13 @@ lbm_value ext_load_native_lib(lbm_value *args, lbm_uint argn) {
 		cif.cif.mc_isr_motor = mcpwm_foc_isr_motor;
 		cif.cif.foc_get_vd_raw = mcpwm_foc_get_vd_raw;
 		cif.cif.foc_get_vq_raw = mcpwm_foc_get_vq_raw;
+#ifdef HFI_SAT_FOC
+		cif.cif.foc_raw_info = foc_raw_info;
+		cif.cif.foc_raw_start = foc_raw_start;
+		cif.cif.foc_raw_set = foc_raw_set;
+		cif.cif.foc_raw_state = foc_raw_state;
+		cif.cif.foc_raw_stop = foc_raw_stop;
+#endif
 
 		lib_init_done = true;
 	}

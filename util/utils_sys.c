@@ -94,6 +94,54 @@ uint8_t utils_second_motor_id(void) {
 #endif
 }
 
+// The vote of utils_read_hall_hw for any pins, one pad at a time
+static __attribute__((noinline, cold, noipa)) int read_hall_slow(bool is_second_motor, int extra) {
+	int total = 1 + 2 * extra;
+	if (total < 1) {
+		total = 1;
+	}
+	const int tres = total / 2;
+	int h1 = 0, h2 = 0, h3 = 0;
+#ifdef HW_HAS_DUAL_MOTORS
+	if (is_second_motor) {
+		do {
+			h1 += READ_HALL1_2();
+			h2 += READ_HALL2_2();
+			h3 += READ_HALL3_2();
+		} while (--total);
+		return (h1 > tres) | ((h2 > tres) << 1) | ((h3 > tres) << 2);
+	}
+#else
+	(void)is_second_motor;
+#endif
+	do {
+		h1 += READ_HALL1();
+		h2 += READ_HALL2();
+		h3 += READ_HALL3();
+	} while (--total);
+	return (h1 > tres) | ((h2 > tres) << 1) | ((h3 > tres) << 2);
+}
+
+// The same vote with one port read per sample, for three pins on one port within five bits. A
+// multiply copies each read to bits 4, 14 and 24, where a mask keeps one pin each as a counter.
+static inline __attribute__((always_inline)) int read_hall_port(stm32_gpio_t *port,
+		uint32_t p1, uint32_t p2, uint32_t p3, int extra) {
+	const uint32_t lo = p1 < p2 ? (p1 < p3 ? p1 : p3) : (p2 < p3 ? p2 : p3);
+	const uint32_t pins = (1u << (p1 - lo)) | (1u << (p2 - lo)) | (1u << (p3 - lo));
+	const uint32_t spread = (1u << (4u - (p1 - lo))) | (1u << (14u - (p2 - lo))) | (1u << (24u - (p3 - lo)));
+	const uint32_t counters = (1u << 4) | (1u << 14) | (1u << 24);
+	uint32_t acc = (((palReadPort(port) >> lo) & pins) * spread) & counters;
+	for (int i = 0; i < extra; i++) {
+		acc += (((palReadPort(port) >> lo) & pins) * spread) & counters;
+		acc += (((palReadPort(port) >> lo) & pins) * spread) & counters;
+	}
+	const int h1 = (acc >> 4) & 0x3ff, h2 = (acc >> 14) & 0x3ff, h3 = acc >> 24;
+	return (h1 > extra) | ((h2 > extra) << 1) | ((h3 > extra) << 2);
+}
+
+#define HALL_ONE_PORT(g1, g2, g3, p1, p2, p3) ((g1) == (g2) && (g1) == (g3) && \
+		(p1) - (p2) + 4u <= 8u && (p1) - (p3) + 4u <= 8u && (p2) - (p3) + 4u <= 8u)
+
 /**
  * Read hall sensors
  *
@@ -107,27 +155,31 @@ uint8_t utils_second_motor_id(void) {
  * @return
  * The state of the three hall sensors.
  */
-int utils_read_hall_hw(bool is_second_motor, int samples) {
-	samples = 1 + 2 * samples;
-
-	int h1 = 0, h2 = 0, h3 = 0;
-	int tres = samples / 2;
-
-	if (is_second_motor) {
-		while (samples--) {
-			h1 += READ_HALL1_2();
-			h2 += READ_HALL2_2();
-			h3 += READ_HALL3_2();
-		}
-	} else {
-		while (samples--) {
-			h1 += READ_HALL1();
-			h2 += READ_HALL2();
-			h3 += READ_HALL3();
-		}
+FOC_ICODERAM int utils_read_hall_hw(bool is_second_motor, int samples) {
+	// The counters hold 255 reads
+	if (__builtin_expect((unsigned)samples > 99u, 0)) {
+		return read_hall_slow(is_second_motor, samples);
 	}
-
-	return (h1 > tres) | ((h2 > tres) << 1) | ((h3 > tres) << 2);
+#ifdef HW_HAS_DUAL_MOTORS
+	if (is_second_motor) {
+#if defined(HW_HALL_ENC_GPIO4) && defined(HW_HALL_ENC_GPIO5) && defined(HW_HALL_ENC_GPIO6)
+		if (HALL_ONE_PORT(HW_HALL_ENC_GPIO4, HW_HALL_ENC_GPIO5, HW_HALL_ENC_GPIO6,
+				HW_HALL_ENC_PIN4, HW_HALL_ENC_PIN5, HW_HALL_ENC_PIN6)) {
+			return read_hall_port(HW_HALL_ENC_GPIO4, HW_HALL_ENC_PIN4, HW_HALL_ENC_PIN5, HW_HALL_ENC_PIN6, samples);
+		}
+#endif
+		return read_hall_slow(true, samples);
+	}
+#else
+	(void)is_second_motor;
+#endif
+#if defined(HW_HALL_ENC_GPIO1) && defined(HW_HALL_ENC_GPIO2) && defined(HW_HALL_ENC_GPIO3)
+	if (HALL_ONE_PORT(HW_HALL_ENC_GPIO1, HW_HALL_ENC_GPIO2, HW_HALL_ENC_GPIO3,
+			HW_HALL_ENC_PIN1, HW_HALL_ENC_PIN2, HW_HALL_ENC_PIN3)) {
+		return read_hall_port(HW_HALL_ENC_GPIO1, HW_HALL_ENC_PIN1, HW_HALL_ENC_PIN2, HW_HALL_ENC_PIN3, samples);
+	}
+#endif
+	return read_hall_slow(false, samples);
 }
 
 const char* utils_hw_type_to_string(HW_TYPE hw) {

@@ -216,6 +216,30 @@ void utils_fast_sincos(float angle, float *sin, float *cos) {
 	*cos = utils_fast_sin_parabola(angle);
 }
 
+// Out-of-line copies of the inline functions above, for code that runs
+// rarely and is built for size.
+#define UTILS_COLD __attribute__((optimize("Os")))
+
+UTILS_COLD void utils_fast_sincos_call(float angle, float *sin, float *cos) {
+	utils_fast_sincos_better(angle, sin, cos);
+}
+
+UTILS_COLD float utils_fast_atan2_call(float y, float x) {
+	return utils_fast_atan2(y, x);
+}
+
+UTILS_COLD void utils_norm_angle_rad_call(float *angle) {
+	utils_norm_angle_rad(angle);
+}
+
+UTILS_COLD float utils_angle_difference_rad_call(float angle1, float angle2) {
+	return utils_angle_difference_rad(angle1, angle2);
+}
+
+UTILS_COLD bool utils_saturate_vector_2d_call(float *x, float *y, float max) {
+	return utils_saturate_vector_2d(x, y, max);
+}
+
 /**
  * Create string representation of the binary content of a byte
  *
@@ -305,104 +329,64 @@ uint32_t utils_crc32c(uint8_t *data, uint32_t len) {
 	return ~crc;
 }
 
-// Yes, this is only the average...
-void utils_fft32_bin0(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-
-	for (int i = 0;i < 32;i++) {
-		*real += real_in[i];
+// HFI uses the DC term and the first two harmonics of 8, 16 or 32 samples.
+static __attribute__((noinline)) void fft_dc(const float *input, float *real, float *imag, int n) {
+	float sum = 0.0f;
+	for (int i = 0;i < n;i++) {
+		sum += input[i];
 	}
+	*real = sum / (float)n;
+	*imag = 0.0f;
+}
 
-	*real /= 32.0;
+// The second harmonic takes twice the stride through the same table.
+static void fft_bin(const float *input, float *real, float *imag, int n, unsigned int stride) {
+	float re = 0.0f;
+	float im = 0.0f;
+	for (int i = 0;i < n;i++) {
+		unsigned int k = (i * stride) & 31;
+		re += input[i] * utils_tab_cos_32_1[k];
+		im -= input[i] * utils_tab_sin_32_1[k];
+	}
+	float scale = 1.0f / (float)n;
+	*real = re * scale;
+	*imag = im * scale;
+}
+
+void utils_fft32_bin0(float *real_in, float *real, float *imag) {
+	fft_dc(real_in, real, imag, 32);
 }
 
 void utils_fft32_bin1(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-	for (int i = 0;i < 32;i++) {
-		*real += real_in[i] * utils_tab_cos_32_1[i];
-		*imag -= real_in[i] * utils_tab_sin_32_1[i];
-	}
-	*real /= 32.0;
-	*imag /= 32.0;
+	fft_bin(real_in, real, imag, 32, 1);
 }
 
 void utils_fft32_bin2(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-	for (int i = 0;i < 32;i++) {
-		*real += real_in[i] * utils_tab_cos_32_2[i];
-		*imag -= real_in[i] * utils_tab_sin_32_2[i];
-	}
-	*real /= 32.0;
-	*imag /= 32.0;
+	fft_bin(real_in, real, imag, 32, 2);
 }
 
 void utils_fft16_bin0(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-
-	for (int i = 0;i < 16;i++) {
-		*real += real_in[i];
-	}
-
-	*real /= 16.0;
+	fft_dc(real_in, real, imag, 16);
 }
 
 void utils_fft16_bin1(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-	for (int i = 0;i < 16;i++) {
-		*real += real_in[i] * utils_tab_cos_32_1[2 * i];
-		*imag -= real_in[i] * utils_tab_sin_32_1[2 * i];
-	}
-	*real /= 16.0;
-	*imag /= 16.0;
+	fft_bin(real_in, real, imag, 16, 2);
 }
 
 void utils_fft16_bin2(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-	for (int i = 0;i < 16;i++) {
-		*real += real_in[i] * utils_tab_cos_32_2[2 * i];
-		*imag -= real_in[i] * utils_tab_sin_32_2[2 * i];
-	}
-	*real /= 16.0;
-	*imag /= 16.0;
+	fft_bin(real_in, real, imag, 16, 4);
 }
 
 void utils_fft8_bin0(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-
-	for (int i = 0;i < 8;i++) {
-		*real += real_in[i];
-	}
-
-	*real /= 8.0;
+	fft_dc(real_in, real, imag, 8);
 }
 
 void utils_fft8_bin1(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-	for (int i = 0;i < 8;i++) {
-		*real += real_in[i] * utils_tab_cos_32_1[4 * i];
-		*imag -= real_in[i] * utils_tab_sin_32_1[4 * i];
-	}
-	*real /= 8.0;
-	*imag /= 8.0;
+	fft_bin(real_in, real, imag, 8, 4);
 }
 
 void utils_fft8_bin2(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-	for (int i = 0;i < 8;i++) {
-		*real += real_in[i] * utils_tab_cos_32_2[4 * i];
-		*imag -= real_in[i] * utils_tab_sin_32_2[4 * i];
-	}
-	*real /= 8.0;
-	*imag /= 8.0;
+	fft_bin(real_in, real, imag, 8, 8);
 }
 
 // A mapping of a samsung 30q cell for % remaining capacity vs. voltage from

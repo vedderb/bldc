@@ -4180,10 +4180,8 @@ The following selection of app and motor parameters can be read and set from Lis
 'bms-vmax-limit-end     ; VCell above which regen current is not allowed
 
 'motor-type             ; Motor Type
-                        ;    0: BLDC (6-step commutation)
                         ;    1: DC (DC motor on phase A and C)
                         ;    2: FOC (Field Oriented Control)
-                        ;    3: GPD (General Purpose Drive)
 'm-invert-direction     ; Invert motor direction, 0 or 1
 'm-out-aux-mode         ; AUX-pin output mode. Options:
                         ;    0:  OUT_AUX_MODE_OFF
@@ -4219,6 +4217,8 @@ The following selection of app and motor parameters can be read and set from Lis
                         ;    6: FOC_SENSOR_MODE_HFI_V3
                         ;    7: FOC_SENSOR_MODE_HFI_V4
                         ;    8: FOC_SENSOR_MODE_HFI_V5
+                        ;    9: FOC_SENSOR_MODE_ENCODER_AB
+                        ;   10: FOC_SENSOR_MODE_LC_HFI, sensorless in firmware without LC-HFI
 'foc-encoder-offset     ; Encoder zero and motor zero offset (FW 6.06+)
 'foc-encoder-inverted   ; Encoder vs motor direction inverted (FW 6.06+)
 'foc-encoder-ratio      ; Ratio between electrical and encoder turns (FW 6.06+)
@@ -4269,6 +4269,7 @@ The following selection of app and motor parameters can be read and set from Lis
                         ;    4 : FOC_OBSERVER_MXV
                         ;    5 : FOC_OBSERVER_MXV_LAMBDA_COMP
                         ;    6 : FOC_OBSERVER_MXV_LAMBDA_COMP
+                        ;    7 : FOC_OBSERVER_SATURATED_FLUX, the default observer in firmware without it
 'foc-mtpa-mode          ; Maximum Torque per Amp (MTPA) Mode (FW 6.06)
                         ;    0 : MTPA_MODE_OFF
                         ;    1 : MTPA_MODE_IQ_MEASURED

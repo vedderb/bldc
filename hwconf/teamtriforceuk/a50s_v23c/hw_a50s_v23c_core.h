@@ -96,7 +96,7 @@
 //#define GET_CURRENT2()		(float)(ADC_Value[ADC_IND_CURR2])
 
 // Input voltage
-#define GET_INPUT_VOLTAGE()			((V_REG / 4095.0) * (float)ADC_Value[ADC_IND_VIN_SENS] * ((VIN_R1 + VIN_R2) / VIN_R2))
+#define GET_INPUT_VOLTAGE()			((float)ADC_Value[ADC_IND_VIN_SENS] * ((V_REG / 4095.0) * ((VIN_R1 + VIN_R2) / VIN_R2)))
 
 // NTC Termistors
 #define NTC_RES(adc_val)			((4095.0 * 10000.0) / adc_val - 10000.0)
@@ -106,7 +106,7 @@
 #define NTC_TEMP_MOTOR(beta)		(1.0 / ((logf(NTC_RES_MOTOR(ADC_Value[ADC_IND_TEMP_MOTOR]) / 10000.0) / beta) + (1.0 / 298.15)) - 273.15)
 
 // Voltage on ADC channel
-#define ADC_VOLTS(ch)				((float)ADC_Value[ch] / 4096.0 * V_REG)
+#define ADC_VOLTS(ch)				((float)ADC_Value[ch] * (V_REG / 4096.0))
 
 // LEDs
 #define LED_GREEN_GPIO				GPIOB
@@ -248,14 +248,6 @@
 #endif
 #ifndef MCCONF_L_IN_CURRENT_MIN
 #define MCCONF_L_IN_CURRENT_MIN		-30.0	// Input current limit in Amperes (Lower)
-#endif
-
-// Defaults for BLDC
-#ifndef MCCONF_M_BLDC_F_SW_MIN
-#define MCCONF_M_BLDC_F_SW_MIN			10000 // Minimum switching frequency in bldc mode
-#endif
-#ifndef MCCONF_SL_MIN_ERPM_CYCLE_INT_LIMIT
-#define MCCONF_SL_MIN_ERPM_CYCLE_INT_LIMIT	4000.0	// Minimum RPM to calculate the BEMF coupling from
 #endif
 
 // Don't call on boot, cal during motor config instead.

@@ -62,7 +62,7 @@ typedef struct{
 }virtual_motor_t;
 
 // Not static so that virtual_motor_is_connected can be inlined
-volatile bool virtual_motor_connected = false; //true => connected; false => disconnected;
+FOC_CCMRAM volatile bool virtual_motor_connected; //true => connected; false => disconnected;
 
 static volatile virtual_motor_t virtual_motor;
 static volatile float m_curr0_offset_backup;

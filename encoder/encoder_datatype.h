@@ -187,18 +187,20 @@ typedef struct {
 
 typedef struct {
 	uint32_t refresh_rate_hz;
-	// The gain is 1/amplutide. The reason it is stored like that
-	// is to avoid two divisions when reading the encoder.
-	float s_gain;
-	float c_gain;
-	float s_offset;
-	float c_offset;
-	float filter_constant;
-	float phase_correction; //phase angle correction (in deg) when encoder outputs sin(anle)/cos(angle+pase_correction)
-	float sph; // sin of the phase_correction angle
-	float cph; // cos of the phase_correction angle
-	float ratio;
-	float delay_comp_sign;
+	// Gains of the filter step from the ADC counts: fc * V_REG / 4096 / amplitude,
+	// fc * offset / amplitude and 1 - fc, with fc the filter constant.
+	float s_adc_gain;
+	float c_adc_gain;
+	float s_ofs_gain;
+	float c_ofs_gain;
+	float one_minus_fc;
+	// The phase correction is for an encoder that gives sin(angle) and cos(angle + phase_correction).
+	// These are stored instead of the angle to avoid a division when reading the encoder.
+	float cph_inv; // 1 / cos(phase_correction)
+	float tph; // tan(phase_correction)
+	// Degrees that the filter lags behind per rad/s of speed and timer tick between two reads.
+	// The sign is that of the encoder direction.
+	float delay_comp_tick;
 
 	ENCSINCOS_state state;
 } ENCSINCOS_config_t;
