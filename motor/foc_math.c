@@ -18,9 +18,7 @@
  */
 
 #include "foc_math.h"
-#ifdef HFI_SAT_FOC
 #include "hfi_saturation.h"
-#endif
 #include "ema.h"
 #include "utils_math.h"
 #include "utils_sys.h"
@@ -46,10 +44,8 @@ void foc_consts_init(void) {
 #define SPEED_FASTER_CUTOFF_HZ		500.0
 
 // These PID controllers run in the PID thread, outside the ADC interrupt.
-#ifdef HFI_SAT_FOC
 #pragma GCC push_options
 #pragma GCC optimize ("Os")
-#endif
 
 void foc_run_pid_control_pos(bool index_found, float dt, motor_all_state_t *motor) {
 	mc_configuration *conf_now = motor->m_conf;
@@ -247,9 +243,7 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 	motor->m_iq_set = output * conf_now->lo_current_max;
 }
 
-#ifdef HFI_SAT_FOC
 #pragma GCC pop_options
-#endif
 
 
 // Single-turn angle difference keeping +pi exact. Operands lie in [-pi, 2*pi], so
@@ -559,12 +553,10 @@ FOC_ICODERAM foc_vec2_t foc_svm_apply_and_limit(float alpha, float beta,
 	return out;
 }
 
-#ifdef FOC_FLUX_OBSERVER
 void foc_observer_update_legacy_call(float v_alpha, float v_beta, float i_alpha, float i_beta,
 		float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
 	foc_observer_update_legacy(v_alpha, v_beta, i_alpha, i_beta, dt, state, phase, motor);
 }
-#endif
 
 // In flash: mutually exclusive with 1-DOF control (p_fw_enabled is false when 1-DOF is active).
 void foc_run_fw(motor_all_state_t *motor, float dt) {
@@ -671,19 +663,15 @@ float foc_overmod_radius(float fund, float max_duty) {
 	return 0.5 * (lo + hi);
 }
 
-#ifdef HFI_SAT_FOC
 #pragma GCC push_options
 #pragma GCC optimize ("Os")
-#endif
 
 // The values that follow foc_overmod_factor and l_max_duty, which can change without a reconfiguration
 void foc_precalc_duty(motor_all_state_t *motor) {
 	const mc_configuration *conf_now = motor->m_conf;
 	const float overmod = fminf(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL);
 	motor->p_overmod_radius = foc_overmod_radius(overmod, conf_now->l_max_duty);
-#ifdef HFI_SAT_FOC
 	motor->p_overmod_radius_inv = 1.0f / motor->p_overmod_radius;
-#endif
 	motor->p_duty_norm = TWO_BY_SQRT3 / overmod;
 	motor->p_1dof_radius = foc_overmod_radius(conf_now->foc_overmod_factor, conf_now->l_max_duty);
 }
@@ -730,13 +718,11 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	motor->p_alpha_v_bus = ema_alpha(V_BUS_CUTOFF_HZ, motor->p_dt);
 	motor->p_alpha_mod_q = ema_alpha(MOD_Q_CUTOFF_HZ, motor->p_dt);
 	motor->p_alpha_speed_fast = ema_alpha(SPEED_FAST_CUTOFF_HZ, motor->p_dt);
-#ifdef HFI_SAT_FOC
 	// Limit delay through a rapid braking reversal. The previous
 	// direction can persist in the speed estimate after zero speed.
 	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI) {
 		motor->p_alpha_speed_fast = ema_alpha_tau(HFI_SAT_SPEED_TAU, motor->p_dt);
 	}
-#endif
 	motor->p_alpha_speed_faster = ema_alpha(SPEED_FASTER_CUTOFF_HZ, motor->p_dt);
 
 	// The values below replace divisions and other calculations in the interrupt. A division
@@ -775,9 +761,7 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	motor->p_fw_ramp_rate = conf_now->foc_fw_current_max / conf_now->foc_fw_ramp_time;
 
 	foc_precalc_live_values(motor);
-#ifdef FOC_FLUX_OBSERVER
 	foc_flux_configure(motor);
-#endif
 }
 
 /**
@@ -814,14 +798,12 @@ void foc_precalc_live_values(motor_all_state_t *motor) {
 	motor->p_cc_l_inv = (conf_now->foc_sat_comp_mode & SAT_COMP_CC_KP) && conf_now->foc_motor_l > 1e-9 &&
 			motor->p_ld > 1e-9 ? 1.0 / conf_now->foc_motor_l : 0.0;
 	motor->p_flux_linkage_inv = 1.0 / conf_now->foc_motor_flux_linkage;
-#ifdef FOC_FLUX_OBSERVER
 	// A pickup angle error projects part of the magnet voltage onto d.
 	// Allow for 20% of the EMF at the configured drive current.
 	float inv_current = 1.f / MAX(1.f, conf_now->l_current_max);
 	motor->p_flux_current_inv = inv_current;
 	motor->p_flux_kp_per_rad = .20f * conf_now->foc_motor_flux_linkage * inv_current;
 	foc_flux_follow_pm(&motor->m_flux, motor);
-#endif
 	const float l_diff = motor->p_lq - motor->p_ld;
 	motor->p_1dof_mtpv_k = fabsf(l_diff) > 1e-9 ? l_diff * motor->p_flux_linkage_inv / motor->p_lq : 0.0;
 	const float overmod_1dof = fmaxf(conf_now->foc_overmod_factor, 1.0f);
@@ -903,6 +885,4 @@ void foc_precalc_svm(motor_all_state_t *motor, uint32_t top) {
 	motor->p_svm_t_max = (float)top * (1.0 - (1.0 - conf_now->l_max_duty) * 0.5);
 }
 
-#ifdef HFI_SAT_FOC
 #pragma GCC pop_options
-#endif

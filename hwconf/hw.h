@@ -43,15 +43,6 @@
 #error "No hardware name set"
 #endif
 
-// LC-HFI (load calibrated high frequency injection), its calibrations and the
-// saturated flux observer. With two shunts the third current is derived.
-#ifndef HFI_SAT_FOC
-#define HFI_SAT_FOC
-#endif
-#ifndef FOC_FLUX_OBSERVER
-#define FOC_FLUX_OBSERVER
-#endif
-
 #ifndef FW_NAME
 #ifdef DISABLE_HW_LIMITS
 #define FW_NAME "no_hw_limits"

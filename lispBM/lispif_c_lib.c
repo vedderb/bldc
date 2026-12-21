@@ -1124,13 +1124,11 @@ lbm_value ext_load_native_lib(lbm_value *args, lbm_uint argn) {
 		cif.cif.mc_isr_motor = mcpwm_foc_isr_motor;
 		cif.cif.foc_get_vd_raw = mcpwm_foc_get_vd_raw;
 		cif.cif.foc_get_vq_raw = mcpwm_foc_get_vq_raw;
-#ifdef HFI_SAT_FOC
 		cif.cif.foc_raw_info = foc_raw_info;
 		cif.cif.foc_raw_start = foc_raw_start;
 		cif.cif.foc_raw_set = foc_raw_set;
 		cif.cif.foc_raw_state = foc_raw_state;
 		cif.cif.foc_raw_stop = foc_raw_stop;
-#endif
 
 		lib_init_done = true;
 	}

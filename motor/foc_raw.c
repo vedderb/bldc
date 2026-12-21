@@ -10,8 +10,6 @@
 #include "stm32f4xx_conf.h"
 #include <string.h>
 
-#ifdef HFI_SAT_FOC
-
 typedef struct {
 	uint32_t v[3];
 } compare_t;
@@ -359,5 +357,3 @@ void foc_raw_stop(void) {
 	utils_sys_unlock_cnt();
 	foc_raw_state();
 }
-
-#endif

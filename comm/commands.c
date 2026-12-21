@@ -54,9 +54,7 @@
 #include "main.h"
 #include "conf_custom.h"
 #include "comm_usb.h"
-#ifdef HFI_SAT_FOC
 #include "hfi_foc.h"
-#endif
 
 #include <math.h>
 #include <string.h>
@@ -562,7 +560,6 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			}
 
 			commands_apply_mcconf_hw_limits(mcconf);
-#ifdef HFI_SAT_FOC
 			// An unusable HFI setup would leave a motor that does not start.
 			if (!hfi_foc_config_ok(mcconf, FAC_CURRENT)) {
 				commands_printf("Not written: LC-HFI needs FOC, V0 sampling at 20 to %d kHz, "
@@ -590,9 +587,6 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 				mempools_free_mcconf(mcconf);
 				break;
 			}
-#else
-			conf_general_store_mc_configuration(mcconf, mc_interface_get_motor_thread() == 2);
-#endif
 			mc_interface_set_configuration(mcconf);
 			chThdSleepMilliseconds(200);
 

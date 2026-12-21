@@ -5,8 +5,6 @@
 #include "hfi_math.h"
 #include <string.h>
 
-#ifdef HFI_SAT_FOC
-
 static inline bool flux_active(const motor_all_state_t *m) {
 	return m->m_conf->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX;
 }
@@ -635,5 +633,3 @@ HFI_ICODE void hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc
 	m->m_hfi.observer_zero_time += h->cfg.dt;
 	h->transfer = h->locked && transfer_ready(h, m);
 }
-
-#endif

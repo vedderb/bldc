@@ -58,7 +58,7 @@
 bool conf_general_permanent_nrf_found = false;
 __attribute__((section(".ram4"))) volatile backup_data g_backup;
 
-#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
+#ifdef HW_HAS_DUAL_MOTORS
 // Cache only the rates in valid EEPROM records. A live timer change can
 // precede a save, so the running configuration is not authoritative here.
 static float stored_f_zv[2];
@@ -483,7 +483,7 @@ __attribute__((section(".text2"))) void conf_general_read_mc_configuration(mc_co
 	if (!is_ok) {
 		confgenerator_set_defaults_mcconf(conf);
 	}
-#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
+#ifdef HW_HAS_DUAL_MOTORS
 	stored_f_zv[is_motor_2] = is_ok ? conf->foc_f_zv : 0.f;
 #endif
 }
@@ -505,7 +505,7 @@ __attribute__((section(".text2"))) static bool write_mc_configuration(mc_configu
 		}
 	}
 
-#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
+#ifdef HW_HAS_DUAL_MOTORS
 	stored_f_zv[is_motor_2] = is_ok ? conf->foc_f_zv : 0.f;
 #endif
 	return is_ok;
@@ -532,7 +532,7 @@ __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_c
 	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
 			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
-#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
+#ifdef HW_HAS_DUAL_MOTORS
 	// Both motors share one PWM frequency. Mirror only that field in the
 	// saved record, never the other motor's temporary limits or overrides.
 	bool mirror = stored_f_zv[!is_motor_2] != conf->foc_f_zv;
@@ -1037,8 +1037,8 @@ release:
  * The fault code
  */
 // The .text2 sector has no room for this and the next function on
-// two-motor controllers with LC-HFI.
-#if !defined(HW_HAS_DUAL_MOTORS) || !defined(HFI_SAT_FOC)
+// two-motor controllers.
+#ifndef HW_HAS_DUAL_MOTORS
 __attribute__((section(".text2")))
 #endif
 int conf_general_autodetect_apply_sensors_foc(float current,
@@ -1215,7 +1215,7 @@ int conf_general_autodetect_apply_sensors_foc(float current,
 	return fault;
 }
 
-#if !defined(HW_HAS_DUAL_MOTORS) || !defined(HFI_SAT_FOC)
+#ifndef HW_HAS_DUAL_MOTORS
 __attribute__((section(".text2")))
 #endif
 void conf_general_calc_apply_foc_cc_kp_ki_gain(mc_configuration *mcconf, float tc) {
@@ -1248,11 +1248,9 @@ __attribute__((section(".text2"))) static int measure_r_l_imax(float current_min
 
 	const float res_old = mcconf->foc_motor_r;
 
-#ifdef HFI_SAT_FOC
 	// Leave room for the alignment transient. Only the R/L probe is
 	// capped here. The loss budget still sets the final drive current.
 	current_max = fminf(current_max, 0.35f * mcconf->l_abs_current_max);
-#endif
 	float i_last = fminf(current_start, current_max);
 	for (float i = current_start;i < current_max;i *= 1.5f) {
 		float res_tmp = 0.0;
@@ -1437,7 +1435,6 @@ static float flux_test_current(float max_current, float resistance) {
 	return fminf(0.4f * max_current, drop / resistance);
 }
 
-#ifdef HFI_SAT_FOC
 // A new R, L and flux measurement may describe a different motor.
 // Preserve other sensor and observer choices while dropping both fits.
 static void hfi_reset_profile(mc_configuration *c) {
@@ -1455,27 +1452,20 @@ static void hfi_reset_profile(mc_configuration *c) {
 	c->foc_lc_hfi_bias = MCCONF_FOC_LC_HFI_BIAS;
 	c->foc_lc_hfi_floor = MCCONF_FOC_LC_HFI_FLOOR;
 }
-#endif
 
 static void configure_detection(mc_configuration *mcconf) {
-#ifdef HFI_SAT_FOC
 	// Use an uncalibrated observer during detection. Retain the original
 	// profiles in mcconf_old until the electrical measurements succeed.
 	hfi_reset_profile(mcconf);
-#endif
 	mcconf->motor_type = MOTOR_TYPE_FOC;
 	mcconf->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
 	mcconf->foc_f_zv = 10000.0; // Lower f_zv => less dead-time distortion
 	mcconf->foc_current_kp = 0.0005;
-#ifdef HFI_SAT_FOC
 	// The 200 ms linear ramp integrates roughly 0.1 * Istart before the
 	// current moves. Allow the integrator to overcome one dead-time drop.
 	float start = fmaxf(1.1f * mcconf->cc_min_current, MCCONF_L_CURRENT_MAX / 50.f);
 	float drop = mc_interface_get_input_voltage_filtered() * mcconf->foc_f_zv * (HW_DEAD_TIME_NSEC * 1.0e-9f);
 	mcconf->foc_current_ki = fminf(66.f, fmaxf(3.f, 12.f * drop / start));
-#else
-	mcconf->foc_current_ki = 1.0;
-#endif
 	mcconf->l_current_max = MCCONF_L_CURRENT_MAX;
 	mcconf->l_current_min = MCCONF_L_CURRENT_MIN;
 	mcconf->l_abs_current_max = MCCONF_L_MAX_ABS_CURRENT;
@@ -1501,13 +1491,11 @@ static void apply_detection(mc_configuration *conf, float i_max, float r, float 
 	conf->foc_motor_l = l;
 	conf->foc_motor_ld_lq_diff = ld_lq_diff;
 	conf->foc_motor_flux_linkage = lambda;
-#ifdef HFI_SAT_FOC
 	hfi_reset_profile(conf);
 	// Leave a dead-time interval at either end of a centered pulse.
 	// Never raise a duty limit the user has already set.
 	conf->l_max_duty = fminf(conf->l_max_duty,
 			1.0f - 2.0f * conf->foc_f_zv * (HW_DEAD_TIME_NSEC * 1.0e-9f));
-#endif
 
 	if (mc_interface_temp_motor_filtered() > -10.0f) {
 		conf->foc_temp_comp_base_temp = mc_interface_temp_motor_filtered();

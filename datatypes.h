@@ -49,7 +49,7 @@ typedef enum {
 	FOC_SENSOR_MODE_HFI_V4,
 	FOC_SENSOR_MODE_HFI_V5,
 	FOC_SENSOR_MODE_ENCODER_AB,
-	FOC_SENSOR_MODE_LC_HFI // Replaced by sensorless without HFI_SAT_FOC
+	FOC_SENSOR_MODE_LC_HFI
 } mc_foc_sensor_mode;
 
 typedef enum {
@@ -114,7 +114,7 @@ typedef enum {
 	FOC_OBSERVER_MXLEMMING,
 	FOC_OBSERVER_ORTEGA_LAMBDA_COMP,
 	FOC_OBSERVER_MXLEMMING_LAMBDA_COMP,
-	FOC_OBSERVER_SATURATED_FLUX, // Replaced by the default observer without FOC_FLUX_OBSERVER
+	FOC_OBSERVER_SATURATED_FLUX,
 } mc_foc_observer_type;
 
 typedef enum {

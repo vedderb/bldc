@@ -399,20 +399,12 @@ void mc_interface_sanitize_configuration(mc_configuration *conf) {
 		conf->motor_type = MOTOR_TYPE_FOC;
 	}
 
-#ifdef HFI_SAT_FOC
 	const mc_foc_sensor_mode sensor_last = FOC_SENSOR_MODE_LC_HFI;
-#else
-	const mc_foc_sensor_mode sensor_last = FOC_SENSOR_MODE_ENCODER_AB;
-#endif
 	if (conf->foc_sensor_mode > sensor_last) {
 		conf->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
 	}
 
-#ifdef FOC_FLUX_OBSERVER
 	const mc_foc_observer_type observer_last = FOC_OBSERVER_SATURATED_FLUX;
-#else
-	const mc_foc_observer_type observer_last = FOC_OBSERVER_MXLEMMING_LAMBDA_COMP;
-#endif
 	if (conf->foc_observer_type > observer_last) {
 		// The flux observer reads the saturation compensation differently
 		conf->foc_observer_type = MCCONF_FOC_OBSERVER_TYPE;
@@ -2254,10 +2246,8 @@ void mc_interface_mc_timer_isr(bool is_second_motor, float dt) {
 }
 #endif
 
-#ifdef HFI_SAT_FOC
 #pragma GCC push_options
 #pragma GCC optimize ("Os")
-#endif
 
 /**
  * Update the override limits for a configuration based on MOSFET temperature etc.
@@ -3130,6 +3120,4 @@ unsigned mc_interface_calc_crc(mc_configuration* conf_in, bool is_motor_2) {
 	return crc_new;
 }
 
-#ifdef HFI_SAT_FOC
 #pragma GCC pop_options
-#endif

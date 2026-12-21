@@ -243,13 +243,8 @@ typedef struct {
 	void(*fft_bin1_func)(float*, float*, float*);
 	void(*fft_bin2_func)(float*, float*, float*);
 
-#ifndef HFI_SAT_FOC
-	float *buffer;
-	float *buffer_current;
-#else
 	float buffer[32];
 	float buffer_current[32];
-#endif
 	float sign_last_sample;
 	float cos_last, sin_last;
 	float prev_sample;
@@ -274,7 +269,6 @@ typedef struct {
 	float l_ib_last;
 } observer_state;
 
-#ifdef FOC_FLUX_OBSERVER
 typedef struct {
 	float ld, lq, leak, knee, cross, coupling, gain;
 	// From the coefficients, see publish in foc_flux.c
@@ -306,7 +300,6 @@ typedef struct {
 	float first_alpha, first_beta;
 	float r_bias, z_alpha, z_beta;
 } foc_flux_state_t;
-#endif
 
 #define MC_AUDIO_CHANNELS	4
 
@@ -431,9 +424,7 @@ typedef struct motor_all_state_s {
 	float m_phase_now_encoder_no_index;
 	float m_enc_ang_deg; // Encoder angle from this control loop iteration
 	observer_state m_observer_state;
-#ifdef FOC_FLUX_OBSERVER
 	foc_flux_state_t m_flux;
-#endif
 	foc_sat_state_t m_sat; // Updated every control cycle, see foc_sat_update
 	float m_pll_phase;
 	float m_pll_speed;
@@ -480,9 +471,7 @@ typedef struct motor_all_state_s {
 	int16_t m_ang_hall_int_prev;
 	int8_t m_tacho_step_last;
 	int8_t m_hfi_plot_en;
-#ifdef FOC_FLUX_OBSERVER
 	bool m_flux_controls_angle; // Cached foc_flux_controls_angle() in padding byte
-#endif
 
 	// Temperature-compensated parameters
 	float m_res_temp_comp;
@@ -496,9 +485,7 @@ typedef struct motor_all_state_s {
 	float p_inv_ld_lq_inv; // 1.0 / p_inv_ld_lq
 	float p_v2_v3_inv_avg_half; // (0.5/ld + 0.5/lq)
 	float p_overmod_radius; // Modulation request for the fundamental foc_overmod_factor, see foc_overmod_radius
-#ifdef HFI_SAT_FOC
 	float p_overmod_radius_inv; // 1.0 / p_overmod_radius
-#endif
 	float p_mtpa_gain; // 1.0 / (4.0 * foc_motor_ld_lq_diff) for MTPA, 0.0 without saliency
 #ifdef HW_HAS_PHASE_FILTERS
 	float p_v_alpha_ofs; // Pre-scaled phase-filter voltage offset (alpha)
@@ -553,10 +540,8 @@ typedef struct motor_all_state_s {
 	float p_sat_cross; // 1.0 / (4 * p_lq), for the drop of psi_d with iq
 	float p_cc_l_inv; // 1.0 / foc_motor_l with SAT_COMP_CC_KP, else 0
 	float p_flux_linkage_inv; // 1.0 / foc_motor_flux_linkage
-#ifdef FOC_FLUX_OBSERVER
 	float p_flux_current_inv; // Inverse drive current for the flux pickup gain
 	float p_flux_kp_per_rad; // Pickup gain per rad/s of electrical speed
-#endif
 	float p_current_max_abs; // max(|lo_current_max|, |lo_current_min|), updated at 1 kHz
 	float p_1dof_mtpv_k; // (p_lq - p_ld) / (foc_motor_flux_linkage * p_lq), 0 without saliency
 	float p_1dof_vfund_scale_inv; // 1 / (ONE_BY_SQRT3 * l_max_duty * MAX(foc_overmod_factor, 1.0))
@@ -581,7 +566,6 @@ bool foc_1dof_run(motor_all_state_t *motor, float v_lin);
 bool foc_1dof_enter(motor_all_state_t *motor, float dt, float v_lin);
 void foc_precalc_live_values(motor_all_state_t *motor);
 void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
-#ifdef FOC_FLUX_OBSERVER
 void foc_flux_configure(motor_all_state_t *motor);
 void foc_observer_update_legacy_call(float v_alpha, float v_beta, float i_alpha, float i_beta,
 		float dt, observer_state *state, float *phase, motor_all_state_t *motor);
@@ -625,8 +609,6 @@ static inline __attribute__((always_inline)) float foc_flux_lead(const motor_all
 	return lead;
 }
 
-#endif
-
 /**
  * Rotate the output voltage by the angle that the rotor turns until it is applied. That is
  * a small angle, which the series give more exactly than the sine and cosine of the whole
@@ -647,14 +629,12 @@ static inline __attribute__((always_inline)) void foc_rotate_lead(float lead, fl
 	*beta = c * b + s * a;
 }
 
-#ifdef FOC_FLUX_OBSERVER
 // Fundamental of the bridge drop as a fraction of the DC link. The
 // phase-current sign has a 4/pi fundamental, and modulation maps to
 // phase voltage with a factor of 2/3.
 static inline float foc_deadtime_fundamental(float dead) {
 	return (8.f / (3.f * (float)M_PI)) * dead;
 }
-#endif
 
 // The functions below are inlined as they are small and called from the FOC interrupt
 
@@ -663,13 +643,11 @@ static inline float foc_deadtime_fundamental(float dead) {
 // Coast and catch must subtract the same amount from the PI preload.
 static inline float foc_bemf(const mc_configuration *conf, float speed) {
 	float emf = speed * conf->foc_motor_flux_linkage;
-#ifdef HFI_SAT_FOC
 	if (conf->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI &&
 			conf->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
 		float x = fabsf(speed) * conf->foc_motor_l;
 		emf *= x / (x + conf->foc_motor_r);
 	}
-#endif
 	return emf;
 }
 
@@ -999,18 +977,9 @@ static inline __attribute__((always_inline)) void foc_sat_update(motor_all_state
 }
 
 // See http://cas.ensmp.fr/~praly/Telechargement/Journaux/2010-IEEE_TPEL-Lee-Hong-Nam-Ortega-Praly-Astolfi.pdf
-//
-// With the flux observer built in, the other observers are one function
-// that the flux observer is selected before. Without it they are part of
-// the control loop, which runs from RAM.
-#ifdef FOC_FLUX_OBSERVER
 static inline __attribute__((unused, always_inline))
 void foc_observer_update_legacy(float v_alpha, float v_beta,
 		float i_alpha, float i_beta, float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
-#else
-static inline __attribute__((always_inline)) void foc_observer_update(float v_alpha, float v_beta,
-		float i_alpha, float i_beta, float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
-#endif
 
 	mc_configuration *conf_now = motor->m_conf;
 
@@ -1056,9 +1025,7 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 	float x2 = state->x2;
 
 	switch (conf_now->foc_observer_type) {
-#ifdef FOC_FLUX_OBSERVER
 	case FOC_OBSERVER_SATURATED_FLUX:
-#endif
 	case FOC_OBSERVER_ORTEGA_ORIGINAL: {
 		float err = SQ(lambda) - (SQ(x1 - L_ia) + SQ(x2 - L_ib));
 
@@ -1168,17 +1135,14 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 	// The d flux each time would have a residual after transform from ab to dq. This can be used as an input to the flux estimator
 }
 
-#ifdef FOC_FLUX_OBSERVER
 static inline __attribute__((always_inline)) void foc_observer_update(float v_alpha, float v_beta,
 		float i_alpha, float i_beta, float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
 	const mc_configuration *conf_now = motor->m_conf;
 	if (conf_now->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
 		bool forced = motor->m_phase_observer_override || motor->m_cc_was_hfi;
-#ifdef HFI_SAT_FOC
 		// The open-loop timer runs in every sensor mode. Saturation
 		// HFI skips this call during injection and owns the handover.
 		forced = forced && conf_now->foc_sensor_mode != FOC_SENSOR_MODE_LC_HFI;
-#endif
 		if (phase && motor->m_flux.lq > 0.0f && motor->m_control_mode < CONTROL_MODE_HANDBRAKE && !forced) {
 			foc_flux_update(motor, state, phase, i_alpha, i_beta, dt);
 			return;
@@ -1192,7 +1156,6 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 	// The other observers are a call into flash, so that the slowest of them stays faster than it.
 	foc_observer_update_legacy_call(v_alpha, v_beta, i_alpha, i_beta, dt, state, phase, motor);
 }
-#endif
 
 static inline void foc_norm_rad_fast(float *angle) {
 	const foc_consts_t *fk = &g_foc_k;

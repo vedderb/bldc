@@ -6,11 +6,6 @@
 #include "foc_math.h"
 #include "hfi_saturation.h"
 
-// The HFI current loop and handover use the saturated flux observer.
-#if defined(HFI_SAT_FOC) && !defined(FOC_FLUX_OBSERVER)
-#error "HFI_SAT_FOC requires FOC_FLUX_OBSERVER"
-#endif
-
 // Only an immediate PWM restart can need extra undriven samples.
 #define HFI_COAST_TIME .005f
 
