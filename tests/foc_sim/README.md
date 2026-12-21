@@ -1,0 +1,118 @@
+# FOC simulator
+
+Runs the motor control code of the firmware on a computer, with a simulated board and motor. The files are
+compiled as they are, from `mcpwm_foc.c` to `mc_interface.c`. The timer and ADC interrupts run every half PWM
+period with the currents that the simulated ADC has sampled, and what they write to the timers switches the
+simulated bridge. The configuration is stored and loaded at boot, and the motor detection runs as it does on
+the board.
+
+All tests on all motors and both boards take less than a minute on a recent computer, so they can run after each
+change.
+
+## Use
+
+It needs make, awk and gcc or clang, on Linux or macOS.
+
+```sh
+cd tests/foc_sim
+make                 # ../../build/foc_sim/foc_sim_pronto and foc_sim_duet_xs60
+make -j8 test        # All tests on all motors, with both boards
+```
+
+There is one program for each board: the Pronto with phase shunts, and the Duet XS60 with low side shunts and
+two motors. Both motors of the Duet are the same, and the second one turns in the other direction.
+
+```sh
+foc_sim_pronto all                                    # All tests on all motors
+foc_sim_pronto fast slow --set foc_observer_type=2    # Another observer
+foc_sim_pronto ride --motor skate --mcconf my.xml     # Motor configuration from VESC Tool
+foc_sim_pronto hfi/turn --motor skate --trace t.csv   # Signals of this run
+foc_sim_pronto detect --motor skate,bbshd             # Motor detection against the real values
+foc_sim_pronto --help                                 # All tests and options
+```
+
+`--set` takes the names that the XML files of VESC Tool have, with numbers for the options.
+
+| Tests | |
+| --- | --- |
+| `fast` | Observer up to the speed where the motor needs `--voltage` times the supply. The default is close to the duty cycle limit |
+| `slow` | Observer at low speed, with the current in all directions |
+| `fast_v7`, `slow_v7` | The same with sampling in V0 and V7, only on the Pronto. The Duet has no current in its shunts in V7 |
+| `fast_ip`, `slow_ip` | The same with sampling in V0 and interpolation |
+| `hfi` | LC-HFI from standstill to the handover to the observer |
+| `ride` | A flywheel from standstill to full speed, in both directions |
+
+Each line has the RMS and the largest error of the angle that the current controller used, in electrical degrees
+against the rotor, and the largest current over the current limit, without its ripple. A test passes with an RMS
+error up to 15 degrees, never more than 60 degrees, no fault, and the torque in the direction of the command. The
+time of the LC-HFI tests starts when the firmware has found the angle, for which it has 0.3 s.
+
+## Before and after a change
+
+```sh
+foc_sim_pronto all > old.txt
+# Change the firmware, make
+foc_sim_pronto all --compare old.txt
+```
+
+This only shows the tests that have another result, or an RMS error that changed by more than 0.2 degrees and 10 %. The
+last line has the error of all tests that passed both times. `--seeds 4` in both runs tells a change from chance.
+
+Another checkout of the firmware can be built with the same tests: `make ROOT=/path/to/bldc OUT=/tmp/old`
+
+## Known failures
+
+Most motors pass all tests. Some more challenging ones do not yet, such as those with a very high Lq / Ld or little
+saliency, and they stay in the tests to show what is missing. `failures/` has the tests that fail, so that `make test`
+and the exit code only report new ones. They are marked with `known`, and a test that passes now with `failed before`.
+After a change that is better or worse on purpose, `make failures` writes the files again.
+
+LC-HFI fails as `not calibrated` where its calibration did not work, and the files in `calibration/` have the reason.
+On motors without saturation that is right, as their poles cannot be told apart.
+
+Some motors are close to the limit, and can fail in other tests with another seed.
+
+## Debugging
+
+A run with a single motor and test stays in one process, so a debugger can stop in the interrupt. `--seed` changes
+the start angle, the sensor errors and the noise, and the same seed always gives the same result. `--verbose` shows
+what the firmware prints, such as the values at a fault.
+
+## What is simulated
+
+* The bridge with dead time, output capacitance, diodes and resistance, at the times of the timer compares
+* The ADC with 12 bits, noise, gain and offset errors, the filter of the amplifiers and the sampling times,
+  also those of the second motor. The shunts and voltage dividers of the board are scaled to each motor.
+* The motor with saturation of both axes and between them, slotting, eddy currents and cogging, see
+  [motors/README.md](motors/README.md)
+* Threads that run in simulated time, so all of the firmware between them and the interrupts takes no time
+
+It cannot show whether the interrupt is fast enough. [foc_qemu_bench](../foc_qemu_bench) is for that. Hall sensors,
+encoders other than an ideal one on motor 1, temperatures and CAN are not simulated either, and the results are no
+substitute for a test on a real motor.
+
+## Calibration
+
+`calibration/` has what the motor detection and the two calibrations of the Saturation Detection package have found
+on each motor with each board. The tests use it as VESC Tool would have stored it. It is only needed again after a
+change of the detection, the package or the motors:
+
+```sh
+make -j8 calibration PKG=/path/to/vesc_pkg
+```
+
+`PKG` has to be on a branch with the LC-HFI calibration. The library of the package is built for the computer and
+uses the raw drive of the simulated firmware. This takes a few minutes.
+
+## Files
+
+| | |
+| --- | --- |
+| `main.c` | Command line, one process for each run, report |
+| `tests.c` | The tests, their pass criteria |
+| `sim.c`, `rtos.c` | Interrupts, timers and ADC, threads |
+| `bridge.c`, `motor.c` | Bridge and motor |
+| `config.c`, `calibrate.c`, `package.c` | Configuration, detection and calibration |
+| `firmware.c`, `host/` | What the motor control code needs from the rest of the firmware, ChibiOS and the MCU |
+
+A new test is a row in `tests.c` with functions for the current and the speed.

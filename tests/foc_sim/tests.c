@@ -1,0 +1,351 @@
+#include "tests.h"
+#include "config.h"
+#include "sim.h"
+#include "mc_interface.h"
+#include "mcpwm_foc.h"
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define RPM				(M_PI / 30.)
+#define DEG				(M_PI / 180.)
+#define TRACK_TIME		.060 // The firmware tracks the turning motor before it is switched on
+#define FIND_TIME		.300 // LC-HFI has to find the angle in this time
+#define STEP			.001 // Of the commands
+
+typedef enum {
+	FAST, // Up to the speed where the motor needs --voltage
+	SLOW, // Up to half the speed of the fast tests, with the current in all directions
+	HFI, // Up to the speed where LC-HFI hands over to the observer
+	RIDE // The shaft is free, with a flywheel
+} kind_t;
+
+// Currents are in parts of the current limit and speeds in parts of the limit for the kind of test,
+// which test_speed calculates. The time starts when the motor is switched on, and with LC-HFI when
+// that has found the angle.
+struct test {
+	const char *name, *help;
+	kind_t kind;
+	mc_foc_control_sample_mode mode;
+	double seconds;
+	double current, speed;
+	double heat; // Resistance over that at the calibration
+	// The current at a time, false to switch the motor off
+	bool (*command)(double t, double *id, double *iq);
+	double (*shaft)(double t); // Speed over that of the test
+};
+
+static double ramp(double t, double from, double time) {
+	return fmin(1., fmax(0., (t - from) / time));
+}
+
+// Observer
+static bool steady(double t, double *id, double *iq) {
+	(void)id;
+	*iq *= ramp(t, 0., .012);
+	return true;
+}
+
+static bool flip(double t, double *id, double *iq) {
+	*iq *= t < .075 ? -1. : 1.;
+	return steady(t, id, iq);
+}
+
+static bool brake(double t, double *id, double *iq) {
+	*iq *= t < .075 ? 1. : -1.;
+	return steady(t, id, iq);
+}
+
+static bool weaken(double t, double *id, double *iq) {
+	*id = -.42 * fabs(*iq) * ramp(t, .040, .028);
+	*iq *= .9;
+	return steady(t, id, iq);
+}
+
+static bool sine(double t, double *id, double *iq) {
+	*id = -.175 * fabs(*iq) * (1. + cos(31. * t)) * ramp(t, 0., .012);
+	*iq *= sin(38. * t);
+	return steady(t, id, iq);
+}
+
+static bool chop(double t, double *id, double *iq) {
+	*iq *= cos(53. * t) > 0. ? 1. : -1.;
+	return steady(t, id, iq);
+}
+
+static bool unload(double t, double *id, double *iq) {
+	*iq *= t < .090 ? 1. : .08;
+	return steady(t, id, iq);
+}
+
+static double swing_low(double t) {
+	return 1. + .31 * sin(2. * M_PI / .113 * t);
+}
+
+static double swing_high(double t) {
+	return .93 + .07 * sin(2. * M_PI / .113 * t);
+}
+
+// LC-HFI
+static bool load(double t, double *id, double *iq) {
+	(void)t;
+	(void)id;
+	(void)iq;
+	return true;
+}
+
+static bool steps(double t, double *id, double *iq) {
+	static const double part[] = {.2, 1., -1., .5, -.2, 0., -1., 1.};
+	(void)id;
+	*iq *= part[(int)(t / .045) & 7];
+	return true;
+}
+
+static bool restart(double t, double *id, double *iq) {
+	(void)id;
+	*iq *= t < .100 ? 1. : -1.;
+	return fmod(t, .100) < .090;
+}
+
+static double stand(double t) {
+	(void)t;
+	return 0.;
+}
+
+static double creep(double t) {
+	return ramp(t, .04, .02);
+}
+
+static double turn(double t) {
+	return sin(2. * M_PI / .3 * fmax(0., t - .04));
+}
+
+// Full current takes the flywheel to the speed of the test in 0.4 s
+static bool ride(double t, double *id, double *iq) {
+	(void)id;
+	*iq *= t < .25 ? 1. : t < .37 ? .3 : t < .75 ? -1. : t < .90 ? 1. : 0.;
+	return !(t >= .25 && t < .33);
+}
+
+#define V0		FOC_CONTROL_SAMPLE_MODE_V0
+#define V7		FOC_CONTROL_SAMPLE_MODE_V0_V7
+#define IP		FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL
+
+#define OBSERVER_TESTS(type, info, mode) \
+		{"fast" type "/flip", "Torque reversal" info, FAST, mode, .16, .25, .93, 1., flip, swing_high}, \
+		{"fast" type "/weaken", "Field weakening current" info, FAST, mode, .16, 1., -.98, 1., weaken, swing_high}, \
+		{"fast" type "/ramp", "Constant current" info, FAST, mode, .16, .6, 1., 1., steady, swing_high}, \
+		{"fast" type "/chop", "Several torque reversals" info, FAST, mode, .16, .8, -.77, 1., chop, swing_high}, \
+		{"fast" type "/brake", "From full drive to full brake current" info, FAST, mode, .16, 1., .86, 1., brake, swing_high}, \
+		{"fast" type "/unload", "The current goes away, hot motor" info, FAST, mode, .16, 1., -.93, 1.3, unload, swing_high}, \
+		{"slow" type "/flip", "Torque reversal, hot motor" info, SLOW, mode, .16, 1., .14, 1.3, flip, swing_low}, \
+		{"slow" type "/weaken", "Field weakening current" info, SLOW, mode, .16, 1., -.52, 1., weaken, swing_low}, \
+		{"slow" type "/sine", "Current of both axes in all directions, hot motor" info, SLOW, mode, .16, 1., -.14, 1.3, sine, swing_low}, \
+		{"slow" type "/chop", "Several torque reversals" info, SLOW, mode, .16, .8, -.37, 1., chop, swing_low}
+
+static const test_t m_tests[] = {
+		OBSERVER_TESTS("", "", V0),
+#ifdef HW_HAS_PHASE_SHUNTS
+		// The firmware ignores this mode on other hardware
+		OBSERVER_TESTS("_v7", ", sampling in V0 and V7", V7),
+#endif
+		OBSERVER_TESTS("_ip", ", sampling in V0 with interpolation", IP),
+
+		{"hfi/steps", "Load steps on a blocked rotor", HFI, V0, .36, 1., 0., 1., steps, stand},
+		{"hfi/creep", "Load steps at low speed", HFI, V0, .36, 1., -.15, 1., steps, creep},
+		{"hfi/turn", "Through zero speed under load", HFI, V0, .36, 1., .6, 1., load, turn},
+		{"hfi/handover", "To the observer and back under load", HFI, V0, .36, .5, 1.6, 1., load, turn},
+		{"hfi/restart", "Off and on again under load", HFI, V0, .30, .6, 0., 1., restart, stand},
+
+		{"ride", "Accelerates a flywheel, coasts, brakes into reverse and to a stop", RIDE, V0, 1., 1., 1., 1., ride, stand},
+};
+
+const test_t *test_get(int num) {
+	return num < (int)(sizeof(m_tests) / sizeof(m_tests[0])) ? &m_tests[num] : NULL;
+}
+
+const char *test_name(const test_t *t) {
+	return t->name;
+}
+
+const char *test_help(const test_t *t) {
+	return t->help;
+}
+
+typedef struct {
+	int num, wrong;
+	double sum2, worst;
+	bool found, slipped; // The angle
+	double start, change; // Times when it was found, and of the last sign of the torque
+	int sign;
+	double torque; // Filtered
+	double peak;
+} score_t;
+
+static score_t m_score[SIM_MOTORS];
+static double m_limit; // Current
+
+// Compares the angle that the control used for the currents of this sample with that of the rotor
+static void monitor(int motor, bool v0) {
+	const motor_all_state_t *m = mcpwm_foc_get_motor_state(motor == 1);
+	const shaft_t *s = &sim_drive[motor].shaft;
+	score_t *p = &m_score[motor];
+	const double t = sim_time(), target = m->m_motor_state.iq_target;
+	if (!v0) {
+		return;
+	}
+	p->peak = fmax(p->peak, hypot(s->i.x, s->i.y));
+	if (m->m_state != MC_STATE_RUNNING) {
+		p->found = false;
+		return;
+	}
+	// LC-HFI does not follow the command before
+	if (!p->found && (target != 0. || m->m_motor_state.id_target != 0.)) {
+		p->found = true;
+		p->start = p->change = t;
+	}
+	if (!p->found || t < p->start + .005) {
+		return;
+	}
+
+	double error = fabs(remainder(m->m_motor_state.phase - s->angle, 2. * M_PI)) / DEG;
+	p->num++;
+	p->sum2 += error * error;
+	p->worst = fmax(p->worst, error);
+	p->slipped |= !(error < 90.);
+
+	int sign = target > .15 * m_limit ? 1 : target < -.15 * m_limit ? -1 : 0;
+	if (sign != p->sign) {
+		p->sign = sign;
+		p->change = t;
+	}
+	p->torque += (s->torque - p->torque) * .02;
+	p->wrong += sign && t > p->change + .015 && sign * p->torque < 0.;
+}
+
+static void invalid(const char *what, const char *arg) {
+	fprintf(stderr, "%s %s\n", what, arg);
+	exit(2);
+}
+
+void test_configure(mc_configuration *c, const options_t *o) {
+	if (o->xml && !config_load_xml(c, o->xml)) {
+		invalid("Cannot read the motor configuration", o->xml);
+	}
+	for (int i = 0; i < o->set_num; i++) {
+		char name[64], value[64];
+		if (sscanf(o->set[i], "%63[^=]=%63s", name, value) != 2 || !config_set(c, name, value)) {
+			invalid("Not a parameter of the motor configuration:", o->set[i]);
+		}
+	}
+}
+
+// Speed of the test in electrical radians per second. The voltage that the motor needs with the
+// current of the test limits it, and so does the sample rate.
+static double test_speed(const test_t *t, const shaft_t *s, const mc_configuration *c, double part) {
+	double rate = c->foc_f_zv;
+#ifdef HW_HAS_PHASE_SHUNTS
+	rate *= c->foc_control_sample_mode == V7 ? 2. : 1.;
+#endif
+	double i = m_limit * t->current, drop = s->m.r * t->heat * i, voltage = part * s->m.bus;
+	vec_t psi = motor_flux(s, (vec_t){0., i});
+	double flux = hypot(psi.x, psi.y), across = drop * psi.y / flux;
+	double back = sqrt(fmax(0., voltage * voltage - across * across)) - drop * psi.x / flux;
+	double speed = fmin(fmax(0., back) / flux, (t->kind == SLOW ? .065 : .22) * rate);
+	return t->speed * (t->kind == HFI ? fmin(speed, c->foc_sl_erpm_hfi * RPM) : speed);
+}
+
+static const char *check(int motor) {
+	mc_fault_code fault = mc_interface_get_fault();
+	return fault != FAULT_CODE_NONE ? mc_interface_fault_to_string(fault) + strlen("FAULT_CODE_") :
+			sim_drive[motor].shaft.outside ? "outside the motor map" : m_score[motor].slipped ? "angle lost" : NULL;
+}
+
+void test_run(const test_t *t, const motor_t *m, const options_t *o, result_t *result) {
+	const bool hfi = t->kind == HFI || t->kind == RIDE;
+	mc_configuration *c = &sim_config[0];
+	config_motor(c, m);
+	bool calibrated = config_calibration(c, m);
+	c->foc_control_sample_mode = t->mode;
+	c->foc_sensor_mode = hfi && calibrated ? FOC_SENSOR_MODE_LC_HFI : FOC_SENSOR_MODE_SENSORLESS;
+	test_configure(c, o);
+	if (hfi && c->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS) {
+		for (int i = 0; i < SIM_MOTORS; i++) {
+			result[i] = (result_t){.stop = "not calibrated", .rms = NAN};
+		}
+		return;
+	}
+
+	m_limit = c->l_current_max;
+	uint32_t random = 40503u * (o->seed + 1);
+	for (int i = 0; i < SIM_MOTORS; i++) {
+		sim_config[i] = *c;
+		random_uniform(&random);
+		sim_attach(i, m, M_PI * random_uniform(&random), o->seed);
+	}
+	const double speed = test_speed(t, &sim_drive[0].shaft, c, o->voltage);
+	sim_boot();
+	sim_run(.02);
+
+	// The second motor turns in the other direction
+	const double dir[] = {1., -1.};
+	for (int i = 0; i < SIM_MOTORS; i++) {
+		shaft_t *s = &sim_drive[i].shaft;
+		s->r *= t->heat;
+		s->driven = true;
+		s->speed = dir[i] * speed * t->shaft(0.);
+		if (t->kind == RIDE) {
+			s->m.inertia = 1.5 * m->pairs * m->flux * m_limit * m->pairs * .4 / speed;
+		}
+	}
+	sim_monitor = monitor;
+
+	double now = hfi ? 0. : -TRACK_TIME, find = sim_time() + FIND_TIME;
+	bool running = true;
+	while (now < t->seconds && running) {
+		bool found = true;
+		running = false;
+		for (int i = 0; i < SIM_MOTORS; i++) {
+			shaft_t *s = &sim_drive[i].shaft;
+			result_t *r = &result[i];
+			mc_interface_select_motor_thread(i + 1);
+			s->outside &= now >= 0.; // Not from the jump to the speed at the start
+			if (!r->stop) {
+				r->stop = check(i);
+			}
+			if (now == 0. && hfi && !r->stop && !m_score[i].found) {
+				found = false;
+				r->stop = sim_time() > find ? "angle not found" : NULL;
+			}
+			s->driven = t->kind != RIDE || now == 0.;
+			s->accel = (dir[i] * speed * t->shaft(now + STEP) - s->speed) / STEP;
+
+			double id = 0., iq = (t->speed < 0. ? -dir[i] : dir[i]) * t->current;
+			if (r->stop || now < 0. || !t->command(now, &id, &iq)) {
+				mc_interface_release_motor();
+			} else {
+				if (id != 0.) {
+					mcpwm_foc_set_id_override(true, id * m_limit);
+				}
+				mc_interface_set_current(iq * m_limit);
+			}
+			running |= !r->stop;
+		}
+		sim_run(STEP);
+		if (found) {
+			now = now < 0. && now > -STEP ? 0. : now + STEP;
+		}
+	}
+
+	for (int i = 0; i < SIM_MOTORS; i++) {
+		const score_t *p = &m_score[i];
+		result_t *r = &result[i];
+		r->rms = p->num ? sqrt(p->sum2 / p->num) : NAN;
+		r->worst = p->worst;
+		r->peak = p->peak / m_limit;
+		if (!r->stop) {
+			r->stop = !p->num ? "did not run" : r->rms > 15. || r->worst > 60. ? "angle error" :
+					p->wrong ? "wrong torque" : NULL;
+		}
+	}
+}
