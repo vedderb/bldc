@@ -51,6 +51,10 @@
 #define RX_FRAMES_SIZE	50
 #define RX_BUFFER_NUM	3
 #define RX_BUFFER_SIZE	PACKET_MAX_PL_LEN
+#define TX_TIMEOUT_MS	5
+// A lost fragment loses the whole packet, and a long packet from another
+// device can keep the bus busy for more than 20 ms at 500k.
+#define TX_TIMEOUT_FRAGMENT_MS	30
 
 #if CAN_ENABLE
 
@@ -311,10 +315,14 @@ msg_t comm_can_transmit_eid_replace(uint32_t id, const uint8_t *data, uint8_t le
 	txmsg.DLC = len;
 	memcpy(txmsg.data8, data, len);
 
+	uint32_t cmd = id >> 8;
+	bool is_fragment = cmd >= CAN_PACKET_FILL_RX_BUFFER && cmd <= CAN_PACKET_PROCESS_RX_BUFFER;
+	int timeout_ms = is_fragment ? TX_TIMEOUT_FRAGMENT_MS : TX_TIMEOUT_MS;
+
 	chMtxLock(&can_mtx);
 #ifdef HW_CAN2_DEV
 	if (interface == 0) {
-		for (int i = 0;i < 10;i++) {
+		for (int i = 0;i < timeout_ms * 2;i++) {
 			msg_t ok = canTransmit(&HW_CAN_DEV, CAN_ANY_MAILBOX, &txmsg, TIME_IMMEDIATE);
 			msg_t ok2 = canTransmit(&HW_CAN2_DEV, CAN_ANY_MAILBOX, &txmsg, TIME_IMMEDIATE);
 			if (ok == MSG_OK || ok2 == MSG_OK) {
@@ -324,13 +332,13 @@ msg_t comm_can_transmit_eid_replace(uint32_t id, const uint8_t *data, uint8_t le
 			chThdSleepMicroseconds(500);
 		}
 	} else if (interface == 1) {
-		ret = canTransmit(&HW_CAN_DEV, CAN_ANY_MAILBOX, &txmsg, MS2ST(5));
+		ret = canTransmit(&HW_CAN_DEV, CAN_ANY_MAILBOX, &txmsg, MS2ST(timeout_ms));
 	} else if (interface == 2) {
-		ret = canTransmit(&HW_CAN2_DEV, CAN_ANY_MAILBOX, &txmsg, MS2ST(5));
+		ret = canTransmit(&HW_CAN2_DEV, CAN_ANY_MAILBOX, &txmsg, MS2ST(timeout_ms));
 	}
 #else
 	(void)interface;
-	ret = canTransmit(&HW_CAN_DEV, CAN_ANY_MAILBOX, &txmsg, MS2ST(5));
+	ret = canTransmit(&HW_CAN_DEV, CAN_ANY_MAILBOX, &txmsg, MS2ST(timeout_ms));
 #endif
 	chMtxUnlock(&can_mtx);
 #else
