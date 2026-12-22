@@ -31,6 +31,7 @@
 * Motor type numbers: FOC is 0, where BLDC was, and DC stays 1. Any other number, such as 2 for FOC before, runs FOC.
 * Removed the MXV observers. The saturated flux observer is the default observer, and its number is now 4.
 * Removed the BLDC parameters from the motor configuration, and the full brake speeds l_max_erpm_fbrake and l_max_erpm_fbrake_cc, which only app_sten used. Native libraries read 0 for them, and setting them does nothing.
+* Removed the virtual motor and its terminal commands connect_virtual_motor and disconnect_virtual_motor. The FOC simulator in tests/foc_sim replaces it. This frees about 2.4 KB of flash.
 
 ### 7.00
 #### 2026-05-15

@@ -111,7 +111,6 @@ SRCS := \
 	$(ROOT_DIR)/motor/hfi_foc.c \
 	$(ROOT_DIR)/motor/hfi_saturation.c \
 	$(ROOT_DIR)/motor/mc_interface.c \
-	$(ROOT_DIR)/motor/virtual_motor.c \
 	$(ROOT_DIR)/util/utils_math.c \
 	$(ROOT_DIR)/util/utils_sys.c \
 	$(ROOT_DIR)/driver/ledpwm.c \

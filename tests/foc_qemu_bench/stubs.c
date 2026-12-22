@@ -2,7 +2,7 @@
  * Minimal RTOS / peripheral / driver stubs so the real production FOC firmware
  * files (mcpwm_foc.c, foc_math.c, mc_interface.c, encoder.c, enc_abi.c,
  * enc_sincos.c, utils_math.c, utils_sys.c, ledpwm.c, timeout.c, timer.c,
- * virtual_motor.c, confgenerator.c) link and execute bare-metal in QEMU.
+ * confgenerator.c) link and execute bare-metal in QEMU.
  */
 #include "ch.h"
 #include "hal.h"

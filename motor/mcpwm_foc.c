@@ -41,7 +41,6 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
-#include "virtual_motor.h"
 #include "foc_math.h"
 #include "foc_raw.h"
 #include "hfi_foc.h"
@@ -92,8 +91,7 @@ FOC_AUX static __attribute__((noinline)) float sensor_mode_other(motor_all_state
 		const mc_configuration *conf_now, float dt, float iq_set_tmp);
 static __attribute__((noinline)) float sensor_openloop_assist(motor_all_state_t *motor_now,
 		const mc_configuration *conf_now, float iq_set_tmp);
-FOC_AUX static __attribute__((noinline)) void read_encoder_phase_other(motor_all_state_t *motor_now,
-		const mc_configuration *conf_now);
+FOC_AUX static __attribute__((noinline)) void read_encoder_phase_other(motor_all_state_t *motor_now);
 FOC_ICODERAM static __attribute__((noinline)) void update_pos_pid_div(motor_all_state_t *motor_now, float angle_now);
 FOC_ICODERAM static __attribute__((noinline)) void audio_inject(motor_all_state_t *motor, float dt,
 		float voltage_normalize, float s, float c);
@@ -246,7 +244,7 @@ motor_all_state_t *mcpwm_foc_raw_thread_motor(void) {
 }
 
 motor_all_state_t *mcpwm_foc_raw_idle(void) {
-	if (!m_init_done || !m_dccal_done || virtual_motor_is_connected() || !hfi_bridge_idle(&m_motor_1)) {
+	if (!m_init_done || !m_dccal_done || !hfi_bridge_idle(&m_motor_1)) {
 		return NULL;
 	}
 #ifdef HW_HAS_DUAL_MOTORS
@@ -634,8 +632,6 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	init_audio_state(&m_motor_2.m_audio);
 #endif
 
-	virtual_motor_init(conf_m1);
-
 	TIM_DeInit(TIM1);
 	TIM_DeInit(TIM2);
 	TIM_DeInit(TIM8);
@@ -939,8 +935,6 @@ void mcpwm_foc_set_configuration(mc_configuration *configuration) {
 		stop_pwm_hw((motor_all_state_t*)get_motor_now());
 		update_hfi_samples(get_motor_now()->m_conf->foc_hfi_samples, get_motor_now());
 	}
-
-	virtual_motor_set_configuration(configuration);
 }
 
 mc_state mcpwm_foc_get_state(void) {
@@ -1242,9 +1236,7 @@ void mcpwm_foc_update_openloop_phase(float current, float phase) {
 }
 
 /**
- * Get current offsets,
- * this is used by the virtual motor to save the current offsets,
- * when it is connected
+ * Get current offsets
  */
 void mcpwm_foc_get_current_offsets(
 		volatile float *curr0_offset,
@@ -1255,19 +1247,6 @@ void mcpwm_foc_get_current_offsets(
 	*curr0_offset = motor->m_conf->foc_offsets_current[0];
 	*curr1_offset = motor->m_conf->foc_offsets_current[1];
 	*curr2_offset = motor->m_conf->foc_offsets_current[2];
-}
-
-/**
- * Set current offsets values,
- * this is used by the virtual motor to set the previously saved offsets back,
- * when it is disconnected
- */
-void mcpwm_foc_set_current_offsets(volatile float curr0_offset,
-								   volatile float curr1_offset,
-								   volatile float curr2_offset) {
-	get_motor_now()->m_conf->foc_offsets_current[0] = curr0_offset;
-	get_motor_now()->m_conf->foc_offsets_current[1] = curr1_offset;
-	get_motor_now()->m_conf->foc_offsets_current[2] = curr2_offset;
 }
 
 void mcpwm_foc_get_voltage_offsets(
@@ -1406,21 +1385,6 @@ float mcpwm_foc_get_sampling_frequency_now(void) {
 	}
 #else
 	return get_motor_now()->m_conf->foc_f_zv * 0.5;
-#endif
-}
-
-/**
- * Returns Ts used for virtual motor sync
- */
-float mcpwm_foc_get_ts(void) {
-#ifdef HW_HAS_PHASE_SHUNTS
-	if (get_motor_now()->m_conf->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
-		return (1.0 / get_motor_now()->m_conf->foc_f_zv) ;
-	} else {
-		return (1.0 / (get_motor_now()->m_conf->foc_f_zv / 2.0));
-	}
-#else
-	return (1.0 / get_motor_now()->m_conf->foc_f_zv) ;
 #endif
 }
 
@@ -3273,10 +3237,6 @@ void mcpwm_foc_tim_sample_int_handler(void) {
 		// Generate COM event here for synchronization
 		TIM_GenerateEvent(TIM1, TIM_EventSource_COM);
 		TIM_GenerateEvent(TIM8, TIM_EventSource_COM);
-
-		virtual_motor_int_handler(
-				m_motor_1.m_motor_state.v_alpha,
-				m_motor_1.m_motor_state.v_beta);
 	}
 }
 
@@ -3934,11 +3894,10 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	// Read the encoder first, so that the ABI counter is read as close to the current samples
 	// as possible. SinCos is sampled together with the currents by the ADC.
 	const encoder_type_t encoder_type = encoder_is_configured();
-	const bool virt_conn = virtual_motor_is_connected();
-	if (UTILS_LIKELY(!virt_conn && encoder_type == ENCODER_TYPE_SINCOS)) {
+	if (UTILS_LIKELY(encoder_type == ENCODER_TYPE_SINCOS)) {
 		enc_sincos_read_phase_fast(&encoder_cfg_sincos, motor_now);
-	} else if (virt_conn || encoder_type != ENCODER_TYPE_NONE) {
-		read_encoder_phase_other(motor_now, conf_now);
+	} else if (encoder_type != ENCODER_TYPE_NONE) {
+		read_encoder_phase_other(motor_now);
 	}
 
 #ifdef AD2S1205_SAMPLE_GPIO
@@ -4275,7 +4234,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 			case FOC_SENSOR_MODE_ENCODER:
 				// The same as in sensor_mode_other, which rotates the motor until the index is found
-				if (UTILS_LIKELY(encoder_index_found_fast() || virtual_motor_is_connected())) {
+				if (UTILS_LIKELY(encoder_index_found_fast())) {
 					state_now->phase = foc_correct_encoder_sl(
 							motor_now->m_phase_now_observer,
 							motor_now->m_phase_now_encoder,
@@ -5209,7 +5168,6 @@ static __attribute__((noinline, cold)) void control_current_pf_fault_sq(
 
 static __attribute__((noinline)) void control_current_pwm_mode(
 		motor_all_state_t *motor, const mc_configuration *conf_now, bool do_hfi) {
-	if (virtual_motor_is_connected()) return;
 	const motor_state_t *state_m = &motor->m_motor_state;
 	if (conf_now->foc_short_ls_on_zero_duty && !do_hfi &&
 			foc_svm_is_zero(state_m->mod_alpha_raw, state_m->mod_beta_raw, motor)) {
@@ -5470,7 +5428,7 @@ FOC_ICODERAM static __attribute__((noinline)) bool control_current_hfi_sat_out(
 	foc_svm_apply(mod.x, mod.y, motor, TIM1);
 #endif
 	motor->m_cc_was_hfi = true;
-	if (motor->m_pwm_mode != FOC_PWM_ENABLED && !virtual_motor_is_connected()) {
+	if (motor->m_pwm_mode != FOC_PWM_ENABLED) {
 		start_pwm_hw(motor);
 	}
 	return true;
@@ -6140,38 +6098,8 @@ static __attribute__((noinline, cold)) float encoder_correction(float enc_ang) {
 /**
  * Read the encoder and calculate the electrical angle from it. In RAM with the read of the
  * sin/cos encoder, which is the encoder with the most work in this interrupt.
- *
- * @param type
- * The encoder that is configured, or ENCODER_TYPE_NONE if only the virtual motor is connected.
  */
-FOC_AUX static __attribute__((noinline, cold)) void read_encoder_phase_virtual(
-		motor_all_state_t *motor_now, const mc_configuration *conf_now, bool encoder_mode) {
-	(void)conf_now;
-	float enc_ang = 0.0f;
-	if (encoder_mode) {
-		enc_ang = virtual_motor_get_angle_deg();
-		float turns = enc_ang * motor_now->p_enc_scale + motor_now->p_enc_ofs;
-		if (UTILS_UNLIKELY(g_backup.enc_corr_en == 1)) {
-			turns -= encoder_correction(enc_ang) * (float)(1.0 / 360.0);
-		}
-		turns -= (float)(int)(turns + 0.5f);
-		if (UTILS_UNLIKELY(turns > 0.5f)) {
-			turns -= 1.0f;
-		}
-		motor_now->m_phase_now_encoder = turns * (float)(2.0 * M_PI);
-	}
-	motor_now->m_enc_ang_deg = enc_ang;
-}
-
-static void read_encoder_phase_other(motor_all_state_t *motor_now, const mc_configuration *conf_now) {
-	const bool encoder_mode = conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER ||
-			conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER_AB;
-
-	if (UTILS_UNLIKELY(virtual_motor_is_connected())) {
-		read_encoder_phase_virtual(motor_now, conf_now, encoder_mode);
-		return;
-	}
-
+static void read_encoder_phase_other(motor_all_state_t *motor_now) {
 	// SinCos is read by enc_sincos_read_phase_fast
 	const float enc_ang = encoder_read_deg();
 
@@ -6870,7 +6798,7 @@ static float sensor_mode_other(motor_all_state_t *motor_now, const mc_configurat
 
 	switch (conf_now->foc_sensor_mode) {
 	case FOC_SENSOR_MODE_ENCODER:
-		if (encoder_index_found() || virtual_motor_is_connected()) {
+		if (encoder_index_found()) {
 			state_now->phase = foc_correct_encoder(
 					motor_now->m_phase_now_observer,
 					motor_now->m_phase_now_encoder,
@@ -6895,7 +6823,7 @@ static float sensor_mode_other(motor_all_state_t *motor_now, const mc_configurat
 			encoder_set_deg(enc_deg);
 		}
 
-		if (encoder_index_found() || virtual_motor_is_connected()) {
+		if (encoder_index_found()) {
 			state_now->phase = foc_correct_encoder(
 					motor_now->m_phase_now_observer,
 					motor_now->m_phase_now_encoder,
