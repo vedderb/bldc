@@ -40,8 +40,8 @@
 #define ESC_TRIM_SCALED		(ESC_TRIM_RATE * ESC_GRAD_GAIN)
 
 // The voltage is applied p_out_delay after the currents are sampled, so it lags the current frame by
-// this angle unless the output phase is advanced, which is only done with some encoders. Delta is the
-// angle that is applied, as the torque estimate, the MTPV angle and the damping refer to that.
+// this angle less what the inverse Park transform leads it by (m_phase_out_advance). Delta is the angle
+// that is applied, as the torque estimate, the MTPV angle and the damping refer to that.
 static inline __attribute__((always_inline)) float out_lag(const motor_all_state_t *motor) {
 	return motor->m_speed_est_fast * motor->p_out_delay - motor->m_phase_out_advance;
 }

@@ -3435,20 +3435,17 @@ static inline __attribute__((always_inline)) void adc_int_interpol_finish(
 #endif
 }
 
-static inline __attribute__((always_inline)) float adc_int_interpol_dphi(
-		motor_all_state_t *motor_now, motor_all_state_t *motor_other) {
+// The interpolated voltage is applied half a period after the one of the control loop. The observer needs
+// both voltage vectors even while a sensor supplies the control angle, so the first is saved before it is replaced.
+static inline __attribute__((always_inline)) float adc_int_interpol_dphi(motor_all_state_t *motor_other) {
 	motor_state_t *state_m = &(motor_other->m_motor_state);
 	motor_other->m_flux.first_alpha = state_m->mod_alpha_raw;
 	motor_other->m_flux.first_beta = state_m->mod_beta_raw;
-	return foc_flux_controls_angle_fast(motor_other) ?
-			(1.25f * motor_other->m_flux.speed * motor_other->p_dt) :
-			(motor_other->m_speed_est_fast * motor_now->p_dt * 0.5f +
-			motor_other->m_phase_out_advance);
+	return motor_other->m_speed_est_fast * motor_other->p_dt * 0.5f + motor_other->m_phase_out_advance;
 }
 
-static __attribute__((noinline)) void adc_int_interpol_step(
-		motor_all_state_t *motor_now, motor_all_state_t *motor_other, bool is_second_motor) {
-	const float dphi = adc_int_interpol_dphi(motor_now, motor_other);
+static __attribute__((noinline)) void adc_int_interpol_step(motor_all_state_t *motor_other, bool is_second_motor) {
+	const float dphi = adc_int_interpol_dphi(motor_other);
 	float s, c;
 	foc_sincos_fast(motor_other->m_motor_state.phase + dphi, &s, &c);
 	adc_int_interpol_finish(motor_other, is_second_motor, s, c);
@@ -3466,7 +3463,7 @@ FOC_AUX static __attribute__((noinline, cold)) void mcpwm_foc_adc_int_interpol_s
 FOC_ICODERAM static __attribute__((noinline)) void mcpwm_foc_adc_int_interpol(
 		motor_all_state_t *motor_now, motor_all_state_t *motor_other, bool is_second_motor) {
 	if (!motor_other->m_cc_was_hfi) {
-		const float dphi = adc_int_interpol_dphi(motor_now, motor_other);
+		const float dphi = adc_int_interpol_dphi(motor_other);
 		if (UTILS_UNLIKELY(fabsf(dphi) > 0.50f)) {
 			mcpwm_foc_adc_int_interpol_slow(motor_now, motor_other, is_second_motor, dphi);
 			return;
@@ -3520,8 +3517,7 @@ FOC_AUX static __attribute__((noinline)) void adc_int_duty_next(
 }
 
 // A queued duty takes priority over interpolation, including during handover.
-static inline void adc_int_modulation(motor_all_state_t *motor_now, motor_all_state_t *motor_other,
-		bool is_second_motor, bool skip_interpolation) {
+static inline void adc_int_modulation(motor_all_state_t *motor_other, bool is_second_motor, bool skip_interpolation) {
 	FOC_PROFILE_LINE_FINE();
 	if (UTILS_UNLIKELY(motor_other->m_duty_next_set)) {
 		adc_int_duty_next(motor_other, motor_other->m_conf, is_second_motor);
@@ -3530,7 +3526,7 @@ static inline void adc_int_modulation(motor_all_state_t *motor_now, motor_all_st
 	FOC_PROFILE_LINE_FINE();
 	if (!skip_interpolation && !motor_other->m_cc_was_hfi &&
 			motor_other->m_conf->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL) {
-		adc_int_interpol_step(motor_now, motor_other, is_second_motor);
+		adc_int_interpol_step(motor_other, is_second_motor);
 	}
 }
 
@@ -3558,7 +3554,7 @@ FOC_ICODERAM FOC_AUX static __attribute__((noinline)) void mcpwm_foc_adc_int_dua
 		hfi_sat_v7_write(sat_other, motor_other, !is_second_motor, curr);
 	}
 
-	adc_int_modulation(motor_now, motor_other, is_second_motor, injecting);
+	adc_int_modulation(motor_other, is_second_motor, injecting);
 #ifdef HW_HAS_DUAL_PARALLEL
 	m_isr_motor = 1;
 #endif
@@ -3572,7 +3568,7 @@ FOC_ICODERAM FOC_AUX static __attribute__((noinline)) void mcpwm_foc_adc_int_dua
 FOC_ICODERAM static __attribute__((noinline)) void mcpwm_foc_adc_int_slow(
 		motor_all_state_t *motor_now, motor_all_state_t *motor_other,
 		bool is_second_motor, bool is_v7) {
-	adc_int_modulation(motor_now, motor_other, is_second_motor, false);
+	adc_int_modulation(motor_other, is_second_motor, false);
 #ifdef HW_HAS_PHASE_SHUNTS
 	if (is_v7 && motor_now->m_conf->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0_V7) {
 #else
@@ -5557,6 +5553,11 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	float i_abs_f_val = NORM2_f(id_f, iq_f);
 	bool use_flux = foc_flux_controls_angle_fast(motor) && !do_hfi;
 	use_flux = use_flux && !sat_inj;
+	// Like ABI the flux observer gives the angle at the current sample, with its own speed for the lead.
+	// Set before 1-DOF control, which leads the output by what the inverse Park transform does not.
+	if (use_flux) {
+		motor->m_phase_out_advance = foc_flux_lead(motor);
+	}
 	const bool was_1dof = motor->m_1dof.active;
 	state_m->i_abs_filter = i_abs_f_val;
 
@@ -5608,12 +5609,8 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	float mod_alpha = c * state_m->mod_d - s * state_m->mod_q;
 	float mod_beta = c * state_m->mod_q + s * state_m->mod_d;
 
-	// Ahead by what the rotor turns until the voltage is applied. An encoder that gives the angle
-	// has its lead from where it is read, and the flux observer has its own when it gives the angle.
-	float lead = motor->m_phase_out_advance;
-	if (use_flux) {
-		lead = foc_flux_lead(motor);
-	}
+	// Ahead by what the rotor turns until the voltage is applied, when the angle is that of the current sample
+	const float lead = motor->m_phase_out_advance;
 	if (lead != 0.0f) {
 		foc_rotate_lead(lead, &mod_alpha, &mod_beta);
 	}
@@ -6187,8 +6184,9 @@ static void read_encoder_phase_other(motor_all_state_t *motor_now, const mc_conf
 	// SinCos is read by enc_sincos_read_phase_fast
 	const float enc_ang = encoder_read_deg();
 
-	// ABI gives the angle at the current sample, but the voltage is applied p_out_delay later. The
-	// observer has its own offset and the other encoders are read asynchronously.
+	// ABI gives the angle at the current sample, but the voltage is applied p_out_delay later. The flux
+	// observer sets its lead in control_current, the other observers have their own offset and the other
+	// encoders are read asynchronously.
 	float phase_out_advance = 0.0f;
 	if (encoder_mode && motor_now->m_using_encoder &&
 			(type == ENCODER_TYPE_ABI || type == ENCODER_TYPE_PWM_ABI)) {

@@ -435,7 +435,7 @@ typedef struct motor_all_state_s {
 	int m_tachometer_abs;
 	float m_pos_pid_now;
 	float m_gamma_now;
-	float m_phase_out_advance; // Added to the phase in the inverse Park transform, see p_out_delay
+	float m_phase_out_advance; // Added to the phase in the inverse Park transform, see p_out_delay. Set where the angle is read.
 	foc_1dof_state m_1dof;
 	int m_duty1_next, m_duty2_next, m_duty3_next;
 #ifdef HW_HAS_PHASE_SHUNTS
@@ -581,18 +581,6 @@ static inline bool foc_flux_controls_angle(const motor_all_state_t *motor) {
 
 static inline bool foc_flux_controls_angle_fast(const motor_all_state_t *motor) {
 	return motor->m_flux_controls_angle && !motor->m_phase_override;
-}
-
-// The observer needs both voltage vectors even while a sensor supplies
-// the control angle. Save the first just before interpolation replaces it.
-static inline float foc_flux_interpolate(motor_all_state_t *motor, float dt) {
-	const motor_state_t *st = &motor->m_motor_state;
-	motor->m_flux.first_alpha = st->mod_alpha_raw;
-	motor->m_flux.first_beta = st->mod_beta_raw;
-	if (foc_flux_controls_angle(motor)) {
-		return st->phase + 1.25f * motor->m_flux.speed * motor->p_dt;
-	}
-	return st->phase + motor->m_speed_est_fast * dt * 0.5f;
 }
 
 // The ADC samples at a zero vector and the new compares latch at the
