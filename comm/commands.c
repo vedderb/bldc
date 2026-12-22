@@ -561,15 +561,13 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 				mcconf->foc_offsets_voltage_undriven[2] = mcconf_old->foc_offsets_voltage_undriven[2];
 			}
 
-			commands_apply_mcconf_hw_limits(mcconf);
-			// An unusable HFI setup would leave a motor that does not start.
-			if (!hfi_foc_config_ok(mcconf, FAC_CURRENT)) {
-				commands_printf("Not written: LC-HFI needs FOC, V0 sampling at 20 to %d kHz, "
-						"detected motor parameters, a valid fit and enough drive current for the probe",
-						HFI_FOC_MAX_KHZ);
-				mempools_free_mcconf(mcconf);
-				break;
+			// Before the hardware limits, as they take priority.
+			if (mcconf->motor_type == MOTOR_TYPE_FOC && mcconf->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI) {
+				mcconf->foc_control_sample_mode = FOC_CONTROL_SAMPLE_MODE_V0;
+				utils_truncate_number(&mcconf->foc_f_zv, 20000.0, HFI_FOC_MAX_KHZ * 1000.0);
 			}
+
+			commands_apply_mcconf_hw_limits(mcconf);
 #ifdef HW_HAS_DUAL_MOTORS
 			// Both motors share the PWM timer, so the other motor gets this rate too.
 			int motor_this = mc_interface_get_motor_thread();
@@ -577,17 +575,18 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			const volatile mc_configuration *other = mc_interface_get_configuration();
 			mc_interface_select_motor_thread(motor_this);
 			if (other->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI &&
-					mcconf->foc_f_zv != other->foc_f_zv &&
 					!hfi_foc_supported(other, mcconf->foc_f_zv)) {
-				commands_printf("Not written: LC-HFI on the other motor cannot use this PWM frequency");
-				mempools_free_mcconf(mcconf);
-				break;
+				mcconf->foc_f_zv = other->foc_f_zv;
 			}
 #endif
+			// An unusable HFI setup would leave a motor that does not start.
+			if (!hfi_foc_config_ok(mcconf, FAC_CURRENT)) {
+				commands_printf("LC-HFI needs detected motor parameters, a valid fit and enough drive "
+						"current for the probe, using sensorless");
+				mcconf->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
+			}
 			if (!conf_general_store_mc_configuration(mcconf, mc_interface_get_motor_thread() == 2)) {
-				commands_printf("Not written: could not store the motor configuration");
-				mempools_free_mcconf(mcconf);
-				break;
+				commands_printf("Warning: Could not store mcconf, it is lost on reboot");
 			}
 			mc_interface_set_configuration(mcconf);
 			chThdSleepMilliseconds(200);
