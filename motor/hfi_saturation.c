@@ -385,6 +385,21 @@ static inline __attribute__((always_inline)) bool track(hfi_sat_t *s, const hfi_
 	float dix = ix - s->last.x, diy = iy - s->last.y;
 	float dx = dix - s->di.x, dy = diy - s->di.y;
 	float rx = incx - s->inc.x, ry = incy - s->inc.y;
+	if (update && !hfi_sat_low_side(c)) {
+		if (rx * rx + ry * ry < 8.f) {
+			// A carrier that changed polarity has the fluxes +F, +F, -F
+			// at the three samples, which leave a part of the current
+			// ramp. Saturation turns it into an offset that hides the
+			// angle while the rotor turns. The two samples a period
+			// earlier make it -F, +F, +F, -F, which rejects the ramp.
+			dx = dix - s->di2.x;
+			dy = diy - s->di2.y;
+			rx = incx - s->inc2.x;
+			ry = incy - s->inc2.y;
+		}
+		s->di2 = (hfi_vec_t){dix, diy};
+		s->inc2 = (hfi_vec_t){incx, incy};
+	}
 	s->last.x = ix;
 	s->last.y = iy;
 	s->di.x = dix;

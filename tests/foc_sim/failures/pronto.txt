@@ -1,5 +1,6 @@
 motor          test           rms deg   worst   peak  torque
 wide           hfi/duty          4.33    11.4   1.04   0.575  wrong torque
+lrk            hfi/duty          8.74    25.6   1.08   0.569  wrong torque
 gl35           slow/flip        42.18    96.4   1.01       -  angle lost
 gl35           slow/sine        56.05    97.3   0.77       -  angle lost
 gl35           slow_v7/flip     49.02   104.6   1.02       -  angle lost
@@ -18,18 +19,10 @@ gl35           hfi/slot             -       -      -       -  not calibrated
 gl35           hfi/scan             -       -      -       -  not calibrated
 gl35           hfi/hot              -       -      -       -  not calibrated
 gl35           ride                 -       -      -       -  not calibrated
-rc             hfi/turn         15.92    76.4   1.11   0.826  angle error
-rc             hfi/mtpa         15.92    76.4   1.11   0.972  angle error
-rc_6s          hfi/creep        27.70    91.9   1.08   0.978  angle lost
-rc_6s          hfi/turn         19.66    93.4   1.12   0.838  angle lost
-rc_6s          hfi/handover     12.84    94.7   0.97   1.046  angle lost
-rc_6s          hfi/mtpa         19.66    93.4   1.12   0.986  angle lost
+rc_6s          hfi/duty          9.21    18.2   1.05   0.602  wrong torque
 rc_6s          hfi/hot          19.02    96.6   1.14   0.768  angle lost
-rc_r           hfi/creep        23.52    94.8   1.08   0.917  angle lost
 rc_r           hfi/turn         19.82    94.0   1.12   0.807  angle lost
-rc_r           hfi/handover     13.81    99.2   0.95   1.019  angle lost
 rc_r           hfi/mtpa         19.82    94.0   1.12   0.949  angle lost
-rc_r           hfi/slot        146.74   148.7   0.96       -  angle lost
 rc_r           hfi/hot          23.02    91.4   1.13   0.683  angle lost
 ec4_30         hfi/steps            -       -      -       -  not calibrated
 ec4_30         hfi/creep            -       -      -       -  not calibrated
@@ -43,10 +36,7 @@ ec4_30         hfi/slot             -       -      -       -  not calibrated
 ec4_30         hfi/scan             -       -      -       -  not calibrated
 ec4_30         hfi/hot              -       -      -       -  not calibrated
 ec4_30         ride                 -       -      -       -  not calibrated
-takuma_v1      hfi/turn         13.17    70.0   1.14   0.803  angle error
-takuma_v1      hfi/handover     11.47   101.5   0.96   0.981  angle lost
-takuma_v1      hfi/mtpa         13.17    70.0   1.14   0.945  angle error
-takuma_v1      hfi/hot          15.75    63.5   1.12   0.786  angle error
+takuma_v1      hfi/duty          3.38    10.0   1.07   0.603  wrong torque
 hypercore      slow/flip        19.18    91.9   1.29   0.908  angle lost
 hypercore      slow_v7/flip     20.46    96.5   1.29   0.899  angle lost
 hypercore      slow_ip/flip     19.18    91.9   1.29   0.908  angle lost

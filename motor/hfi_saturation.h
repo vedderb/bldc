@@ -113,6 +113,7 @@ typedef struct {
 			// flux between them. Flux steps of the half period in progress (b)
 			// and of the next two (a, next), in units of the carrier flux.
 			hfi_vec_t last, di, inc, a, b, next;
+			hfi_vec_t di2, inc2; // di and inc of the last update
 		};
 		struct {
 			hfi_vec_t zero, first, part;
