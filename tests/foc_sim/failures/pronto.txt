@@ -31,7 +31,6 @@ rc_r           hfi/handover     13.81    99.2   0.95   1.019  angle lost
 rc_r           hfi/mtpa         19.82    94.0   1.12   0.949  angle lost
 rc_r           hfi/slot        146.74   148.7   0.96       -  angle lost
 rc_r           hfi/hot          23.02    91.4   1.13   0.683  angle lost
-rc_r           ride              9.71    64.7   1.12   0.943  angle error
 ec4_30         hfi/steps            -       -      -       -  not calibrated
 ec4_30         hfi/creep            -       -      -       -  not calibrated
 ec4_30         hfi/turn             -       -      -       -  not calibrated

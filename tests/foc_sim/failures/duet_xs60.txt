@@ -45,7 +45,7 @@ rc_6s          hfi/creep          1   20.06    57.0   1.09   0.831  angle error
 rc_6s          hfi/creep          2   25.58    91.4   1.11   0.930  angle lost
 rc_6s          hfi/turn           1   18.36    91.3   1.14   0.742  angle lost
 rc_6s          hfi/turn           2   18.53    62.9   1.16   0.761  angle error
-rc_6s          hfi/handover       2   14.78    96.6   0.98   1.003  angle lost
+rc_6s          hfi/handover       1   13.55    92.4   0.97   1.031  angle lost
 rc_6s          hfi/duty           1   10.37    17.6   1.08   0.573  wrong torque
 rc_6s          hfi/mtpa           1   18.36    91.3   1.14   0.873  angle lost
 rc_6s          hfi/mtpa           2   18.53    62.9   1.16   0.895  angle error
@@ -61,7 +61,6 @@ rc_r           hfi/mtpa           1   21.91    92.6   1.12   0.888  angle lost
 rc_r           hfi/mtpa           2   19.64   107.5   1.14   0.760  angle lost
 rc_r           hfi/hot            1   40.06    97.1   1.06   0.238  angle lost
 rc_r           hfi/hot            2   37.16    98.7   1.07   0.328  angle lost
-rc_r           ride               1    9.49   106.4   1.14   0.910  angle lost
 rc_r           ride               2   49.85   107.2   1.08  -0.605  angle lost
 ec4_30         hfi/steps          1       -       -      -       -  not calibrated
 ec4_30         hfi/steps          2       -       -      -       -  not calibrated
@@ -516,7 +515,6 @@ ipm750         slow/flip          1   21.05    92.9   1.15   0.923  angle lost
 ipm750         slow/flip          2   21.11    92.5   1.16   0.930  angle lost
 ipm750         slow_ip/flip       1   21.05    92.9   1.15   0.923  angle lost
 ipm750         slow_ip/flip       2   21.11    92.5   1.16   0.930  angle lost
-spm1500        ride               2   11.68    56.7   1.15   0.707  wrong torque
 linear         hfi/steps          1       -       -      -       -  not calibrated
 linear         hfi/steps          2       -       -      -       -  not calibrated
 linear         hfi/creep          1       -       -      -       -  not calibrated
