@@ -412,6 +412,10 @@ static float lib_io_read_analog(VESC_PIN pin_vesc) {
 	return res;
 }
 
+static float lib_mc_get_input_voltage(void) {
+	return GET_INPUT_VOLTAGE();
+}
+
 static bool lib_io_get_st_pin(VESC_PIN vesc_pin, void **gpio, uint32_t *pin) {
 	bool analog;
 	return get_gpio(vesc_pin, (stm32_gpio_t**)gpio, pin, &analog);
@@ -1150,6 +1154,7 @@ lbm_value ext_load_native_lib(lbm_value *args, lbm_uint argn) {
 		cif.cif.foc_get_phase = mcpwm_foc_get_phase;
 		cif.cif.mc_get_state = mc_interface_get_state;
 		cif.cif.set_command_handler = commands_set_command_handler;
+		cif.cif.mc_get_input_voltage = lib_mc_get_input_voltage;
 
 		lib_init_done = true;
 	}
