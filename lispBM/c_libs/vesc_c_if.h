@@ -234,6 +234,10 @@ typedef enum {
 	VESC_PIN_HW_2,
 	VESC_PIN_NRF_SWDIO,
 	VESC_PIN_NRF_SWCLK,
+	VESC_PIN_ADC3,
+	// The inputs of the sin/cos encoder, for io_read_analog only
+	VESC_PIN_ENC_SIN,
+	VESC_PIN_ENC_COS,
 } VESC_PIN;
 
 typedef enum {
