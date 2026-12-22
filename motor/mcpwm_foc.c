@@ -3714,13 +3714,23 @@ static __attribute__((noinline)) void control_loop_raw(
 #endif
 }
 
-// Outlined coasting BEMF field-weakening ramp when 1-DOF is configured but inactive.
+// Field weakening while 1-DOF is configured but not active, e.g. when braking, as foc_run_fw is off then.
+// The d current leaves room for the voltage of the q current as well, with 5 % margin:
+// (w Lq iq)^2 + (w (lambda + Ld id))^2 = (0.95 v_max)^2
 FOC_AUX static __attribute__((noinline)) void control_loop_fw_bemf_track(
 		motor_all_state_t *motor_now, const mc_configuration *conf_now,
-		float speed_abs, float bemf, float v_max, float dt) {
-	const float i_fw_need = bemf > v_max ? (bemf - v_max) / (motor_now->p_ld * speed_abs) : 0.0f;
+		float speed_abs, float v_max, float dt) {
+	const float psi_room = 0.95f * v_max / speed_abs;
+	const float lq_iq = motor_now->p_lq * motor_now->m_motor_state.iq_filter;
+	const float rest = SQ(psi_room) - SQ(lq_iq);
+	const float psi_d = rest > 0.0f ? sqrtf(rest) : 0.0f;
+	const float i_fw_need = MAX(conf_now->foc_motor_flux_linkage - psi_d, 0.0f) * motor_now->p_inv_ld;
 	const float i_fw_target = MIN(i_fw_need, conf_now->foc_fw_current_max);
-	utils_step_towards((float*)&motor_now->m_i_fw_set, i_fw_target, dt * 20.0f);
+	if (conf_now->foc_fw_ramp_time < dt) {
+		motor_now->m_i_fw_set = i_fw_target;
+	} else {
+		utils_step_towards((float*)&motor_now->m_i_fw_set, i_fw_target, dt * motor_now->p_fw_ramp_rate);
+	}
 	motor_now->m_i_fw_set = MIN(motor_now->m_i_fw_set, i_fw_need);
 }
 
@@ -4433,7 +4443,7 @@ mtpa_run_fw:
 			const float bemf = conf_now->foc_motor_flux_linkage * speed_abs;
 			const float v_max = fk->one_by_sqrt3 * conf_now->l_max_duty * state_now->v_bus;
 			if (UTILS_UNLIKELY(bemf > v_max || motor_now->m_i_fw_set > 0.0f)) {
-				control_loop_fw_bemf_track(motor_now, conf_now, speed_abs, bemf, v_max, dt);
+				control_loop_fw_bemf_track(motor_now, conf_now, speed_abs, v_max, dt);
 			}
 		}
 
