@@ -44,8 +44,7 @@
 
 // Threads
 static THD_FUNCTION(packet_process_thread, arg);
-// Not in .ram4, as that is needed for the state of the motor control interrupt
-static THD_WORKING_AREA(packet_process_thread_wa, 2048);
+__attribute__((section(".ram4"))) static THD_WORKING_AREA(packet_process_thread_wa, 2048);
 
 // Variables
 static volatile bool thread_is_running = false;

@@ -126,62 +126,14 @@ static inline volatile setup_stats *stats_of(volatile motor_if_state_t *motor) {
 #endif
 }
 
-// Sampling variables
-#ifndef ADC_SAMPLE_MAX_LEN
-#define ADC_SAMPLE_MAX_LEN		1000 // 20 byte per sample
-#endif
-// One struct for each sample, so that a sample is stored and read through a single pointer.
-typedef struct {
-	int16_t curr0;
-	int16_t curr1;
-	int16_t curr2;
-	int16_t ph1;
-	int16_t ph2;
-	int16_t ph3;
-	int16_t vzero;
-	int16_t curr_fir;
-	int16_t f_sw;
-	uint8_t status;
-	int8_t phase;
-} adc_sample_t;
-
-__attribute__((section(".ram4"))) static volatile adc_sample_t m_samples[ADC_SAMPLE_MAX_LEN];
-
-typedef struct {
-	volatile uint16_t now;
-	uint16_t stop_ind;
-	uint16_t decim_cnt;
-	int16_t f_sw;
-	volatile uint8_t decim_int;
-	volatile uint8_t fast_ready;
-	volatile uint8_t is_second_motor;
-	volatile uint8_t active_motor; // 0 = off, 1 = motor 1, 2 = motor 2
-	float curr_scale;
-	float psi_scale;
-	float psi_250;
-	const volatile float *norm_ptr;
-	volatile adc_sample_t *samples_ptr;
-} mc_sample_fast_t;
-
 typedef struct {
 	float wrong_voltage_integrator;
 	void (*pwm_done_func)(void);
-	volatile debug_sampling_mode sample_mode;
-	mc_sample_fast_t samp;
 } mc_isr_shared_t;
 
-static volatile int m_sample_len;
-static volatile bool m_sample_raw;
-static volatile debug_sampling_mode m_sample_mode_last;
-static volatile int m_sample_offset_last;
-static volatile int m_sample_trigger;
 FOC_CCMRAM static mc_isr_shared_t m_isr_shared;
-#define m_sample_mode (m_isr_shared.sample_mode)
-#define m_samp (m_isr_shared.samp)
 #define pwn_done_func (m_isr_shared.pwm_done_func)
 #define m_wrong_voltage_integrator (m_isr_shared.wrong_voltage_integrator)
-static float m_sample_f_sw_dt = 0.0f;
-static int m_sample_f_sw_int = 0;
 static volatile gnss_data m_gnss = {0};
 static volatile bool m_wheel_speed_override = false;
 static volatile float m_wheel_speed_override_value = 0.0;
@@ -201,20 +153,13 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 static void run_timer_tasks(volatile motor_if_state_t *motor);
 static void update_stats(volatile motor_if_state_t *motor);
 static volatile motor_if_state_t *motor_now(void);
-static void send_sample_block(int ind, int offset);
 
 // DC where the hardware can run it and the configuration selects it, FOC otherwise
 #define IS_DC(conf)		(MCPWM_DC_SUPPORTED && (conf)->motor_type == MOTOR_TYPE_DC)
 
-// Function pointers
-static void(* volatile send_func_sample)(unsigned char *data, unsigned int len) = 0;
-
 // Threads
 static THD_WORKING_AREA(timer_thread_wa, 512);
 static THD_FUNCTION(timer_thread, arg);
-static THD_WORKING_AREA(sample_send_thread_wa, 512);
-static THD_FUNCTION(sample_send_thread, arg);
-static thread_t *sample_send_tp;
 static THD_WORKING_AREA(fault_stop_thread_wa, 512);
 static THD_FUNCTION(fault_stop_thread, arg);
 static thread_t *fault_stop_tp;
@@ -251,23 +196,10 @@ void mc_interface_init(bool reset_conf) {
 #endif
 	mc_interface_sanitize_configuration((mc_configuration*)&m_motor_1.m_conf);
 
-	m_sample_len = 1000;
-	m_samp.decim_int = 1;
-	m_samp.now = 0;
-	m_samp.fast_ready = 0;
-	m_sample_raw = false;
-	m_sample_trigger = 0;
-	m_sample_mode = DEBUG_SAMPLING_OFF;
-	m_sample_mode_last = DEBUG_SAMPLING_OFF;
-	m_sample_offset_last = 0;
-	m_samp.is_second_motor = 0;
-	m_samp.active_motor = 0;
-
 	mc_interface_stat_reset();
 
 	// Start threads
 	chThdCreateStatic(timer_thread_wa, sizeof(timer_thread_wa), NORMALPRIO, timer_thread, NULL);
-	chThdCreateStatic(sample_send_thread_wa, sizeof(sample_send_thread_wa), NORMALPRIO - 1, sample_send_thread, NULL);
 	chThdCreateStatic(fault_stop_thread_wa, sizeof(fault_stop_thread_wa), HIGHPRIO - 3, fault_stop_thread, NULL);
 	chThdCreateStatic(stat_thread_wa, sizeof(stat_thread_wa), NORMALPRIO, stat_thread, NULL);
 
@@ -458,7 +390,6 @@ void mc_interface_set_configuration(mc_configuration *configuration) {
 #endif
 
 	if (motor->m_conf.motor_type != configuration->motor_type) {
-		m_samp.fast_ready = 0;
 		if (MCPWM_DC_SUPPORTED) {
 			mcpwm_dc_deinit();
 		}
@@ -1336,72 +1267,35 @@ void mc_interface_update_pid_pos_offset(float angle_now, bool store) {
 	mempools_free_mcconf(mcconf);
 }
 
-static void mc_timer_isr_sample_fill_fast_consts(void) {
-	m_samp.curr_scale = (float)(8.0 / FAC_CURRENT);
-	m_samp.psi_scale = (float)(250.0 / (2.0 * M_PI));
-	m_samp.psi_250 = 250.0f;
-	m_samp.norm_ptr = m_samp.is_second_motor ? &ADC_curr_norm_value[3] : &ADC_curr_norm_value[0];
-	m_samp.samples_ptr = m_samples;
+/**
+ * The phase currents of the last ADC sample, also from the PWM callback.
+ *
+ * @param curr
+ * The three currents in A, or in ADC counts less their offsets when raw.
+ */
+void mc_interface_get_phase_currents(float *curr, bool raw) {
+	const int ofs = motor_now() == &m_motor_1 ? 0 : 3;
+	for (int i = 0;i < 3;i++) {
+		curr[i] = raw ? ADC_curr_raw[ofs + i] : ADC_curr_norm_value[ofs + i];
+	}
 }
 
-static void mc_timer_isr_update_sample_fsw(const mc_configuration *conf_now, debug_sampling_mode mode, float dt, int sample_int) {
-	if (dt > 0.0f && sample_int > 0) {
-		m_sample_f_sw_dt = dt;
-		m_sample_f_sw_int = sample_int;
-		m_samp.f_sw = (int16_t)(0.1f / (dt * (float)sample_int));
-	}
-	if (!m_sample_raw && !IS_DC(conf_now) && dt > 0.0f && dt == m_sample_f_sw_dt && sample_int == m_sample_f_sw_int) {
-		if (mode == DEBUG_SAMPLING_NOW) {
-			mc_timer_isr_sample_fill_fast_consts();
-			m_samp.stop_ind = (uint16_t)m_sample_len;
-			m_samp.fast_ready = 1;
-			return;
-		}
-		if (mode == DEBUG_SAMPLING_TRIGGER_FAULT || mode == DEBUG_SAMPLING_TRIGGER_FAULT_NOSEND) {
-			mc_timer_isr_sample_fill_fast_consts();
-			m_samp.stop_ind = 0xFFFFu;
-			m_samp.fast_ready = 1;
-			return;
-		}
-	}
-	m_samp.fast_ready = 0;
-}
+/**
+ * The phase voltages of the last ADC sample, also from the PWM callback.
+ *
+ * @param volts
+ * The three voltages in V, less the offsets of the configuration.
+ */
+void mc_interface_get_phase_voltages(float *volts) {
+	volatile motor_if_state_t *motor = motor_now();
+	const bool second = motor != &m_motor_1;
+	const float adc[3] = {
+			second ? ADC_V_L4_VOLTS : ADC_V_L1_VOLTS,
+			second ? ADC_V_L5_VOLTS : ADC_V_L2_VOLTS,
+			second ? ADC_V_L6_VOLTS : ADC_V_L3_VOLTS};
 
-void mc_interface_sample_print_data(debug_sampling_mode mode, uint16_t len, uint8_t decimation, bool raw, 
-		void(*reply_func)(unsigned char *data, unsigned int len)) {
-
-	send_func_sample = reply_func;
-
-	if (len > ADC_SAMPLE_MAX_LEN) {
-		len = ADC_SAMPLE_MAX_LEN;
-	}
-
-	if (mode == DEBUG_SAMPLING_SEND_LAST_SAMPLES) {
-		chEvtSignal(sample_send_tp, (eventmask_t) 1);
-	} else if (mode == DEBUG_SAMPLING_SEND_SINGLE_SAMPLE) {
-		send_sample_block(len, m_sample_offset_last);
-	} else {
-		// The ADC interrupt can run during setup, including inside motor_now().
-		// Arm it only after the sample format and motor have been selected.
-		m_samp.active_motor = 0;
-		m_sample_mode = DEBUG_SAMPLING_OFF;
-		m_samp.fast_ready = 0;
-		m_samp.decim_cnt = 0;
-		m_sample_trigger = -1;
-		m_samp.now = 0;
-		m_sample_len = len;
-		m_samp.decim_int = decimation;
-		m_sample_raw = raw;
-#ifdef HW_HAS_DUAL_MOTORS
-		m_samp.is_second_motor = (motor_now() == &m_motor_2) ? 1u : 0u;
-#else
-		m_samp.is_second_motor = 0u;
-#endif
-		if (motor_now()->m_fault_now == FAULT_CODE_NONE) {
-			mc_timer_isr_update_sample_fsw((const mc_configuration*)&motor_now()->m_conf, mode, motor_now()->m_isr_dt, decimation);
-		}
-		m_sample_mode = mode;
-		m_samp.active_motor = (mode != DEBUG_SAMPLING_OFF) ? (uint8_t)(m_samp.is_second_motor + 1u) : 0u;
+	for (int i = 0;i < 3;i++) {
+		volts[i] = (adc[i] - motor->m_conf.foc_offsets_voltage[i]) * ((VIN_R1 + VIN_R2) / VIN_R2) * ADC_VOLTS_PH_FACTOR;
 	}
 }
 
@@ -1780,156 +1674,6 @@ static __attribute__((noinline, cold)) void mc_timer_isr_set_dt(motor_if_state_t
 	}
 	motor->m_partial_reload = (uint16_t)reload;
 	motor->m_partial_cnt = (uint16_t)reload;
-	m_samp.fast_ready = 0;
-}
-
-// The end of a capture. The nosend modes leave sending to single sample requests.
-static __attribute__((noinline, cold)) void mc_timer_isr_debug_done(debug_sampling_mode sample_mode) {
-	m_samp.active_motor = 0;
-	m_samp.fast_ready = 0;
-	m_sample_mode_last = sample_mode;
-	m_sample_mode = DEBUG_SAMPLING_OFF;
-
-	if (sample_mode != DEBUG_SAMPLING_NOW && sample_mode != DEBUG_SAMPLING_START) {
-		m_sample_offset_last = m_sample_trigger - m_sample_len;
-	}
-
-	if (sample_mode != DEBUG_SAMPLING_TRIGGER_START_NOSEND &&
-			sample_mode != DEBUG_SAMPLING_TRIGGER_FAULT_NOSEND) {
-		chSysLockFromISR();
-		chEvtSignalI(sample_send_tp, (eventmask_t) 1);
-		chSysUnlockFromISR();
-	}
-}
-
-static __attribute__((noinline, cold)) void mc_timer_isr_debug_sample_slow(
-		motor_if_state_t *motor, const mc_configuration *conf_now, mc_state state,
-		float current, bool is_second_motor, float dt) {
-	const debug_sampling_mode sample_mode = m_sample_mode;
-	int ind = m_samp.now;
-
-	if (sample_mode == DEBUG_SAMPLING_NOW || sample_mode == DEBUG_SAMPLING_START) {
-		if (ind == m_sample_len) {
-			mc_timer_isr_debug_done(sample_mode);
-			return;
-		}
-		if (sample_mode == DEBUG_SAMPLING_START && state != MC_STATE_RUNNING && ind == 0) {
-			return;
-		}
-	} else {
-		const bool is_start = sample_mode == DEBUG_SAMPLING_TRIGGER_START ||
-				sample_mode == DEBUG_SAMPLING_TRIGGER_START_NOSEND;
-		const bool is_fault = sample_mode == DEBUG_SAMPLING_TRIGGER_FAULT ||
-				sample_mode == DEBUG_SAMPLING_TRIGGER_FAULT_NOSEND;
-		if (!is_start && !is_fault) {
-			return;
-		}
-		if (ind >= ADC_SAMPLE_MAX_LEN) {
-			ind = 0;
-		}
-		const int trigger = m_sample_trigger;
-		if (trigger >= 0) {
-			int sample_last = trigger - m_sample_len;
-			if (sample_last < 0) {
-				sample_last += ADC_SAMPLE_MAX_LEN;
-			}
-			if (ind == sample_last) {
-				mc_timer_isr_debug_done(sample_mode);
-				return;
-			}
-		} else if (is_start ? state == MC_STATE_RUNNING : motor->m_fault_now != FAULT_CODE_NONE) {
-			m_sample_trigger = ind;
-		}
-	}
-
-	const int sample_int = m_samp.decim_int;
-	if (++m_samp.decim_cnt < sample_int) {
-		return;
-	}
-	m_samp.decim_cnt = 0;
-
-	if (ind >= ADC_SAMPLE_MAX_LEN) {
-		ind = 0;
-	}
-
-	if (dt != m_sample_f_sw_dt || sample_int != m_sample_f_sw_int) {
-		m_sample_f_sw_dt = dt;
-		m_sample_f_sw_int = sample_int;
-		m_samp.f_sw = (int16_t)(0.1f / (dt * (float)sample_int));
-	}
-	if (!m_sample_raw && !IS_DC(conf_now)) {
-		if (sample_mode == DEBUG_SAMPLING_NOW || sample_mode == DEBUG_SAMPLING_START) {
-			mc_timer_isr_sample_fill_fast_consts();
-			m_samp.stop_ind = (uint16_t)m_sample_len;
-			m_samp.fast_ready = 1;
-		} else if (m_sample_trigger >= 0) {
-			int sample_last = m_sample_trigger - m_sample_len;
-			if (sample_last < 0) {
-				sample_last += ADC_SAMPLE_MAX_LEN;
-			}
-			mc_timer_isr_sample_fill_fast_consts();
-			m_samp.stop_ind = (uint16_t)((sample_last == 0) ? ADC_SAMPLE_MAX_LEN : sample_last);
-			m_samp.fast_ready = 1;
-		} else if (sample_mode == DEBUG_SAMPLING_TRIGGER_FAULT ||
-				sample_mode == DEBUG_SAMPLING_TRIGGER_FAULT_NOSEND) {
-			mc_timer_isr_sample_fill_fast_consts();
-			m_samp.stop_ind = 0xFFFFu;
-			m_samp.fast_ready = 1;
-		}
-	}
-
-	adc_sample_t *s = (adc_sample_t*)&m_samples[ind];
-	const bool is_foc = !IS_DC(conf_now);
-	const int curr_ofs = is_second_motor ? 3 : 0;
-
-	int v1, v2, v3;
-	if (is_second_motor) {
-		v1 = ADC_V_L4; v2 = ADC_V_L5; v3 = ADC_V_L6;
-	} else {
-		v1 = ADC_V_L1; v2 = ADC_V_L2; v3 = ADC_V_L3;
-	}
-
-	int zero = 0;
-	if (is_foc) {
-		zero = (int)(((uint32_t)(v1 + v2 + v3) * 21846u) >> 16);
-		float phase_steps = motor->m_foc->m_motor_state.phase * (float)(250.0 / (2.0 * M_PI));
-		while (phase_steps < 0.0f) { phase_steps += 250.0f; }
-		while (phase_steps >= 250.0f) { phase_steps -= 250.0f; }
-		s->phase = (uint8_t)phase_steps;
-	} else {
-		s->phase = 0;
-	}
-
-	if (m_sample_raw) {
-		s->curr0 = ADC_curr_raw[curr_ofs];
-		s->curr1 = ADC_curr_raw[curr_ofs + 1];
-		s->curr2 = ADC_curr_raw[curr_ofs + 2];
-	} else {
-		s->curr0 = ADC_curr_norm_value[curr_ofs] * (float)(8.0 / FAC_CURRENT);
-		s->curr1 = ADC_curr_norm_value[curr_ofs + 1] * (float)(8.0 / FAC_CURRENT);
-		s->curr2 = ADC_curr_norm_value[curr_ofs + 2] * (float)(8.0 / FAC_CURRENT);
-	}
-
-	s->ph1 = v1 - zero;
-	s->ph2 = v2 - zero;
-	s->ph3 = v3 - zero;
-	s->vzero = zero;
-	s->curr_fir = (int16_t)(current * (float)(8.0 / FAC_CURRENT));
-	s->f_sw = m_samp.f_sw;
-	s->status = 0;
-
-	m_samp.now = ind + 1;
-}
-
-// Cold FOC wrapper with matching (motor) signature so mc_timer_isr_debug_sample_foc
-// can tail-call it cleanly and mc_interface_mc_timer_isr_foc needs not keep state live.
-static __attribute__((noinline, cold, noipa)) void mc_timer_isr_debug_sample_foc_slow(
-		motor_if_state_t *motor) {
-	const motor_all_state_t *foc = motor->m_foc;
-	const motor_state_t *fs = &foc->m_motor_state;
-	const float current = fs->i_bus < 0.0f ? -fs->i_abs : fs->i_abs;
-	mc_timer_isr_debug_sample_slow(motor, (const mc_configuration*)&motor->m_conf, foc->m_state, current,
-			(bool)m_samp.is_second_motor, motor->m_isr_dt);
 }
 
 #pragma GCC pop_options
@@ -1950,70 +1694,6 @@ FOC_ICODERAM __attribute__((aligned(16))) static __attribute__((noinline)) void 
 	motor->m_amp_seconds_partial = 0.0f;
 	motor->m_watt_seconds_partial = 0.0f;
 	motor->m_partial_cnt = motor->m_partial_reload;
-}
-
-// lo in the low and hi in the high halfword
-static inline uint32_t mc_pack_h16(uint32_t lo, uint32_t hi) {
-	return (lo & 0xFFFFu) | (hi << 16);
-}
-
-// Fast FOC debug sampling pure tail-call leaf in zero-wait-state RAM (zero lr push, zero SRAM1 float literals).
-FOC_ICODERAM __attribute__((aligned(16))) static __attribute__((noinline)) void mc_timer_isr_debug_sample_foc(
-		motor_if_state_t *motor) {
-	mc_sample_fast_t *sf = &m_samp;
-	uint32_t ind = sf->now;
-
-	if (UTILS_UNLIKELY(!sf->fast_ready || ind == sf->stop_ind)) {
-		mc_timer_isr_debug_sample_foc_slow(motor);
-		return;
-	}
-
-	const uint32_t decim = (uint32_t)sf->decim_cnt + 1u;
-	if (decim < sf->decim_int) {
-		sf->decim_cnt = (uint16_t)decim;
-		return;
-	}
-	sf->decim_cnt = 0;
-
-	if (UTILS_UNLIKELY(ind >= ADC_SAMPLE_MAX_LEN)) {
-		ind = 0;
-	}
-	sf->now = (uint16_t)(ind + 1u);
-
-	const motor_state_t *fs = &motor->m_foc->m_motor_state;
-	const float curr_scale = sf->curr_scale;
-	const float *norm = (const float *)sf->norm_ptr;
-	// Keep c2 and cf in VFP registers across the ADC voltage pack so integer register pressure stays minimal.
-	const float f_c0 = norm[0] * curr_scale;
-	const float f_c1 = norm[1] * curr_scale;
-	const float f_c2 = norm[2] * curr_scale;
-	const float f_cf = (fs->i_bus < 0.0f ? -fs->i_abs : fs->i_abs) * curr_scale;
-	// phase is wrapped to [-pi, pi] by control_loop; shifting by +250 keeps conversion non-negative.
-	uint32_t psi = (uint32_t)(int32_t)(fs->phase * sf->psi_scale + sf->psi_250);
-	if (psi >= 250u) {
-		psi -= 250u;
-	}
-
-	// Pack 20-byte adc_sample_t into 5 aligned 32-bit word stores.
-	_Static_assert(sizeof(adc_sample_t) == 20, "adc_sample_t must stay 20 bytes");
-	uint32_t *dst = (uint32_t *)&sf->samples_ptr[ind];
-	dst[0] = mc_pack_h16((uint32_t)(int32_t)f_c0, (uint32_t)(int32_t)f_c1);
-	dst[4] = (uint32_t)(uint16_t)sf->f_sw | (psi << 24);
-	uint32_t v1, v2, v3;
-#ifdef HW_HAS_DUAL_MOTORS
-	if (sf->is_second_motor) {
-		v1 = ADC_V_L4; v2 = ADC_V_L5; v3 = ADC_V_L6;
-	} else
-#endif
-	{
-		v1 = ADC_V_L1; v2 = ADC_V_L2; v3 = ADC_V_L3;
-	}
-
-	// Exact for all 12-bit ADC sums 0..12285: (sum * 21846) >> 16 == sum / 3
-	const uint32_t zero = ((v1 + v2 + v3) * 21846u) >> 16;
-	dst[1] = mc_pack_h16((uint32_t)(int32_t)f_c2, v1 - zero);
-	dst[2] = mc_pack_h16(v2 - zero, v3 - zero);
-	dst[3] = zero | ((uint32_t)(int32_t)f_cf << 16);
 }
 
 static __attribute__((noinline, cold)) void mc_timer_isr_foc_dt_changed(
@@ -2168,12 +1848,6 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr_foc(
 
 	FOC_PROFILE_LINE_FINE()
 
-	if (UTILS_UNLIKELY(isr->samp.active_motor == (uint8_t)(is_second_motor ? 2u : 1u))) {
-		mc_timer_isr_debug_sample_foc(motor);
-	}
-
-	FOC_PROFILE_LINE_FINE()
-
 	ledpwm_update_pwm();
 }
 
@@ -2236,10 +1910,6 @@ void mc_interface_mc_timer_isr(bool is_second_motor, float dt) {
 
 	if (UTILS_UNLIKELY(--motor->m_partial_cnt == 0u)) {
 		mc_timer_isr_flush_partial(motor);
-	}
-
-	if (UTILS_UNLIKELY(m_sample_mode != DEBUG_SAMPLING_OFF && (bool)m_samp.is_second_motor == is_second_motor)) {
-		mc_timer_isr_debug_sample_slow(motor, conf_now, state, current, is_second_motor, dt);
 	}
 
 	ledpwm_update_pwm();
@@ -2910,91 +2580,6 @@ static THD_FUNCTION(stat_thread, arg) {
 	}
 }
 
-static void send_sample_block(int ind, int offset) {
-	uint8_t buffer[50];
-	int32_t index = 0;
-	int ind_samp = ind + offset;
-
-	while (ind_samp >= ADC_SAMPLE_MAX_LEN) {
-		ind_samp -= ADC_SAMPLE_MAX_LEN;
-	}
-
-	while (ind_samp < 0) {
-		ind_samp += ADC_SAMPLE_MAX_LEN;
-	}
-
-	volatile adc_sample_t *s = &m_samples[ind_samp];
-
-	buffer[index++] = COMM_SAMPLE_PRINT;
-
-	buffer_append_int16(buffer, ind, &index);
-
-	if (m_sample_raw) {
-		buffer_append_float32_auto(buffer, (float)s->curr0, &index);
-		buffer_append_float32_auto(buffer, (float)s->curr1, &index);
-		buffer_append_float32_auto(buffer, (float)s->curr2, &index);
-		buffer_append_float32_auto(buffer, (float)s->ph1, &index);
-		buffer_append_float32_auto(buffer, (float)s->ph2, &index);
-		buffer_append_float32_auto(buffer, (float)s->ph3, &index);
-		buffer_append_float32_auto(buffer, (float)s->vzero, &index);
-		buffer_append_float32_auto(buffer, (float)s->curr_fir, &index);
-	} else {
-		buffer_append_float32_auto(buffer, (float)s->curr0 / (8.0 / FAC_CURRENT), &index);
-		buffer_append_float32_auto(buffer, (float)s->curr1 / (8.0 / FAC_CURRENT), &index);
-		buffer_append_float32_auto(buffer, (float)s->curr2 / (8.0 / FAC_CURRENT), &index);
-		buffer_append_float32_auto(buffer, ((float)s->ph1 / 4096.0 * V_REG) * ((VIN_R1 + VIN_R2) / VIN_R2) * ADC_VOLTS_PH_FACTOR, &index);
-		buffer_append_float32_auto(buffer, ((float)s->ph2 / 4096.0 * V_REG) * ((VIN_R1 + VIN_R2) / VIN_R2) * ADC_VOLTS_PH_FACTOR, &index);
-		buffer_append_float32_auto(buffer, ((float)s->ph3 / 4096.0 * V_REG) * ((VIN_R1 + VIN_R2) / VIN_R2) * ADC_VOLTS_PH_FACTOR, &index);
-		buffer_append_float32_auto(buffer, ((float)s->vzero / 4096.0 * V_REG) * ((VIN_R1 + VIN_R2) / VIN_R2) * ADC_VOLTS_INPUT_FACTOR, &index);
-		buffer_append_float32_auto(buffer, (float)s->curr_fir / (8.0 / FAC_CURRENT), &index);
-	}
-
-	buffer_append_float32_auto(buffer, (float)s->f_sw * 10.0, &index);
-	buffer[index++] = s->status;
-	buffer[index++] = s->phase;
-	buffer_append_int32(buffer, ind, &index);
-
-	send_func_sample(buffer, index);
-}
-
-static THD_FUNCTION(sample_send_thread, arg) {
-	(void)arg;
-
-	chRegSetThreadName("SampleSender");
-	sample_send_tp = chThdGetSelfX();
-
-	for(;;) {
-		chEvtWaitAny((eventmask_t) 1);
-
-		int len = 0;
-		int offset = 0;
-
-		switch (m_sample_mode_last) {
-		case DEBUG_SAMPLING_NOW:
-		case DEBUG_SAMPLING_START:
-			len = m_sample_len;
-			break;
-
-		case DEBUG_SAMPLING_TRIGGER_START:
-		case DEBUG_SAMPLING_TRIGGER_FAULT:
-		case DEBUG_SAMPLING_TRIGGER_START_NOSEND:
-		case DEBUG_SAMPLING_TRIGGER_FAULT_NOSEND:
-			len = ADC_SAMPLE_MAX_LEN;
-			offset = m_sample_trigger - m_sample_len;
-			break;
-
-		default:
-			break;
-		}
-
-		m_sample_offset_last = offset;
-
-		for (int i = 0;i < len;i++) {
-			send_sample_block(i, offset);
-		}
-	}
-}
-
 static THD_FUNCTION(fault_stop_thread, arg) {
 	(void)arg;
 
@@ -3082,7 +2667,6 @@ static THD_FUNCTION(fault_stop_thread, arg) {
 		}
 
 		motor->m_fault_now = fault_data_copy.fault_code;
-		m_samp.fast_ready = 0;
 	}
 }
 

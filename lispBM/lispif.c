@@ -32,22 +32,16 @@
 #include "lbm_prof.h"
 #include "utils.h"
 
-#define LBM_MEMORY_SIZE_28K LBM_MEMORY_SIZE_64BYTES_TIMES_X(448)
-#define LBM_MEMORY_BITMAP_SIZE_28K LBM_MEMORY_BITMAP_SIZE(448)
-
 #ifndef EXTENSION_STORAGE_SIZE
 #define EXTENSION_STORAGE_SIZE		332
 #endif
 
-#ifndef ADC_SAMPLE_MAX_LEN
-#define ADC_SAMPLE_MAX_LEN			1000 // 20 byte per sample
-#endif
-
-// The heap takes most of what is left of the core coupled RAM (.ram4). 128 bytes of that are left
-// over, as the state of the motors is there too, and the dual motor hardware has it twice.
-#define HEAP_SIZE					(((1024 * 24 - 128 + (1000 - ADC_SAMPLE_MAX_LEN) * 20) - (EXTENSION_STORAGE_SIZE * sizeof(lbm_extension_t))) / sizeof(lbm_cons_t))
-#define LISP_MEM_SIZE				LBM_MEMORY_SIZE_28K
-#define LISP_MEM_BITMAP_SIZE		LBM_MEMORY_BITMAP_SIZE_28K
+// The heap and the extensions are in the core coupled RAM (.ram4), with the state of the motors
+// and some thread stacks. The memory is in the main RAM, as the DMA of native libs reaches only that.
+#define HEAP_SIZE					(((1024 * 24 - 128) - (EXTENSION_STORAGE_SIZE * sizeof(lbm_extension_t))) / sizeof(lbm_cons_t))
+#define LISP_MEM_BLOCKS				662 // Of 64 bytes
+#define LISP_MEM_SIZE				LBM_MEMORY_SIZE_64BYTES_TIMES_X(LISP_MEM_BLOCKS)
+#define LISP_MEM_BITMAP_SIZE		LBM_MEMORY_BITMAP_SIZE(LISP_MEM_BLOCKS)
 #define GC_STACK_SIZE				160
 #define PRINT_STACK_SIZE			128
 #define EXT_LOAD_CALLBACK_LEN		20
