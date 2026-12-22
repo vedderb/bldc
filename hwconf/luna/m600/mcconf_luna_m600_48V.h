@@ -135,9 +135,6 @@
 // Observer Gain At Minimum Duty
 #define MCCONF_FOC_OBSERVER_GAIN_SLOW 0.05
 
-// Observer Offset
-#define MCCONF_FOC_OBSERVER_OFFSET -1
-
 // Duty Downramp Kp
 #define MCCONF_FOC_DUTY_DOWNRAMP_KP 10
 

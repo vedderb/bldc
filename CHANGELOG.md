@@ -15,7 +15,7 @@
 * Removed the built-in Black Magic Probe, which now is the SWD Programmer package. This frees about 30 KB of flash.
 * Native libraries can use the SWD pins of the built-in nRF module as VESC_PIN_NRF_SWDIO and VESC_PIN_NRF_SWCLK.
 * LispBM: get-rpm-fast, get-rpm-faster, get-rpm-set and get-speed-set now follow Invert Motor Direction like get-rpm. This flips their sign on inverted motors.
-* ABI and Sin/Cos encoders: compensate the delay between the current sample and the applied voltage, depending on the sample mode. Improves operation at high ERPM compared to the switching frequency, e.g. in field weakening.
+* Every angle source compensates the delay between the current sample and the applied voltage, depending on the sample mode: the observers, Hall sensors and all encoders. Improves operation at high ERPM compared to the switching frequency, e.g. in field weakening. Observer Offset (foc_observer_offset) is removed, as the observers align their angle with the current sample themselves.
 * The encoder is read at the start of the control loop, closer to the current samples.
 * Overmodulation: the observer, vd/vq and the power estimate use the voltage that is applied after clipping to the hexagon, instead of the requested voltage.
 * Overmodulation factor: now the fundamental output voltage relative to the highest one without overmodulation, up to 1.103 for six-step. The current controllers use at most 1.08, hardware with low-side shunts allows at most 1.05 and hardware with phase shunts 1.10. NOTE: existing configurations get more voltage for the same factor, e.g. 1.05 used to give 1.03.

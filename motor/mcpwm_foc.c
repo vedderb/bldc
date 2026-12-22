@@ -93,7 +93,7 @@ FOC_AUX static __attribute__((noinline)) float sensor_mode_other(motor_all_state
 static __attribute__((noinline)) float sensor_openloop_assist(motor_all_state_t *motor_now,
 		const mc_configuration *conf_now, float iq_set_tmp);
 FOC_AUX static __attribute__((noinline)) void read_encoder_phase_other(motor_all_state_t *motor_now,
-		const mc_configuration *conf_now, encoder_type_t type);
+		const mc_configuration *conf_now);
 FOC_ICODERAM static __attribute__((noinline)) void update_pos_pid_div(motor_all_state_t *motor_now, float angle_now);
 FOC_ICODERAM static __attribute__((noinline)) void audio_inject(motor_all_state_t *motor, float dt,
 		float voltage_normalize, float s, float c);
@@ -3938,9 +3938,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	if (UTILS_LIKELY(!virt_conn && encoder_type == ENCODER_TYPE_SINCOS)) {
 		enc_sincos_read_phase_fast(&encoder_cfg_sincos, motor_now);
 	} else if (virt_conn || encoder_type != ENCODER_TYPE_NONE) {
-		read_encoder_phase_other(motor_now, conf_now, encoder_type);
-	} else {
-		motor_now->m_phase_out_advance = 0.0;
+		read_encoder_phase_other(motor_now, conf_now);
 	}
 
 #ifdef AD2S1205_SAMPLE_GPIO
@@ -4247,10 +4245,6 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 				foc_observer_update(state_now->v_alpha, state_now->v_beta,
 						state_now->i_alpha, state_now->i_beta,
 						dt, &(motor_now->m_observer_state), &motor_now->m_phase_now_observer, motor_now);
-
-				// Compensate from the phase lag caused by the switching frequency. This is important for motors
-				// that run on high ERPM compared to the switching frequency.
-				motor_now->m_phase_now_observer += motor_now->m_pll_speed * motor_now->p_obs_ofs_dt;
 				foc_norm_rad_fast((float*)&motor_now->m_phase_now_observer);
 			} else {
 				// Reconstruct stator flux from the new angle after an HFI or forced-angle interval.
@@ -5553,11 +5547,10 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	float i_abs_f_val = NORM2_f(id_f, iq_f);
 	bool use_flux = foc_flux_controls_angle_fast(motor) && !do_hfi;
 	use_flux = use_flux && !sat_inj;
-	// Like ABI the flux observer gives the angle at the current sample, with its own speed for the lead.
-	// Set before 1-DOF control, which leads the output by what the inverse Park transform does not.
-	if (use_flux) {
-		motor->m_phase_out_advance = foc_flux_lead(motor);
-	}
+	// The angle sources give the angle at the current sample, and the voltage is applied p_out_delay later.
+	// HFI injects at its own angle, and an override is the angle to apply.
+	motor->m_phase_out_advance = motor->m_cc_was_hfi || motor->m_phase_override ?
+			0.0f : foc_out_lead(motor, use_flux);
 	const bool was_1dof = motor->m_1dof.active;
 	state_m->i_abs_filter = i_abs_f_val;
 
@@ -5609,7 +5602,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	float mod_alpha = c * state_m->mod_d - s * state_m->mod_q;
 	float mod_beta = c * state_m->mod_q + s * state_m->mod_d;
 
-	// Ahead by what the rotor turns until the voltage is applied, when the angle is that of the current sample
+	// Ahead by what the rotor turns until the voltage is applied
 	const float lead = motor->m_phase_out_advance;
 	if (lead != 0.0f) {
 		foc_rotate_lead(lead, &mod_alpha, &mod_beta);
@@ -6154,7 +6147,6 @@ static __attribute__((noinline, cold)) float encoder_correction(float enc_ang) {
 FOC_AUX static __attribute__((noinline, cold)) void read_encoder_phase_virtual(
 		motor_all_state_t *motor_now, const mc_configuration *conf_now, bool encoder_mode) {
 	(void)conf_now;
-	motor_now->m_phase_out_advance = 0.0f;
 	float enc_ang = 0.0f;
 	if (encoder_mode) {
 		enc_ang = virtual_motor_get_angle_deg();
@@ -6171,8 +6163,7 @@ FOC_AUX static __attribute__((noinline, cold)) void read_encoder_phase_virtual(
 	motor_now->m_enc_ang_deg = enc_ang;
 }
 
-static void read_encoder_phase_other(motor_all_state_t *motor_now, const mc_configuration *conf_now,
-		encoder_type_t type) {
+static void read_encoder_phase_other(motor_all_state_t *motor_now, const mc_configuration *conf_now) {
 	const bool encoder_mode = conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER ||
 			conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER_AB;
 
@@ -6183,16 +6174,6 @@ static void read_encoder_phase_other(motor_all_state_t *motor_now, const mc_conf
 
 	// SinCos is read by enc_sincos_read_phase_fast
 	const float enc_ang = encoder_read_deg();
-
-	// ABI gives the angle at the current sample, but the voltage is applied p_out_delay later. The flux
-	// observer sets its lead in control_current, the other observers have their own offset and the other
-	// encoders are read asynchronously.
-	float phase_out_advance = 0.0f;
-	if (encoder_mode && motor_now->m_using_encoder &&
-			(type == ENCODER_TYPE_ABI || type == ENCODER_TYPE_PWM_ABI)) {
-		phase_out_advance = motor_now->m_speed_est_fast * motor_now->p_out_delay;
-	}
-	motor_now->m_phase_out_advance = phase_out_advance;
 
 	FOC_PROFILE_LINE_FINE();
 
@@ -6286,21 +6267,17 @@ static float control_loop_off(motor_all_state_t *motor_now, float dt, bool is_se
 					state_now->i_alpha, state_now->i_beta,
 					dt, &(motor_now->m_observer_state), shorted ? &phase_shorted : 0, motor_now);
 
-	// The observer phase offset has to be added here as well, with 0.5 switching cycles offset
-	// compared to when running. Otherwise going from undriven to driven causes a current
-	// spike.
-	float phase_offset = conf_now->foc_observer_offset;
 	if (shorted) {
 		// The state of Ortega is the stator flux, which only has the angle of the rotor without
 		// current. Its phase output subtracts the current, as when running. Without that the angle stopped
 		// during the short and the short was released at speed.
 		motor_now->m_phase_now_observer = phase_shorted;
-		phase_offset += 0.5;
 	} else {
+		// The current controllers start from the back-EMF in this frame. Half a period ahead of the mean of the last
+		// two flux vectors gave Ortega and MxLemming the smallest current spike when driven again in the FOC simulator.
 		motor_now->m_phase_now_observer = utils_fast_atan2(motor_now->m_x2_prev + motor_now->m_observer_state.x2,
-														   motor_now->m_x1_prev + motor_now->m_observer_state.x1);
+				motor_now->m_x1_prev + motor_now->m_observer_state.x1) + 0.5f * motor_now->m_pll_speed * dt;
 	}
-	motor_now->m_phase_now_observer += motor_now->m_pll_speed * dt * phase_offset;
 	utils_norm_angle_rad((float*)&motor_now->m_phase_now_observer);
 
 	motor_now->m_x1_prev = motor_now->m_observer_state.x1;

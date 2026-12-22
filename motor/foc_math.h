@@ -290,7 +290,6 @@ typedef struct {
 	float dt_24; // 24 * dt
 	float dt_056; // 0.56 * dt
 	float dt_08; // 0.8 * dt
-	float half_dt; // 0.5 * dt
 	bool ipm;
 	bool lq_set; // foc_flux_lq is set
 	bool tracking;
@@ -435,7 +434,7 @@ typedef struct motor_all_state_s {
 	int m_tachometer_abs;
 	float m_pos_pid_now;
 	float m_gamma_now;
-	float m_phase_out_advance; // Added to the phase in the inverse Park transform, see p_out_delay. Set where the angle is read.
+	float m_phase_out_advance; // Added to the phase in the inverse Park transform, see p_out_delay
 	foc_1dof_state m_1dof;
 	int m_duty1_next, m_duty2_next, m_duty3_next;
 #ifdef HW_HAS_PHASE_SHUNTS
@@ -494,7 +493,6 @@ typedef struct motor_all_state_s {
 	float p_pf_warmup_rad; // Warm-up speed ceiling in rad/s, 0 when disabled
 	float p_pf_tol_sq; // (l_max_vin * 0.05)^2
 #endif
-	float p_obs_ofs_dt; // p_dt * (0.5 + foc_observer_offset)
 	float p_enc_scale; // Pre-scaled encoder deg->turns factor with inversion
 	float p_enc_ofs; // Pre-scaled encoder offset in turns
 	float p_1dof_radius; // Same without the limit for the current controllers
@@ -587,10 +585,11 @@ static inline bool foc_flux_controls_angle_fast(const motor_all_state_t *motor) 
 // following zero vector. Lead only the voltage by the time to its centre.
 // The Park transform must keep the angle at which current was sampled.
 // In all three sample modes (V0, V0_V7, V0_V7_INTERPOL), the lead time equals p_out_delay.
-static inline __attribute__((always_inline)) float foc_flux_lead(const motor_all_state_t *motor) {
+// The flux observer has its own speed, which is closer to that of its angle.
+static inline __attribute__((always_inline)) float foc_out_lead(const motor_all_state_t *motor, bool use_flux) {
 	const foc_consts_t *fk = &g_foc_k;
 	const float lim = fk->flux_cop_k;
-	float lead = motor->m_flux.speed * motor->p_out_delay;
+	float lead = (use_flux ? motor->m_flux.speed : motor->m_speed_est_fast) * motor->p_out_delay;
 	if (UTILS_UNLIKELY(fabsf(lead) > lim)) {
 		lead = lead > 0.f ? lim : -lim;
 	}

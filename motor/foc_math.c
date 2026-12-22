@@ -556,6 +556,10 @@ FOC_ICODERAM foc_vec2_t foc_svm_apply_and_limit(float alpha, float beta,
 void foc_observer_update_legacy_call(float v_alpha, float v_beta, float i_alpha, float i_beta,
 		float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
 	foc_observer_update_legacy(v_alpha, v_beta, i_alpha, i_beta, dt, state, phase, motor);
+	// The voltage they integrate is centred on the current sample, which takes their angle half a period past it
+	if (phase) {
+		*phase -= 0.5f * dt * motor->m_pll_speed;
+	}
 }
 
 // In flash: mutually exclusive with 1-DOF control (p_fw_enabled is false when 1-DOF is active).
@@ -825,7 +829,6 @@ void foc_precalc_live_values(motor_all_state_t *motor) {
 		s1->p_r_inv_ld_dt = conf_now->foc_motor_r * motor->p_inv_ld * dt;
 		s1->p_ld_minus_lq = motor->p_ld - motor->p_lq;
 	}
-	motor->p_obs_ofs_dt = motor->p_dt * (0.5f + conf_now->foc_observer_offset);
 	const float enc_inv = conf_now->foc_encoder_inverted ? -1.0f : 1.0f;
 	motor->p_enc_scale = enc_inv * conf_now->foc_encoder_ratio * (float)(1.0 / 360.0);
 	// Add 2 whole turns so turns stays >= 0 before rounding into [-0.5, 0.5).

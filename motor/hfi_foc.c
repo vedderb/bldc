@@ -316,15 +316,6 @@ HFI_COLD_OS bool hfi_foc_catch_rotor(const hfi_foc_t *h, motor_all_state_t *m) {
 	st->vd_int = 0.f;
 	mc_foc_cc_decoupling_mode mode = m->m_conf->foc_cc_decoupling;
 	st->vq_int = emf;
-	if (!flux_active(m)) {
-		// A negative observer offset retards the frame used for the first
-		// PWM update. Advance the preload, leaving the sampled angle alone.
-		float lead = clip_f(-m->m_conf->foc_observer_offset, 0.f, .75f);
-		float sn, cs;
-		utils_fast_sincos_call(clamp_abs_f(speed * m->p_dt * lead, .7f), &sn, &cs);
-		st->vd_int = -sn * emf;
-		st->vq_int = cs * emf;
-	}
 	if (mode == FOC_CC_DECOUPLING_BEMF || mode == FOC_CC_DECOUPLING_CROSS_BEMF) {
 		st->vq_int -= foc_bemf(m->m_conf, speed);
 	}

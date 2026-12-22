@@ -121,14 +121,8 @@ static __attribute__((noinline, cold)) float enc_sincos_angle(
 // The rest of enc_sincos_read_phase_fast for any angle and with the encoder correction
 static __attribute__((noinline, cold, noipa)) void enc_sincos_phase_finish_slow(
 		ENCSINCOS_config_t *cfg, motor_all_state_t *motor_now, float angle) {
-	const mc_configuration *conf_now = motor_now->m_conf;
 	utils_norm_angle(&angle);
 	cfg->state.last_enc_angle = angle;
-
-	const bool encoder_mode = conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER ||
-			conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER_AB;
-	motor_now->m_phase_out_advance = (encoder_mode && motor_now->m_using_encoder) ?
-			(motor_now->m_speed_est_fast * motor_now->p_out_delay) : 0.0f;
 
 	float turns = angle * motor_now->p_enc_scale + motor_now->p_enc_ofs;
 	if (UTILS_UNLIKELY(g_backup.enc_corr_en == 1)) {
@@ -222,14 +216,6 @@ FOC_ICODERAM void enc_sincos_read_phase_fast(ENCSINCOS_config_t *cfg, motor_all_
 
 	cfg->state.last_enc_angle = angle;
 	motor_now->m_enc_ang_deg = angle;
-	float adv = fk->zero;
-	if (motor_now->m_using_encoder) {
-		const uint32_t smode = motor_now->m_conf->foc_sensor_mode;
-		if (smode == FOC_SENSOR_MODE_ENCODER || smode == FOC_SENSOR_MODE_ENCODER_AB) {
-			adv = speed * motor_now->p_out_delay;
-		}
-	}
-	motor_now->m_phase_out_advance = adv;
 
 	float turns = angle * motor_now->p_enc_scale + motor_now->p_enc_ofs;
 	turns -= (float)(int)(turns + 0.5f);

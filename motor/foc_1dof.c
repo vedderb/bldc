@@ -39,12 +39,8 @@
 #define ESC_GRAD_GAIN		(2.0f / ESC_AMPLITUDE)
 #define ESC_TRIM_SCALED		(ESC_TRIM_RATE * ESC_GRAD_GAIN)
 
-// The voltage is applied p_out_delay after the currents are sampled, so it lags the current frame by
-// this angle less what the inverse Park transform leads it by (m_phase_out_advance). Delta is the angle
-// that is applied, as the torque estimate, the MTPV angle and the damping refer to that.
-static inline __attribute__((always_inline)) float out_lag(const motor_all_state_t *motor) {
-	return motor->m_speed_est_fast * motor->p_out_delay - motor->m_phase_out_advance;
-}
+// The inverse Park transform leads the output by what the rotor turns until it is applied, so delta is the
+// angle that is applied, as the torque estimate, the MTPV angle and the damping need.
 
 // The duty cycle modes set the voltage directly
 static inline __attribute__((always_inline)) bool mode_allowed(mc_control_mode mode) {
@@ -206,7 +202,7 @@ static __attribute__((noinline)) void start(motor_all_state_t *motor, float vd, 
 	foc_1dof_state *st = &motor->m_1dof;
 	const motor_state_t *state_m = &motor->m_motor_state;
 	const float s_w = SIGN(motor->m_speed_est_fast);
-	float delta = utils_fast_atan2(-s_w * vd, s_w * vq) - out_lag(motor);
+	float delta = utils_fast_atan2(-s_w * vd, s_w * vq);
 	st->delta = delta;
 	st->delta_out = delta;
 	st->i_trim = 0.0f;
@@ -246,7 +242,7 @@ static __attribute__((noinline)) FOC_NOIPA bool leave(motor_all_state_t *motor, 
 
 	// The current controllers continue from the last voltage angle. max_v_mag is their limit.
 	const float max_v_mag = v_lin * motor->p_overmod_radius;
-	float ang = st->delta_out + out_lag(motor);
+	float ang = st->delta_out;
 	if (UTILS_UNLIKELY(fabsf(ang) > (float)M_PI)) {
 		utils_norm_angle_rad(&ang);
 	}
@@ -472,18 +468,9 @@ FOC_ICODERAM static __attribute__((noinline)) FOC_NOIPA bool foc_1dof_core(
 	st->vd_last = -v_fund_w * s_out;
 	st->vq_last = v_fund_w * c_out;
 
-	const float lag = out_lag(motor);
 	const float v_out_w = sw_vlin * motor->p_1dof_radius;
-	if (lag != 0.0f) {
-		const float lag_sq = SQ(lag);
-		const float c_lag = 1.0f - lag_sq * (0.5f - lag_sq * fk->inv_24);
-		const float s_lag = lag * (1.0f - lag_sq * fk->inv_6);
-		state_m->vd = -v_out_w * (s_out * c_lag + c_out * s_lag);
-		state_m->vq = v_out_w * (c_out * c_lag - s_out * s_lag);
-	} else {
-		state_m->vd = -v_out_w * s_out;
-		state_m->vq = v_out_w * c_out;
-	}
+	state_m->vd = -v_out_w * s_out;
+	state_m->vq = v_out_w * c_out;
 	return true;
 }
 

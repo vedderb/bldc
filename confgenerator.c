@@ -58,7 +58,6 @@ int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *
 	buffer_append_float32_auto(buffer, conf->foc_motor_flux_linkage, &ind);
 	buffer_append_float32_auto(buffer, conf->foc_observer_gain, &ind);
 	buffer_append_float16(buffer, conf->foc_observer_gain_slow, 10000, &ind);
-	buffer_append_float16(buffer, conf->foc_observer_offset, 1000, &ind);
 	buffer_append_float32_auto(buffer, conf->foc_duty_dowmramp_kp, &ind);
 	buffer_append_float32_auto(buffer, conf->foc_duty_dowmramp_ki, &ind);
 	buffer_append_float16(buffer, conf->foc_start_curr_dec, 10000, &ind);
@@ -402,7 +401,6 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 	conf->foc_motor_flux_linkage = buffer_get_float32_auto(buffer, &ind);
 	conf->foc_observer_gain = buffer_get_float32_auto(buffer, &ind);
 	conf->foc_observer_gain_slow = buffer_get_float16(buffer, 10000, &ind);
-	conf->foc_observer_offset = buffer_get_float16(buffer, 1000, &ind);
 	conf->foc_duty_dowmramp_kp = buffer_get_float32_auto(buffer, &ind);
 	conf->foc_duty_dowmramp_ki = buffer_get_float32_auto(buffer, &ind);
 	conf->foc_start_curr_dec = buffer_get_float16(buffer, 10000, &ind);
@@ -742,7 +740,6 @@ void confgenerator_set_defaults_mcconf(mc_configuration *conf) {
 	conf->foc_motor_flux_linkage = MCCONF_FOC_MOTOR_FLUX_LINKAGE;
 	conf->foc_observer_gain = MCCONF_FOC_OBSERVER_GAIN;
 	conf->foc_observer_gain_slow = MCCONF_FOC_OBSERVER_GAIN_SLOW;
-	conf->foc_observer_offset = MCCONF_FOC_OBSERVER_OFFSET;
 	conf->foc_duty_dowmramp_kp = MCCONF_FOC_DUTY_DOWNRAMP_KP;
 	conf->foc_duty_dowmramp_ki = MCCONF_FOC_DUTY_DOWNRAMP_KI;
 	conf->foc_start_curr_dec = MCCONF_FOC_START_CURR_DEC;

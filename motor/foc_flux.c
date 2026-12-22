@@ -15,7 +15,6 @@ HFI_COLD_OS static void fill_dt_terms(foc_flux_state_t *f, const motor_all_state
 	f->dt_24 = 24.f * dt;
 	f->dt_056 = .56f * dt;
 	f->dt_08 = .8f * dt;
-	f->half_dt = .5f * dt;
 	f->fs_quarter = .25f * motor->p_fs;
 	f->max_spd = 1.5f * motor->p_fs;
 }
@@ -72,7 +71,6 @@ HFI_COLD_OS static void publish(foc_flux_state_t *live, foc_flux_state_t *model,
 	live->dt_24 = model->dt_24;
 	live->dt_056 = model->dt_056;
 	live->dt_08 = model->dt_08;
-	live->half_dt = model->half_dt;
 	live->ipm = model->ipm;
 	live->lq_set = model->lq_set;
 	utils_sys_unlock_cnt();
@@ -485,9 +483,7 @@ static inline __attribute__((always_inline)) void foc_flux_step(motor_all_state_
 	// Remove only the unexplained part of the flux drift.
 	obs->x1 = x_out - dr * za;
 	obs->x2 = y_out - dr * zb;
-	// This estimate already refers to the sample instant. Cancel the
-	// normal half-sample lag adjustment, preserving a user offset trim.
-	*phase = new_angle + f->half_dt * motor->m_pll_speed;
+	*phase = new_angle;
 }
 
 
