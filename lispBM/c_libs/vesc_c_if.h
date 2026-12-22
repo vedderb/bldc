@@ -111,6 +111,13 @@ typedef enum {
 	FAULT_CODE_PHASE_FILTER,
 } mc_fault_code;
 
+typedef enum {
+	MC_STATE_OFF = 0,
+	MC_STATE_DETECTING,
+	MC_STATE_RUNNING,
+	MC_STATE_FULL_BRAKE,
+} mc_state;
+
 typedef union {
 	uint32_t as_u32;
 	int32_t as_i32;
@@ -767,6 +774,19 @@ typedef struct {
 	int (*foc_raw_state)(void);
 	// End the drive. It has left the bridge on return.
 	void (*foc_raw_stop)(void);
+
+	// The last ADC sample, also from the PWM callback: the three phase currents in A, or in ADC
+	// counts less their offsets when raw, and the three phase voltages in V.
+	void (*mc_get_phase_currents)(float *curr, bool raw);
+	void (*mc_get_phase_voltages)(float *volts);
+	// Motor phase in degrees, 0 to 360
+	float (*foc_get_phase)(void);
+	mc_state (*mc_get_state)(void);
+	// Handler of the commands that the firmware does not handle, such as COMM_SAMPLE_PRINT of the
+	// Sampled Data page of VESC Tool: the packet with its id first, and the function that replies to
+	// where it came from. There is one handler. NULL removes it.
+	bool (*set_command_handler)(void (*func)(unsigned char *data, unsigned int len,
+			void (*reply_func)(unsigned char *data, unsigned int len)));
 } vesc_c_if;
 
 typedef struct {

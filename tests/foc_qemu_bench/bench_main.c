@@ -321,7 +321,17 @@ static void apply_conf_and_reset(mc_configuration *c) {
     g_backup.enc_corr_en = 0;
     mcpwm_foc_stop_audio(true);
     mcpwm_foc_set_fw_override(0.0f);
-    mc_interface_sample_print_data(DEBUG_SAMPLING_OFF, 100, 1, false, NULL);
+    mc_interface_set_pwm_callback(NULL);
+}
+
+/* What the sampled data package calls in the PWM callback */
+static void sample_cb(void) {
+    static float s[9];
+    mc_interface_get_phase_currents(&s[0], false);
+    mc_interface_get_phase_voltages(&s[3]);
+    s[6] = mc_interface_get_tot_current();
+    s[7] = mcpwm_foc_get_phase();
+    s[8] = mc_interface_get_state();
 }
 
 static void set_current_all(float curr) {
@@ -556,11 +566,11 @@ int main(void) {
         run_bench_case(&m, dt);
     }
 
-    /* 15: Debug Sampling Active in mc_interface_mc_timer_isr */
+    /* 15: Sampled data package taking samples in the PWM callback */
     init_base_conf(&conf);
     apply_conf_and_reset(&conf);
     set_current_all(30.0f);
-    mc_interface_sample_print_data(DEBUG_SAMPLING_NOW, 1000, 1, false, NULL);
+    mc_interface_set_pwm_callback(sample_cb);
     {
         bench_cfg_meta_t m = {15, "debug_sampling_on", false, false, true, false, 600.0f, 28.0f, 48.0f};
         run_bench_case(&m, dt);

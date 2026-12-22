@@ -66,7 +66,7 @@
 
 // Threads
 static THD_FUNCTION(blocking_thread, arg);
-static THD_WORKING_AREA(blocking_thread_wa, 3000);
+__attribute__((section(".ram4"))) static THD_WORKING_AREA(blocking_thread_wa, 3000);
 static thread_t *blocking_tp;
 
 // Private variables
@@ -81,6 +81,8 @@ static void(* volatile send_func_nrf)(unsigned char *data, unsigned int len) = 0
 static void(* volatile send_func_can_fwd)(unsigned char *data, unsigned int len) = 0;
 static void(* volatile appdata_func)(unsigned char *data, unsigned int len) = 0;
 static void(* volatile hwdata_func)(unsigned char *data, unsigned int len) = 0;
+static void(* volatile command_func)(unsigned char *data, unsigned int len,
+		void(*reply_func)(unsigned char *data, unsigned int len)) = 0;
 static disp_pos_mode display_position_mode;
 static mutex_t print_mutex;
 static mutex_t terminal_mutex;
@@ -686,24 +688,6 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		commands_send_appconf(packet_id, appconf, reply_func);
 
 		mempools_free_appconf(appconf);
-	} break;
-
-	case COMM_SAMPLE_PRINT: {
-		uint16_t sample_len;
-		uint8_t decimation;
-		debug_sampling_mode mode;
-
-		int32_t ind = 0;
-		mode = data[ind++];
-		sample_len = buffer_get_uint16(data, &ind);
-		decimation = data[ind++];
-
-		bool raw = false;
-		if (len > (uint32_t)ind) {
-			raw = data[ind++];
-		}
-
-		mc_interface_sample_print_data(mode, sample_len, decimation, raw, send_func);
 	} break;
 
 	case COMM_REBOOT:
@@ -1739,6 +1723,9 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	} break;
 
 	default:
+		if (command_func) {
+			command_func(data - 1, len + 1, reply_func);
+		}
 		break;
 	}
 }
@@ -1882,6 +1869,19 @@ bool commands_set_app_data_handler(void(*func)(unsigned char *data, unsigned int
 
 void commands_set_hw_data_handler(void(*func)(unsigned char *data, unsigned int len)) {
 	hwdata_func = func;
+}
+
+// Packages handle the commands that the firmware does not, such as COMM_SAMPLE_PRINT
+bool commands_set_command_handler(void(*func)(unsigned char *data, unsigned int len,
+		void(*reply_func)(unsigned char *data, unsigned int len))) {
+	if (utils_is_func_valid(func)) {
+		command_func = func;
+		return true;
+	} else {
+		command_func = 0;
+	}
+
+	return false;
 }
 
 void commands_send_app_data(unsigned char *data, unsigned int len) {
