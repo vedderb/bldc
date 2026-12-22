@@ -26,7 +26,6 @@
 #include "datatypes.h"
 
 #define MAX_THREADS_MONITOR		10
-#define MIN_THREAD_ITERATIONS	1
 
 typedef enum {
 	THREAD_MCPWM = 0,
@@ -36,7 +35,7 @@ typedef enum {
 } WWDT_THREAD_TYPES;
 
 // Private to timeout.c. Only declared here for timeout_feed_WDT.
-extern volatile uint32_t timeout_feed_counter[MAX_THREADS_MONITOR];
+extern volatile systime_t timeout_feed_timestamp[MAX_THREADS_MONITOR];
 
 // Functions
 void timeout_init(void);
@@ -48,11 +47,13 @@ bool timeout_kill_sw_active(void);
 systime_t timeout_get_timeout_msec(void);
 void timeout_configure_IWDT(void);
 void timeout_configure_IWDT_slowest(void);
+bool timeout_flash_lock(void);
+void timeout_flash_unlock(int ignore_ms);
 bool timeout_had_IWDG_reset(void);
 
 // Inline as this is called from the FOC interrupt
 static inline void timeout_feed_WDT(uint8_t index) {
-	++timeout_feed_counter[index];
+	timeout_feed_timestamp[index] = chVTGetSystemTimeX();
 }
 
 float timeout_get_brake_current(void);

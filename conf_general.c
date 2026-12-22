@@ -179,23 +179,13 @@ __attribute__((section(".text2"))) void conf_general_init(void) {
  * app config to get lost.
  */
 __attribute__((section(".text2"))) bool conf_general_store_backup_data(void) {
-	mc_interface_ignore_input_both(5000);
-	mc_interface_release_motor_override_both();
-
-	if (!mc_interface_wait_for_motor_release_both(3.0)) {
+	if (!timeout_flash_lock()) {
 		return false;
 	}
-
-	utils_sys_lock_cnt();
-	timeout_configure_IWDT_slowest();
 
 	bool is_ok = true;
 	uint8_t *data_addr = (uint8_t*)&g_backup;
 	uint16_t var;
-
-	FLASH_Unlock();
-	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
 	for (unsigned int i = 0;i < (sizeof(backup_data) / 2);i++) {
 		var = (data_addr[2 * i] << 8) & 0xFF00;
@@ -207,10 +197,7 @@ __attribute__((section(".text2"))) bool conf_general_store_backup_data(void) {
 		}
 	}
 
-	FLASH_Lock();
-	timeout_configure_IWDT();
-	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	timeout_flash_unlock(100);
 
 	return is_ok;
 }
@@ -313,19 +300,9 @@ __attribute__((section(".text2"))) static bool store_eeprom_var(eeprom_var *v, i
 	var0 = v->as_u32 >> 16;
 	var1 = v->as_u32 & 0xFFFF;
 
-	mc_interface_ignore_input_both(5000);
-	mc_interface_release_motor_override_both();
-
-	if (!mc_interface_wait_for_motor_release_both(3.0)) {
+	if (!timeout_flash_lock()) {
 		return false;
 	}
-
-	utils_sys_lock_cnt();
-	timeout_configure_IWDT_slowest();
-
-	FLASH_Unlock();
-	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
 	if (EE_WriteVariable(base + address * 2, var0) != FLASH_COMPLETE) {
 		is_ok = false;
@@ -337,10 +314,7 @@ __attribute__((section(".text2"))) static bool store_eeprom_var(eeprom_var *v, i
 		}
 	}
 
-	FLASH_Lock();
-	timeout_configure_IWDT();
-	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	timeout_flash_unlock(100);
 
 	return is_ok;
 }
@@ -393,15 +367,9 @@ __attribute__((section(".text2"))) void conf_general_read_app_configuration(app_
  * A pointer to the configuration that should be stored.
  */
 __attribute__((section(".text2"))) bool conf_general_store_app_configuration(app_configuration *conf) {
-	mc_interface_ignore_input_both(5000);
-	mc_interface_release_motor_override_both();
-
-	if (!mc_interface_wait_for_motor_release_both(3.0)) {
+	if (!timeout_flash_lock()) {
 		return false;
 	}
-
-	utils_sys_lock_cnt();
-	timeout_configure_IWDT_slowest();
 
 	bool is_ok = true;
 	uint8_t *conf_addr = (uint8_t*)conf;
@@ -415,10 +383,6 @@ __attribute__((section(".text2"))) bool conf_general_store_app_configuration(app
 #endif
 
 	conf->crc = app_calc_crc(conf);
-
-	FLASH_Unlock();
-	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
 	for (unsigned int i = 0;i < (sizeof(app_configuration) / 2);i++) {
 		var = (conf_addr[2 * i] << 8) & 0xFF00;
@@ -434,10 +398,7 @@ __attribute__((section(".text2"))) bool conf_general_store_app_configuration(app
 	conf->can_mode = can_mode_before;
 #endif
 
-	FLASH_Lock();
-	timeout_configure_IWDT();
-	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	timeout_flash_unlock(100);
 
 	g_backup.can_id = conf->controller_id;
 	g_backup.can_baud = conf->can_baud_rate;
@@ -518,19 +479,9 @@ __attribute__((section(".text2"))) static bool write_mc_configuration(mc_configu
  * A pointer to the configuration that should be stored.
  */
 __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_configuration *conf, bool is_motor_2) {
-	mc_interface_ignore_input_both(5000);
-	mc_interface_release_motor_override_both();
-
-	if (!mc_interface_wait_for_motor_release_both(3.0)) {
+	if (!timeout_flash_lock()) {
 		return false;
 	}
-
-	utils_sys_lock_cnt();
-	timeout_configure_IWDT_slowest();
-
-	FLASH_Unlock();
-	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
 #ifdef HW_HAS_DUAL_MOTORS
 	// Both motors share one PWM frequency. Mirror only that field in the
@@ -550,10 +501,7 @@ __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_c
 	bool is_ok = write_mc_configuration(conf, is_motor_2);
 #endif
 
-	FLASH_Lock();
-	timeout_configure_IWDT();
-	mc_interface_ignore_input_both(100);
-	utils_sys_unlock_cnt();
+	timeout_flash_unlock(100);
 
 	return is_ok;
 }
