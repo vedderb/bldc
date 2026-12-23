@@ -6653,6 +6653,11 @@ FOC_AUX static __attribute__((noinline)) FOC_NOIPA float control_mode_cold(motor
 
 	if (control_mode == CONTROL_MODE_CURRENT_BRAKE) {
 		float brake_current = MAX(state_now->i_abs_filter, state_now->i_abs);
+		if (M_SAT(motor_now)->injecting) {
+			// LC-HFI holds a d current beside the brake current. With it the total stays above the setting
+			// of a hard brake, and the wheel would shake at the stop instead of being held by the short.
+			brake_current = MAX(fabsf(state_now->iq_filter), fabsf(state_now->iq));
+		}
 		if ((SIGN(speed_fast_now) != SIGN(motor_now->m_br_speed_before) ||
 				SIGN(vq_now) != SIGN(motor_now->m_br_vq_before) ||
 				fabsf(motor_now->m_duty_filtered) < 0.001f || motor_now->m_br_no_duty_samples < 10) &&
