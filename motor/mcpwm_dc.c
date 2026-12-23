@@ -39,6 +39,7 @@
 #include "utils_math.h"
 #include "utils_sys.h"
 #include "timeout.h"
+#include "irq_handlers.h"
 #include "encoder/encoder.h"
 
 // Period of the speed controller in seconds
@@ -796,6 +797,8 @@ static void adc_int_handler(void *p, uint32_t flags) {
 	(void)p;
 	(void)flags;
 
+	irq_deadline_start();
+
 	update_timer_attempt();
 
 	timeout_feed_WDT(THREAD_MCPWM);
@@ -874,6 +877,8 @@ static void adc_int_handler(void *p, uint32_t flags) {
 		run_pid_control_pos(dt, pos);
 		pll_run(-DEG2RAD_f(pos), dt);
 	}
+
+	irq_deadline_stop();
 }
 
 /**

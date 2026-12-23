@@ -4,6 +4,8 @@
 * MT6835 encoder support: https://github.com/vedderb/bldc/pull/916
 * New kill switch modes.
 * Added crash_diag terminal command: https://github.com/vedderb/bldc/pull/877
+* The motor stops and the MCU resets when the motor control interrupt is stuck for 200 us, e.g. in the callback of a package. That took up to 33 ms with the watchdog. crash_diag shows where it was stuck.
+* Crashes stop the motor before anything else, also when the stack has overflowed.
 * LispBM:
 	* Improve stability when not using the image system
 	* Many new extensions and access to more configuration parameters.

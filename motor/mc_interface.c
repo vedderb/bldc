@@ -452,7 +452,8 @@ bool mc_interface_dccal_done(void) {
 /**
  * Set a function that should be called after each PWM cycle.
  *
- * Note: this function is called from an interrupt.
+ * Note: this function is called from an interrupt. The motor stops and the MCU resets when the
+ * interrupt runs for longer than IRQ_DEADLINE_US.
  *
  * @param p_func
  * The function to be called. 0 will not call any function.

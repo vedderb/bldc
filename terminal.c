@@ -118,14 +118,15 @@ static void crash_diag(void) {
 		}
 	}
 
-	if (crash_info.type == CRASH_REGISTERS) {
+	if (crash_info.type != CRASH_HALT) {
 		static const char reg_names[14][6] = {"r0", "r1", "r2", "r3", "r12", "lr", "pc",
 				"psr", "cfsr", "hfsr", "mmfar", "bfar", "afsr", "shcsr"};
 		_Static_assert(sizeof(CrashRegisters) == sizeof(reg_names) / sizeof(reg_names[0]) * 4,
 				"reg_names must match CrashRegisters");
 		const uint32_t *regs = (const uint32_t *)&crash_info.registers;
 
-		commands_printf("Registers:");
+		commands_printf(crash_info.type == CRASH_IRQ_DEADLINE ?
+				"Motor control interrupt stuck at pc:" : "Registers:");
 		for (unsigned i = 0; i < sizeof(reg_names) / sizeof(reg_names[0]); i++) {
 			commands_printf("%s: %08x", reg_names[i], regs[i]);
 		}
