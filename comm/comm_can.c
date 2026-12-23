@@ -1650,6 +1650,10 @@ static void decode_msg(uint32_t eid, uint8_t *data8, int len, bool is_replaced) 
 			break;
 
 		case CAN_PACKET_FILL_RX_BUFFER: {
+			if (len < 1) {
+				break;
+			}
+
 			int buf_ind = -1;
 			int offset = data8[0];
 			data8++;
@@ -1675,6 +1679,10 @@ static void decode_msg(uint32_t eid, uint8_t *data8, int len, bool is_replaced) 
 		} break;
 
 		case CAN_PACKET_FILL_RX_BUFFER_LONG: {
+			if (len < 2) {
+				break;
+			}
+
 			int buf_ind = -1;
 			int offset = (int)data8[0] << 8;
 			offset |= data8[1];
