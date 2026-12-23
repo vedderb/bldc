@@ -47,6 +47,7 @@ typedef enum {
 	CRASH_NONE = 0,   // zero so a struct wipe resets it
 	CRASH_HALT,       // halt_reason is valid
 	CRASH_REGISTERS,  // registers are valid
+	CRASH_IRQ_DEADLINE, // registers are valid, and show where the motor control interrupt was stuck
 } CrashType;
 
 typedef struct {

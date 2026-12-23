@@ -29,6 +29,8 @@ typedef struct {
 	float slot; // From the configuration, where that in sat has a limit
 	float span; // Part of the current limit that the q current can have beside its d current
 	float step; // Amps in one step of the current measurement
+	float rotor_speed; // Speed of the tracker without its noise, see control_2dof
+	float rotor_alpha; // One step of its filter
 	hfi_sat_t sat;
 } hfi_foc_t;
 

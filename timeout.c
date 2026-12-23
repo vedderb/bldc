@@ -177,7 +177,9 @@ void timeout_configure_IWDT(void) {
 bool timeout_had_IWDG_reset(void) {
 	// The live RCC_CSR flags are captured and cleared at the start of main(),
 	// check the stored snapshot.
-	return (crash_info.reset_flags & RCC_CSR_WDGRSTF) != 0;
+	// A stuck motor control interrupt ends in a software reset.
+	return (crash_info.reset_flags & RCC_CSR_WDGRSTF) != 0 ||
+			(crash_info.type == CRASH_IRQ_DEADLINE && crash_info.crash_boot + 1 == crash_info.boot_count);
 }
 
 static THD_FUNCTION(timeout_thread, arg) {
