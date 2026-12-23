@@ -362,14 +362,26 @@ typedef struct {
 } foc_sat_state_t;
 
 // See foc_temp.c
+#define FOC_TEMP_STATES	16
 typedef struct {
-	float x[4], p[4][4]; // Rise of the resistance, heating, and what the flux model has wrong
-	float air;
-	float i_full, r, flux, wait, iq_last;
-	float sum_t, sum_i2, sum_i, sum_id, sum_iq, sum_y, sum_wl;
-	int sum_n, sum_run;
+	float x[FOC_TEMP_STATES], p[FOC_TEMP_STATES * (FOC_TEMP_STATES + 1) / 2]; // The covariance is an upper triangle
+	float work[2][FOC_TEMP_STATES]; // Not on the stack of the thread
+	float i_full, speed_full, iq_last, phase;
+	float low, board, board_t, board_c; // The lowest reading of the board, and what it is compared with
+	float wait;
+	uint32_t time; // Start of the period
+	int n; // Measurements since the terms got more certain
 	bool init;
+	struct {
+		// Of the period: all samples, those with the angle of the rotor, and those of them without HFI
+		float i2, id, iq, pd, tq, q, angle, a, ta, t, tt, y, wl;
+		int n, n_angle, n_run;
+		bool fast;
+	} sum;
 	float winding; // At least this hot, C
+	// What is kept, after what it belongs to. The check covers it from r on.
+	float r, flux;
+	backup_temp_t kept;
 } foc_temp_t;
 
 // Thread-only PID and resistance-estimator state (kept in SRAM1 .bss to free CCM).

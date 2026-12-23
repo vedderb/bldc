@@ -25,6 +25,7 @@ typedef struct {
 	double sag, cable, capacitors, esr;
 	double volt_error, volt_noise, current_error, current_noise;
 	double winding, magnets;
+	double work;
 } sim_effects_t;
 
 extern drive_t sim_drive[SIM_MOTORS];

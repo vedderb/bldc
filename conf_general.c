@@ -54,6 +54,13 @@
 #define EEPROM_BASE_MCCONF_2	5000
 #define EEPROM_BASE_BACKUP		6000
 
+// Halfwords of the backup data that are stored. With one motor the estimate of the second one at the end is left out.
+#ifdef HW_HAS_DUAL_MOTORS
+#define BACKUP_VARS				(sizeof(backup_data) / 2)
+#else
+#define BACKUP_VARS				((offsetof(backup_data, temp_est[1]) + 1) / 2)
+#endif
+
 // Global variables
 bool conf_general_permanent_nrf_found = false;
 __attribute__((section(".ram4"))) volatile backup_data g_backup;
@@ -92,7 +99,7 @@ uint16_t VirtAddVar(uint16_t ind) {
 			{EEPROM_BASE_APPCONF, sizeof(app_configuration) / 2},
 			{EEPROM_BASE_HW, EEPROM_VARS_HW * 2},
 			{EEPROM_BASE_CUSTOM, EEPROM_VARS_CUSTOM * 2},
-			{EEPROM_BASE_BACKUP, sizeof(backup_data) / 2},
+			{EEPROM_BASE_BACKUP, BACKUP_VARS},
 	};
 
 	for (unsigned int i = 0;i < (sizeof(blocks) / sizeof(blocks[0]));i++) {
@@ -118,15 +125,15 @@ __attribute__((section(".text2"))) void conf_general_init(void) {
 	backup_data backup_tmp;
 	uint8_t *data_addr = (uint8_t*)&backup_tmp;
 	uint16_t var;
+	memset(data_addr, 0, sizeof(backup_data));
 
-	for (unsigned int i = 0;i < (sizeof(backup_data) / 2);i++) {
+	for (unsigned int i = 0;i < BACKUP_VARS;i++) {
 		if (EE_ReadVariable(EEPROM_BASE_BACKUP + i, &var) == 0) {
 			data_addr[2 * i] = (var >> 8) & 0xFF;
 			data_addr[2 * i + 1] = var & 0xFF;
 		} else {
-			// Older firmware has stored less. Keep that, and the new values start at zero.
-			memset(data_addr + 2 * i, 0, sizeof(backup_data) - 2 * i);
-			is_ok = 2 * i > offsetof(backup_data, temp_est_init_flag);
+			// Older firmware has stored less. Keep that, and the temperature estimate starts at zero.
+			is_ok = 2 * i > offsetof(backup_data, temp_est);
 			break;
 		}
 	}
@@ -162,10 +169,8 @@ __attribute__((section(".text2"))) void conf_general_init(void) {
 			backup_tmp.can_id = HW_DEFAULT_ID;
 		}
 
-		if (g_backup.temp_est_init_flag == BACKUP_VAR_INIT_CODE) {
-			memcpy((void*)backup_tmp.temp_est, (void*)g_backup.temp_est, sizeof(g_backup.temp_est));
-			backup_tmp.temp_est_init_flag = BACKUP_VAR_INIT_CODE;
-		}
+		// This has a check of its own
+		memcpy((void*)backup_tmp.temp_est, (void*)g_backup.temp_est, sizeof(g_backup.temp_est));
 	}
 
 	backup_tmp.odometer_init_flag = BACKUP_VAR_INIT_CODE;
@@ -204,7 +209,7 @@ __attribute__((section(".text2"))) bool conf_general_store_backup_data(void) {
 	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
 			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
-	for (unsigned int i = 0;i < (sizeof(backup_data) / 2);i++) {
+	for (unsigned int i = 0;i < BACKUP_VARS;i++) {
 		var = (data_addr[2 * i] << 8) & 0xFF00;
 		var |= data_addr[2 * i + 1] & 0xFF;
 

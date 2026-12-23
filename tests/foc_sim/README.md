@@ -143,6 +143,7 @@ A new board is a new row in `boards.csv`.
 | `volt_noise`, `current_noise` | Noise in ADC counts RMS |
 | `winding` | Part that the resistance of a hot winding is higher |
 | `magnets` | Part of their strength that hot magnets lose. They stay cooler than the winding |
+| `work` | Time in ms that a thread works before it sleeps again, 0 by default. The timer thread of the Duet has a period of 1.126 ms with both motors at 30 kHz, which is `work=.126` |
 
 `capacitors` and `esr` do nothing with `--real`, as the board has its own.
 

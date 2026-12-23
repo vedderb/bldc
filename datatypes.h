@@ -1441,9 +1441,14 @@ typedef struct {
 
 #define BACKUP_VAR_INIT_CODE				92891934
 
-// What the temperature estimate has learned, for the detected resistance and flux linkage. See foc_temp.c
+// What the temperature estimate has learned, see foc_temp.c. It is only valid when the check fits it, the detected
+// resistance and the detected flux linkage.
+#define FOC_TEMP_KEPT	11
 typedef struct __attribute__((packed)) {
-	float h, b, var_h, var_b, i_full, r, flux;
+	uint8_t i_full, speed_full; // Logarithms of the full current and speed. 0 is empty.
+	uint8_t learned; // How often the terms got more certain
+	int8_t values[FOC_TEMP_KEPT]; // Off the first ones
+	uint16_t check;
 } backup_temp_t;
 
 typedef struct __attribute__((packed)) {
@@ -1468,8 +1473,7 @@ typedef struct __attribute__((packed)) {
 	uint8_t can_id;
 
 	// Temperature estimate of each motor
-	uint32_t temp_est_init_flag;
-	backup_temp_t temp_est[2];
+	backup_temp_t temp_est[2]; // The second one is only stored with two motors
 
 	uint8_t dummy;
 } backup_data;
