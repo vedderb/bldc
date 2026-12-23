@@ -49,6 +49,7 @@ void timeout_configure_IWDT(void);
 void timeout_configure_IWDT_slowest(void);
 bool timeout_flash_lock(void);
 void timeout_flash_unlock(int ignore_ms);
+bool timeout_flash_program_word(uint32_t address, uint32_t data);
 bool timeout_had_IWDG_reset(void);
 
 // Inline as this is called from the FOC interrupt

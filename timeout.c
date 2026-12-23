@@ -235,6 +235,31 @@ void timeout_flash_unlock(int ignore_ms) {
 	chMtxUnlock(&flash_mtx);
 }
 
+// One word takes at most 100 us, so the watchdog and the interrupts are left as they are. The
+// motor must still be off, as the interrupts cannot read their vectors from flash meanwhile.
+bool timeout_flash_program_word(uint32_t address, uint32_t data) {
+	chMtxLock(&flash_mtx);
+
+	mc_interface_ignore_input_both(5000);
+	bool ok = motors_off();
+	if (!ok) {
+		mc_interface_release_motor_override_both();
+		ok = mc_interface_wait_for_motor_release_both(3.0);
+	}
+
+	if (ok) {
+		FLASH_Unlock();
+		FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
+				FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
+		ok = FLASH_ProgramWord(address, data) == FLASH_COMPLETE;
+		FLASH_Lock();
+	}
+
+	mc_interface_ignore_input_both(100);
+	chMtxUnlock(&flash_mtx);
+	return ok;
+}
+
 bool timeout_had_IWDG_reset(void) {
 	// The live RCC_CSR flags are captured and cleared at the start of main(),
 	// check the stored snapshot.

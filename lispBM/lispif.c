@@ -31,6 +31,7 @@
 #include "stm32f4xx_conf.h"
 #include "lbm_prof.h"
 #include "utils.h"
+#include "timeout.h"
 
 #ifndef EXTENSION_STORAGE_SIZE
 #define EXTENSION_STORAGE_SIZE		332
@@ -862,17 +863,7 @@ static bool image_write(uint32_t w, int32_t ix, bool const_heap) {
 		return false;
 	}
 
-	FLASH_Unlock();
-	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
-	FLASH_ProgramWord((uint32_t)(image_ptr + ix), w);
-	FLASH_Lock();
-
-	if (image_ptr[ix] != w) {
-		return false;
-	}
-
-	return true;
+	return timeout_flash_program_word((uint32_t)(image_ptr + ix), w) && image_ptr[ix] == w;
 }
 
 static THD_FUNCTION(eval_thread, arg) {
