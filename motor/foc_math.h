@@ -252,8 +252,8 @@ typedef struct {
 	float angle;
 	float double_integrator;
 	float observer_zero_time;
+	int32_t flip_cnt; // Signed net vote (+1 flip, -1 keep); up to +/-foc_hfi_start_samples
 	uint16_t est_done_cnt; // Up to foc_hfi_start_samples
-	uint16_t flip_cnt;
 	uint8_t samples;
 	uint8_t table_fact;
 	uint8_t ind;
