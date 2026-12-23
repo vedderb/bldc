@@ -4497,7 +4497,12 @@ mtpa_control_current:
 		pll_speed += conf_now->foc_pll_ki * delta_theta * dt;
 
 		// pll wind-up protection
-		utils_truncate_number_abs(&pll_speed, fabsf(spd_fast) * 3.0f);
+		float spd_limit = fabsf(spd_fast);
+		if (UTILS_UNLIKELY(M_SAT(motor_now)->injecting)) {
+			// The noise takes the fast speed through zero while the motor turns
+			spd_limit = fmaxf(spd_limit, fabsf(M_SAT(motor_now)->sat.speed));
+		}
+		utils_truncate_number_abs(&pll_speed, spd_limit * 3.0f);
 
 		motor_now->m_pll_phase = pll_phase;
 		motor_now->m_pll_speed = pll_speed;
