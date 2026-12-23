@@ -5,6 +5,12 @@
 #include "hfi_math.h"
 #include <string.h>
 
+// Where the d current of a profile without one follows MTPA, in parts of its load.
+#define MTPA_AT .4f
+// With less d current than this part of the q current MTPA gains little torque, and the
+// tracker keeps the profile that it was calibrated with.
+#define MTPA_LEAST .1f
+
 static inline bool flux_active(const motor_all_state_t *m) {
 	return m->m_conf->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX;
 }
@@ -175,6 +181,19 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, bool moving) {
 	h->least = cal.floor * cal.load;
 	h->slot = cal.slot;
 	h->span = hfi_sat_span(cal.bias, cal.floor);
+	// A profile with no d current has its saliency without it. With MTPA on,
+	// the d current is then the part of the q current that MTPA asks for at
+	// MTPA_AT times the load of the profile, with the detected inductances.
+	float q2 = 2.f * c->foc_motor_ld_lq_diff * MTPA_AT * cal.load;
+	if (c->foc_mtpa_mode != MTPA_MODE_OFF && q2 > 0.f && cal.bias == 0.f && cal.floor == 0.f) {
+		float l = c->foc_motor_flux_linkage;
+		float b = (l - sqrtf(l * l + q2 * q2)) / q2;
+		if (b < -MTPA_LEAST) {
+			h->sat.bias = b;
+			h->least = -1e9f;
+			h->span = hfi_sat_span(h->sat.bias, 0.f);
+		}
+	}
 	h->rising = (uint16_t)(.01f / cfg->dt);
 	h->still = !moving;
 	h->locked = moving;
@@ -505,7 +524,10 @@ HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA void limits_cold(hfi_foc_
 			*iq = clamp_abs_f(*iq, q_max);
 			q = min_f(q, q_max);
 		}
-		*id = max_f(s->bias * q, h->least);
+		// With the duty set, the d current follows the measured q current, and the
+		// MTPA part of it would turn the torque with each step of that current.
+		float bias = clamped ? s->cal.bias : s->bias;
+		*id = max_f(bias * q, h->least);
 		if (h->rising) {
 			// Until that current is there the saliency can be the wrong
 			// way round. The estimate keeps its angle, and a rotor at
