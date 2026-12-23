@@ -11,6 +11,10 @@
 // tracker keeps the profile that it was calibrated with.
 #define MTPA_LEAST .1f
 
+// Filter of the rotor speed for the back-EMF. The inertia keeps the rotor from following
+// the steps of the tracked angle, and the current controller takes what the filter lags.
+#define ROTOR_SPEED_TAU .02f
+
 static inline bool flux_active(const motor_all_state_t *m) {
 	return m->m_conf->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX;
 }
@@ -178,6 +182,8 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, bool moving) {
 		m->m_motor_state.vd_int = m->m_motor_state.vq_int = 0.f;
 		set_pll(m, 0.f, 0.f);
 	}
+	h->rotor_speed = h->sat.speed;
+	h->rotor_alpha = cfg->dt / (ROTOR_SPEED_TAU + cfg->dt);
 	h->transfer = false;
 	h->least = cal.floor * cal.load;
 	h->slot = cal.slot;

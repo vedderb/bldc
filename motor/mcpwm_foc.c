@@ -4497,7 +4497,12 @@ mtpa_control_current:
 		pll_speed += conf_now->foc_pll_ki * delta_theta * dt;
 
 		// pll wind-up protection
-		utils_truncate_number_abs(&pll_speed, fabsf(spd_fast) * 3.0f);
+		float spd_limit = fabsf(spd_fast);
+		if (UTILS_UNLIKELY(M_SAT(motor_now)->injecting)) {
+			// The noise takes the fast speed through zero while the motor turns
+			spd_limit = fmaxf(spd_limit, fabsf(M_SAT(motor_now)->sat.speed));
+		}
+		utils_truncate_number_abs(&pll_speed, spd_limit * 3.0f);
 
 		motor_now->m_pll_phase = pll_phase;
 		motor_now->m_pll_speed = pll_speed;
@@ -5305,11 +5310,21 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 	const mc_foc_cc_decoupling_mode dec = conf_now->foc_cc_decoupling;
 	if (motor->m_control_mode < CONTROL_MODE_HANDBRAKE && dec != FOC_CC_DECOUPLING_DISABLED) {
 		float w = motor->m_speed_est_fast; // Electrical speed in rad/s
+		float w_rotor = w;
+		if (UTILS_UNLIKELY(M_SAT(motor)->injecting)) {
+			// The frame of the controller turns with each step of the tracked angle, so the cross terms take the
+			// speed of the tracker. The rotor does not, and with the back-EMF those steps would turn into torque.
+			hfi_foc_t *sat = M_SAT(motor);
+			w = sat->sat.speed;
+			sat->rotor_speed += sat->rotor_alpha * (w - sat->rotor_speed);
+			w_rotor = sat->rotor_speed;
+		}
 		float dec_vq = 0.0f;
 		bool add_bemf;
 		if (use_flux) {
 			// Use the observer's flux surface at saturated torque.
 			w = motor->m_flux.speed;
+			w_rotor = w;
 
 			// A stale dead-time voltage can hold current near zero at
 			// torque reversal. Cover the calibrated first harmonic up to
@@ -5344,7 +5359,7 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 			add_bemf = dec == FOC_CC_DECOUPLING_BEMF || dec == FOC_CC_DECOUPLING_CROSS_BEMF;
 		}
 		if (add_bemf) {
-			dec_vq += foc_bemf(conf_now, w);
+			dec_vq += foc_bemf(conf_now, w_rotor);
 		}
 		vq += dec_vq;
 	}
@@ -6653,6 +6668,11 @@ FOC_AUX static __attribute__((noinline)) FOC_NOIPA float control_mode_cold(motor
 
 	if (control_mode == CONTROL_MODE_CURRENT_BRAKE) {
 		float brake_current = MAX(state_now->i_abs_filter, state_now->i_abs);
+		if (M_SAT(motor_now)->injecting) {
+			// LC-HFI holds a d current beside the brake current. With it the total stays above the setting
+			// of a hard brake, and the wheel would shake at the stop instead of being held by the short.
+			brake_current = MAX(fabsf(state_now->iq_filter), fabsf(state_now->iq));
+		}
 		if ((SIGN(speed_fast_now) != SIGN(motor_now->m_br_speed_before) ||
 				SIGN(vq_now) != SIGN(motor_now->m_br_vq_before) ||
 				fabsf(motor_now->m_duty_filtered) < 0.001f || motor_now->m_br_no_duty_samples < 10) &&
