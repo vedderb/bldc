@@ -306,6 +306,9 @@ typedef struct {
 // voltage angle follows vd and vq slowly and the integrators need long to leave saturation.
 #define FOC_OVERMOD_MAX_CURRENT_CTRL	1.08
 
+// Below this part of the speed at which the back-EMF takes the whole voltage the rotor counts as slow
+#define FOC_SLOW_PART					0.02f
+
 typedef enum {
 	MC_AUDIO_OFF = 0,
 	MC_AUDIO_TABLE,

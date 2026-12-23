@@ -4658,6 +4658,17 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 			conf_now->foc_openloop_rpm);
 
 	utils_truncate_number_abs(&openloop_rpm_max, conf_now->foc_openloop_rpm);
+	// The observer follows a turning rotor from a few percent of the top speed on, also under full
+	// current. The open loop starts only below that, as it would take the angle away from it, and
+	// then still runs up to the open loop speed.
+	float start_rpm = openloop_rpm_max;
+	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS && conf_now->foc_motor_flux_linkage > 1e-6f) {
+		// The flux observer also starts a rotor from rest and follows it through a stall and through
+		// zero speed. There the open loop would take the angle away from it, and its ramp runs away
+		// from a heavy rotor, so it does not start.
+		start_rpm = conf_now->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX ? 0.0f : fminf(start_rpm,
+				RADPS2RPM_f(FOC_SLOW_PART * ONE_BY_SQRT3) * motor->m_motor_state.v_bus * motor->p_flux_linkage_inv);
+	}
 
 	motor_pid_state_t *pid_ol = motor->m_pid;
 	float openloop_rpm = openloop_rpm_max;
@@ -4686,7 +4697,7 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 	utils_norm_angle_rad((float*)&motor->m_phase_now_encoder_no_index);
 
 	if (pid_ol) {
-		if (fabsf(motor->m_pll_speed) < RPM2RADPS_f(openloop_rpm_max) &&
+		if (fabsf(motor->m_pll_speed) < RPM2RADPS_f(start_rpm) &&
 				pid_ol->m_min_rpm_hyst_timer < conf_now->foc_sl_openloop_hyst) {
 			pid_ol->m_min_rpm_hyst_timer += dt;
 		} else if (pid_ol->m_min_rpm_hyst_timer > 0.0) {
