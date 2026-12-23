@@ -60,7 +60,7 @@ mc_configuration *mempools_alloc_mcconf(void) { return calloc(1, sizeof(mc_confi
 void mempools_free_mcconf(mc_configuration *conf) { free(conf); }
 
 // The app timeout
-volatile uint32_t timeout_feed_counter[MAX_THREADS_MONITOR];
+volatile systime_t timeout_feed_timestamp[MAX_THREADS_MONITOR];
 static systime_t m_timeout = 1000;
 static float m_timeout_current;
 static KILL_SW_MODE m_kill_sw;
@@ -78,6 +78,8 @@ bool timeout_kill_sw_active(void) { return false; }
 bool timeout_had_IWDG_reset(void) { return false; }
 void timeout_configure_IWDT_slowest(void) {}
 void timeout_configure_IWDT(void) {}
+bool timeout_flash_lock(void) { return true; }
+void timeout_flash_unlock(int ignore_ms) { (void)ignore_ms; }
 
 // An encoder without errors on the first motor, for FOC_SENSOR_MODE_ENCODER
 bool encoder_init(volatile mc_configuration *conf) { (void)conf; return true; }

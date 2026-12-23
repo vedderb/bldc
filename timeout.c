@@ -33,11 +33,63 @@ static volatile KILL_SW_MODE timeout_kill_sw_mode;
 static volatile bool has_timeout;
 static volatile bool kill_sw_active;
 static volatile bool kill_sw_ext_set = false;
-FOC_CCMRAM volatile uint32_t timeout_feed_counter[MAX_THREADS_MONITOR];
+FOC_CCMRAM volatile systime_t timeout_feed_timestamp[MAX_THREADS_MONITOR];
+static volatile systime_t timeout_thread_timestamp;
+static MUTEX_DECL(flash_mtx);
 
 // Threads
 static THD_WORKING_AREA(timeout_thread_wa, 256);
+static THD_WORKING_AREA(wdt_thread_wa, 256);
 static THD_FUNCTION(timeout_thread, arg);
+static THD_FUNCTION(wdt_thread, arg);
+
+// Called locked, so that no feed can move a timestamp past now while it is compared.
+static bool threads_ok(void) {
+	systime_t now = chVTGetSystemTimeX();
+	bool ok = (now - timeout_feed_timestamp[THREAD_MCPWM]) < MS2ST(10) &&
+			(now - timeout_thread_timestamp) < MS2ST(20);
+#if CAN_ENABLE
+	ok = ok && (now - timeout_feed_timestamp[THREAD_CANBUS]) < MS2ST(25);
+#endif
+	return ok;
+}
+
+static bool motors_off(void) {
+	int motor_last = mc_interface_get_motor_thread();
+	mc_interface_select_motor_thread(1);
+	bool off = mc_interface_get_state() == MC_STATE_OFF;
+	mc_interface_select_motor_thread(2);
+	off = off && mc_interface_get_state() == MC_STATE_OFF;
+	mc_interface_select_motor_thread(motor_last);
+	return off;
+}
+
+// Bounded, as a stuck flag would otherwise keep the system locked until the
+// watchdog resets it, which takes up to 60 s in slow mode.
+static void iwdg_wait_update(void) {
+	for (int i = 0;(IWDG->SR & (IWDG_SR_RVU | IWDG_SR_PVU)) != 0;i++) {
+		if (i > 100000) {
+			chSysHalt("IWDG update stuck.");
+		}
+	}
+}
+
+// Locked so that a feed from wdt_thread cannot drop the write access.
+static void iwdg_set(uint8_t prescaler, uint16_t reload) {
+	if (!init_done) {
+		return;
+	}
+
+	syssts_t sts = chSysGetStatusAndLockX();
+	IWDG_ReloadCounter();
+	iwdg_wait_update();
+	IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
+	IWDG_SetReload(reload);
+	IWDG_SetPrescaler(prescaler);
+	iwdg_wait_update();
+	IWDG_ReloadCounter();
+	chSysRestoreStatusX(sts);
+}
 
 void timeout_init(void) {
 	timeout_msec = 1000;
@@ -46,7 +98,9 @@ void timeout_init(void) {
 	timeout_kill_sw_mode = KILL_SW_MODE_DISABLED;
 	has_timeout = false;
 	kill_sw_active = false;
-	init_done = true;
+
+	// Held so that no flash writer changes the watchdog mode during its configuration.
+	chMtxLock(&flash_mtx);
 
 	IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
 
@@ -60,9 +114,8 @@ void timeout_init(void) {
 	 * so reload time must ensure watchdog will work correctly under
 	 * all conditions.
 	 *
-	 * Timeout threads runs every 10ms. Take 20% margin so wdt should
-	 * be fed every 12ms. The worst condition occurs when the wdt clock
-	 * runs at the max freq (47KHz) due to oscillator tolerances.
+	 * wdt_thread runs every 1ms, well within the 12ms that the wdt allows
+	 * when its clock runs at the max freq (47KHz) due to oscillator tolerances.
 	 *
 	 * t_IWDG(ms) = t_LSI(ms) * 4 * 2^(IWDG_PR[2:0]) * (IWDG_RLR[11:0] + 1)
 	 * t_LSI(ms) [MAX] = 0.021276ms
@@ -79,9 +132,13 @@ void timeout_init(void) {
 	/* Enable IWDG (the LSI oscillator will be enabled by hardware) */
 	IWDG_Enable();
 
-	chThdSleepMilliseconds(10);
-
+	timeout_thread_timestamp = chVTGetSystemTimeX();
 	chThdCreateStatic(timeout_thread_wa, sizeof(timeout_thread_wa), NORMALPRIO, timeout_thread, NULL);
+	// Above the application threads, so that their load cannot delay the feed.
+	chThdCreateStatic(wdt_thread_wa, sizeof(wdt_thread_wa), NORMALPRIO + 6, wdt_thread, NULL);
+
+	init_done = true;
+	chMtxUnlock(&flash_mtx);
 }
 
 void timeout_configure(systime_t timeout, float brake_current, KILL_SW_MODE kill_sw_mode) {
@@ -130,23 +187,7 @@ void timeout_configure_IWDT_slowest(void) {
 	// As we expect to lock the CPU for a couple of ms make sure that shutdown is not sampling the button input,
 	// as that can cause a shutdown.
 	SHUTDOWN_SET_SAMPLING_DISABLED(true);
-
-	while(((IWDG->SR & IWDG_SR_RVU) != 0) || ((IWDG->SR & IWDG_SR_PVU) != 0)) {
-		// Continue to kick the dog
-		IWDG_ReloadCounter();
-	}
-
-	// Unlock register
-	IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
-	// Update configuration
-	IWDG_SetReload(4000);
-	IWDG_SetPrescaler(IWDG_Prescaler_256);
-
-	// Wait for the new configuration to be taken into account
-	while(((IWDG->SR & IWDG_SR_RVU) != 0) || ((IWDG->SR & IWDG_SR_PVU) != 0)) {
-		// Continue to kick the dog
-		IWDG_ReloadCounter();
-	}
+	iwdg_set(IWDG_Prescaler_256, 4000);
 }
 
 void timeout_configure_IWDT(void) {
@@ -155,23 +196,68 @@ void timeout_configure_IWDT(void) {
 	}
 
 	SHUTDOWN_SET_SAMPLING_DISABLED(false);
+	iwdg_set(IWDG_Prescaler_4, 140);
+}
 
-	while(((IWDG->SR & IWDG_SR_RVU) != 0) || ((IWDG->SR & IWDG_SR_PVU) != 0)) {
-		// Continue to kick the dog
-		IWDG_ReloadCounter();
+// Serializes flash writers. Sampling is disabled and the motor is released before the
+// system is locked, as both can block.
+bool timeout_flash_lock(void) {
+	chMtxLock(&flash_mtx);
+
+	SHUTDOWN_SET_SAMPLING_DISABLED(true);
+	mc_interface_ignore_input_both(5000);
+	mc_interface_release_motor_override_both();
+	bool ok = mc_interface_wait_for_motor_release_both(3.0);
+	utils_sys_lock_cnt();
+
+	// Motor detection does not respect the input ignore, and the slow watchdog
+	// must not hide a stalled thread.
+	if (!ok || !motors_off() || (init_done && !threads_ok())) {
+		utils_sys_unlock_cnt();
+		SHUTDOWN_SET_SAMPLING_DISABLED(false);
+		chMtxUnlock(&flash_mtx);
+		return false;
 	}
 
-	// Unlock register
-	IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
-	// Update configuration
-	IWDG_SetReload(140);
-	IWDG_SetPrescaler(IWDG_Prescaler_4);
+	iwdg_set(IWDG_Prescaler_256, 4000);
+	FLASH_Unlock();
+	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
+			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
+	return true;
+}
 
-	// Wait for the new configuration to be taken into account
-	while(((IWDG->SR & IWDG_SR_RVU) != 0) || ((IWDG->SR & IWDG_SR_PVU) != 0)) {
-		// Continue to kick the dog
-		IWDG_ReloadCounter();
+void timeout_flash_unlock(int ignore_ms) {
+	FLASH_Lock();
+	mc_interface_ignore_input_both(ignore_ms);
+	iwdg_set(IWDG_Prescaler_4, 140);
+	utils_sys_unlock_cnt();
+	SHUTDOWN_SET_SAMPLING_DISABLED(false);
+	chMtxUnlock(&flash_mtx);
+}
+
+// One word takes at most 100 us, so the watchdog and the interrupts are left as they are. The
+// motor must still be off, as the interrupts cannot read their vectors from flash meanwhile.
+bool timeout_flash_program_word(uint32_t address, uint32_t data) {
+	chMtxLock(&flash_mtx);
+
+	mc_interface_ignore_input_both(5000);
+	bool ok = motors_off();
+	if (!ok) {
+		mc_interface_release_motor_override_both();
+		ok = mc_interface_wait_for_motor_release_both(3.0);
 	}
+
+	if (ok) {
+		FLASH_Unlock();
+		FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
+				FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
+		ok = FLASH_ProgramWord(address, data) == FLASH_COMPLETE;
+		FLASH_Lock();
+	}
+
+	mc_interface_ignore_input_both(100);
+	chMtxUnlock(&flash_mtx);
+	return ok;
 }
 
 bool timeout_had_IWDG_reset(void) {
@@ -265,35 +351,24 @@ static THD_FUNCTION(timeout_thread, arg) {
 		EXTI->IMR |= EXTI_Line16;
 		chSysUnlock();
 
-
-		bool threads_ok = true;
-
-		// Monitored threads (foc, can, timer) must report at least one iteration,
-		// otherwise the watchdog won't be feed and MCU will reset. All threads should
-		// be monitored
-		if(timeout_feed_counter[THREAD_MCPWM] < MIN_THREAD_ITERATIONS) {
-			threads_ok = false;
-		}
-
-#if CAN_ENABLE
-		if(timeout_feed_counter[THREAD_CANBUS] < MIN_THREAD_ITERATIONS) {
-			threads_ok = false;
-		}
-#endif
-
-		for( int i = 0; i < MAX_THREADS_MONITOR; i++) {
-			timeout_feed_counter[i] = 0;
-		}
-
-		if (threads_ok == true) {
-			// Feed WDT
-			IWDG_ReloadCounter();	// must reload in <12ms
-		} else {
-			// not reloading the watchdog will produce a reset.
-			// This can be checked from the GUI logs as
-			// "FAULT_CODE_BOOTING_FROM_WATCHDOG_RESET"
-		}
-
+		timeout_thread_timestamp = chVTGetSystemTimeX();
 		chThdSleepMilliseconds(10);
+	}
+}
+
+static THD_FUNCTION(wdt_thread, arg) {
+	(void)arg;
+
+	chRegSetThreadName("WDT");
+
+	for(;;) {
+		// Not feeding produces a reset, which shows up in the GUI logs as
+		// FAULT_CODE_BOOTING_FROM_WATCHDOG_RESET.
+		chSysLock();
+		if (threads_ok()) {
+			IWDG_ReloadCounter();
+		}
+		chSysUnlock();
+		chThdSleepMilliseconds(1);
 	}
 }
