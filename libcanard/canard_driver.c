@@ -1263,8 +1263,7 @@ static void handle_begin_firmware_update(CanardInstance* ins, CanardRxTransfer* 
 		return;
 	}
 
-	if (fw_update.node_id == 0) {
-		jump_to_bootloader = false;
+	if (fw_update.node_id == 0 && !jump_to_bootloader) {
 		uint32_t offset = 0;
 		canardDecodeScalar(transfer, 0, 8, false, (void*)&fw_update.node_id);
 		offset += 8;
