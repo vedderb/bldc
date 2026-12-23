@@ -179,8 +179,14 @@ HFI_COLD_OS static void start(motor_all_state_t *motor, observer_state *obs, flo
 	f->angle = phase;
 	// The PLL can still have the old sign after an HFI reversal.
 	f->speed = motor->m_speed_est_fast;
-	f->z_alpha = f->z_beta = f->r_bias = 0.f;
-	obs->lambda_est = motor->m_conf->foc_motor_flux_linkage;
+	f->z_alpha = f->z_beta = 0.f;
+	const float pm = motor->m_conf->foc_motor_flux_linkage;
+	obs->lambda_est = pm;
+	// On a turning rotor the resistance that it has learned stays, as the winding is as warm as
+	// before. At speed it also holds eddy losses, which a rotor at rest does not have.
+	if (fabsf(f->speed) * pm < FOC_SLOW_PART * ONE_BY_SQRT3 * motor->m_motor_state.v_bus) {
+		f->r_bias = 0.f;
+	}
 }
 
 // The flux step of that first update, with the bridge off. It stays off
