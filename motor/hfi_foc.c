@@ -111,15 +111,16 @@ HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m
 			.flux = c->foc_motor_flux_linkage, .resistance = c->foc_motor_r, .low_side = HFI_SAT_LOW_SIDE};
 	float bus = m->m_motor_state.v_bus;
 	hfi_sat_defaults(cfg, bus);
-	// Tracking takes less carrier than the calibration. A phase current
-	// that changes sign moves the current by what the bus drives through
-	// Ld in the dead time, and the converter measures in steps. The
-	// carrier stands above that and above two of the steps by as much as
-	// the saliency is small, within 1 to 12 % of the calibration current.
-	float blank = c->foc_dt_us * 1e-6f;
-	float dead = max_f(bus * blank / cfg->ld, 2.f * step);
-	cfg->run = clip_f(dead / max_f(1.f - cfg->ld / cfg->lq, .1f),
-			.01f * cfg->current, .12f * cfg->current);
+	// Tracking takes less carrier than the calibration, and more where less
+	// of it turns with the rotor. The converter measures in steps, and the
+	// carrier stands above two of them. A phase current that changes sign
+	// moves the current by what the bus drives through Ld in the dead time.
+	// A part of that is left, less where samples in V0 and V7 cancel it.
+	float blank = c->foc_dt_us * 1e-6f, salient = 1.f - cfg->ld / cfg->lq;
+	float left = hfi_sat_low_side(cfg) ? .7f : .4f;
+	float dead = left * bus * blank / (cfg->ld * max_f(salient, .1f * left));
+	cfg->run = clip_f(max_f(dead, 2.f * step / max_f(salient, .1f)),
+			.0075f * cfg->current, .12f * cfg->current);
 	// With more than a quarter of the bus the bridge runs out of room for
 	// it beside the voltage that drives the current.
 	cfg->run = min_f(cfg->run, .0625f * bus * cfg->dt / cfg->ld);
