@@ -839,7 +839,7 @@ void comm_can_send_update_baud(int kbits, int delay_msec) {
  * The message or 0 for an invalid index.
  */
 can_status_msg *comm_can_get_status_msg_index(int index) {
-	if (index < CAN_STATUS_MSGS_TO_STORE) {
+	if (index >= 0 && index < CAN_STATUS_MSGS_TO_STORE) {
 		return &stat_msgs[index];
 	} else {
 		return 0;
@@ -875,7 +875,7 @@ can_status_msg *comm_can_get_status_msg_id(int id) {
  * The message or 0 for an invalid index.
  */
 can_status_msg_2 *comm_can_get_status_msg_2_index(int index) {
-	if (index < CAN_STATUS_MSGS_TO_STORE) {
+	if (index >= 0 && index < CAN_STATUS_MSGS_TO_STORE) {
 		return &stat_msgs_2[index];
 	} else {
 		return 0;
@@ -911,7 +911,7 @@ can_status_msg_2 *comm_can_get_status_msg_2_id(int id) {
  * The message or 0 for an invalid index.
  */
 can_status_msg_3 *comm_can_get_status_msg_3_index(int index) {
-	if (index < CAN_STATUS_MSGS_TO_STORE) {
+	if (index >= 0 && index < CAN_STATUS_MSGS_TO_STORE) {
 		return &stat_msgs_3[index];
 	} else {
 		return 0;
@@ -947,7 +947,7 @@ can_status_msg_3 *comm_can_get_status_msg_3_id(int id) {
  * The message or 0 for an invalid index.
  */
 can_status_msg_4 *comm_can_get_status_msg_4_index(int index) {
-	if (index < CAN_STATUS_MSGS_TO_STORE) {
+	if (index >= 0 && index < CAN_STATUS_MSGS_TO_STORE) {
 		return &stat_msgs_4[index];
 	} else {
 		return 0;
@@ -983,7 +983,7 @@ can_status_msg_4 *comm_can_get_status_msg_4_id(int id) {
  * The message or 0 for an invalid index.
  */
 can_status_msg_5 *comm_can_get_status_msg_5_index(int index) {
-	if (index < CAN_STATUS_MSGS_TO_STORE) {
+	if (index >= 0 && index < CAN_STATUS_MSGS_TO_STORE) {
 		return &stat_msgs_5[index];
 	} else {
 		return 0;
@@ -1019,7 +1019,7 @@ can_status_msg_5 *comm_can_get_status_msg_5_id(int id) {
  * The message or 0 for an invalid index.
  */
 can_status_msg_6 *comm_can_get_status_msg_6_index(int index) {
-	if (index < CAN_STATUS_MSGS_TO_STORE) {
+	if (index >= 0 && index < CAN_STATUS_MSGS_TO_STORE) {
 		return &stat_msgs_6[index];
 	} else {
 		return 0;
@@ -1046,7 +1046,7 @@ can_status_msg_6 *comm_can_get_status_msg_6_id(int id) {
 }
 
 io_board_adc_values *comm_can_get_io_board_adc_1_4_index(int index) {
-	if (index < CAN_STATUS_MSGS_TO_STORE && io_board_adc_1_4[index].id >= 0) {
+	if (index >= 0 && index < CAN_STATUS_MSGS_TO_STORE && io_board_adc_1_4[index].id >= 0) {
 		return &io_board_adc_1_4[index];
 	} else {
 		return 0;
@@ -1068,7 +1068,7 @@ io_board_adc_values *comm_can_get_io_board_adc_1_4_id(int id) {
 }
 
 io_board_adc_values *comm_can_get_io_board_adc_5_8_index(int index) {
-	if (index < CAN_STATUS_MSGS_TO_STORE && io_board_adc_5_8[index].id >= 0) {
+	if (index >= 0 && index < CAN_STATUS_MSGS_TO_STORE && io_board_adc_5_8[index].id >= 0) {
 		return &io_board_adc_5_8[index];
 	} else {
 		return 0;
@@ -1090,7 +1090,7 @@ io_board_adc_values *comm_can_get_io_board_adc_5_8_id(int id) {
 }
 
 io_board_digial_inputs *comm_can_get_io_board_digital_in_index(int index) {
-	if (index < CAN_STATUS_MSGS_TO_STORE) {
+	if (index >= 0 && index < CAN_STATUS_MSGS_TO_STORE) {
 		return &io_board_digital_in[index];
 	} else {
 		return 0;
@@ -1135,7 +1135,7 @@ void comm_can_io_board_set_output_pwm(int id, int channel, float duty) {
 }
 
 psw_status *comm_can_get_psw_status_index(int index) {
-	if (index < CAN_STATUS_MSGS_TO_STORE) {
+	if (index >= 0 && index < CAN_STATUS_MSGS_TO_STORE) {
 		return &psw_stat[index];
 	} else {
 		return 0;
