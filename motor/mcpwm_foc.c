@@ -5253,14 +5253,16 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 	// With SAT_COMP_CC_KP Kp of each axis follows its incremental inductance, see foc_sat_update,
 	// over the motor inductance that Kp is tuned for, and Ki stays, so that Ki / Kp follows R / L and
 	// the bandwidth stays. At most Kp at zero current, so that the saturation model beyond the
-	// measured currents cannot raise it, and at least a quarter of that. In the order of
-	// fminf(fmaxf(l, l_min), l_max), so that a NaN gives the lower limit.
+	// measured currents cannot raise it, and at least 5 % of that, as the incremental inductance of
+	// strongly saturated motors falls to 5 % at peak current, and a higher limit would raise the
+	// bandwidth there by that much. In the order of fminf(fmaxf(l, l_min), l_max), so that a NaN
+	// gives the lower limit.
 	float kp_d = kp;
 	float kp_q = kp;
 	if (UTILS_UNLIKELY(motor->p_cc_l_inv > 0.0f)) {
 		const float kp_per_l = kp * motor->p_cc_l_inv;
-		const float ld_min = 0.25f * motor->p_ld;
-		const float lq_min = 0.25f * motor->p_lq;
+		const float ld_min = 0.05f * motor->p_ld;
+		const float lq_min = 0.05f * motor->p_lq;
 		float ldd = motor->m_sat.ldd;
 		float lqq = motor->m_sat.lqq;
 		ldd = ldd > ld_min ? ldd : ld_min;

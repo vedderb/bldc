@@ -8,7 +8,7 @@
 #include <stdbool.h>
 
 // Constants
-#define MCCONF_SIGNATURE		3659951198
+#define MCCONF_SIGNATURE		2213822666
 #define APPCONF_SIGNATURE		3336459244
 
 // Functions
