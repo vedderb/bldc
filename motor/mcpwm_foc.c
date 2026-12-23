@@ -5612,6 +5612,11 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 #endif
 		mod_alpha_out = clipped.a;
 		mod_beta_out = clipped.b;
+	} else if (UTILS_LIKELY(!do_hfi && !sat->injecting)) {
+		// Audio limits the output to its circle, so the observer gets the voltage after it
+		audio_inject(motor, dt, voltage_normalize, s, c);
+		mod_alpha_out = state_m->mod_alpha_raw;
+		mod_beta_out = state_m->mod_beta_raw;
 	} else if (UTILS_UNLIKELY(motor->p_overmod_radius > 1.0f &&
 			(motor->m_1dof.active ||
 			SQ(mod_alpha_out) + SQ(mod_beta_out) > SQ(fk->sqrt3_by_2 * conf_now->l_max_duty)))) {
@@ -5634,14 +5639,9 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 		return;
 	}
 
-	if (UTILS_UNLIKELY(motor->m_audio.mode != MC_AUDIO_OFF || do_hfi)) {
-		if (UTILS_LIKELY(!do_hfi)) {
-			audio_inject(motor, dt, voltage_normalize, s, c);
-		} else {
-			control_current_do_hfi_cold(motor, dt, voltage_normalize, s, c);
-		}
-	}
-	if (UTILS_LIKELY(!do_hfi)) {
+	if (UTILS_UNLIKELY(do_hfi)) {
+		control_current_do_hfi_cold(motor, dt, voltage_normalize, s, c);
+	} else {
 #ifdef HW_HAS_DUAL_MOTORS
 		if (motor == &m_motor_2) {
 			CURRENT_FILTER_ON_M2();
