@@ -362,13 +362,31 @@ typedef struct {
 } foc_sat_state_t;
 
 // See foc_temp.c
+#define FOC_TEMP_STATES	20
+#define FOC_TEMP_FIT	(FOC_TEMP_VALUES + 2)
 typedef struct {
-	float x[4], p[4][4]; // Rise of the resistance, heating, and what the flux model has wrong
-	float air;
-	float i_full, r, flux, wait, iq_last;
+	// The filter of the ride, and the upper triangle of its covariance
+	float x[FOC_TEMP_STATES], p[FOC_TEMP_STATES * (FOC_TEMP_STATES + 1) / 2];
+	float air, board; // The lowest reading of the board, and that of the last comparison, as rise of the resistance
+	float board_t, board_c;
+	float heat, odds; // The heating since the start, and how much more likely a warm start is than a cold one
+	// What all rides have told: the values, and the root of their information with a right side. The same of the
+	// segment, with its L and slope first. The thermal model that it is fitted to, and how that changes with each value.
+	float m[FOC_TEMP_VALUES], info[FOC_TEMP_ROOT(FOC_TEMP_VALUES)];
+	float seg[FOC_TEMP_ROOT(FOC_TEMP_FIT)], seg_t, still;
+	float model_x, model_s, model_dx[6], model_ds[6];
+	float work[2][FOC_TEMP_STATES]; // Not on the stack of the thread
+	float i_full, speed_full, r, flux, wait, iq_last, i_last, sp_last, noise_wl;
 	float sum_t, sum_i2, sum_i, sum_id, sum_iq, sum_y, sum_wl;
-	int sum_n, sum_run;
-	bool init;
+	// Of every sample with the angle of the rotor: power, torque per pole pair, currents, and the angle
+	float low_pd, low_tq, low_q, low_iq, low_id, low_i, low_u, low_su, low_sku, phase, iq_low_last;
+	// Of a launch: the sums of the line through its samples over the shaft power, against the filter and the model
+	float launch_w, launch_wu, launch_wuu, launch_e, launch_ue, launch_m, launch_um, launch_k, launch_j;
+	float cold; // The start as cold as the board, while a start as warm as the last ride left it is open
+
+	int sum_n, sum_run, seg_n, segs, low_n, launch_n, launch_gap;
+	bool low_fast, launch_drive, launch_known, cold_open;
+	bool init, warm, learn;
 	float winding; // At least this hot, C
 } foc_temp_t;
 

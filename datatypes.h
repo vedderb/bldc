@@ -1442,8 +1442,18 @@ typedef struct {
 #define BACKUP_VAR_INIT_CODE				92891934
 
 // What the temperature estimate has learned, for the detected resistance and flux linkage. See foc_temp.c
+#define FOC_TEMP_VALUES	10
+// The root of the information of n values: an upper triangle with a right side, each row from its diagonal on
+#define FOC_TEMP_ROOT(n)	((n) * ((n) + 3) / 2)
 typedef struct __attribute__((packed)) {
-	float h, b, var_h, var_b, i_full, r, flux;
+	// The values, the root of their information, rate and gain of the board with their variances
+	float m[FOC_TEMP_VALUES], info[FOC_TEMP_ROOT(FOC_TEMP_VALUES)], board[4];
+	// The learned segments, and winding, iron, air and board when it was last running
+	float segs, last[4];
+	// Offset and slope of the launches with their covariance, then the voltage error of the inverter and the heating
+	// of the switches, each with its variance
+	float launch[9];
+	float i_full, speed_full, r, flux;
 } backup_temp_t;
 
 typedef struct __attribute__((packed)) {
