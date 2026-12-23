@@ -234,8 +234,8 @@ typedef struct {
 
 typedef struct {
 	int sample_num;
-	float avg_current_tot;
-	float avg_voltage_tot;
+	// Sums of the vectors. A sum of magnitudes would add the voltage across the current.
+	float id_tot, iq_tot, vd_tot, vq_tot;
 } mc_sample_t;
 
 typedef struct {
@@ -306,6 +306,9 @@ typedef struct {
 // voltage angle follows vd and vq slowly and the integrators need long to leave saturation.
 #define FOC_OVERMOD_MAX_CURRENT_CTRL	1.08
 
+// Below this part of the speed at which the back-EMF takes the whole voltage the rotor counts as slow
+#define FOC_SLOW_PART					0.02f
+
 typedef enum {
 	MC_AUDIO_OFF = 0,
 	MC_AUDIO_TABLE,
@@ -358,6 +361,17 @@ typedef struct {
 	float ldq; // d psi_q / d id, which by reciprocity is d psi_d / d iq
 } foc_sat_state_t;
 
+// See foc_temp.c
+typedef struct {
+	float x[4], p[4][4]; // Rise of the resistance, heating, and what the flux model has wrong
+	float air;
+	float i_full, r, flux, wait, iq_last;
+	float sum_t, sum_i2, sum_i, sum_id, sum_iq, sum_y, sum_wl;
+	int sum_n, sum_run;
+	bool init;
+	float winding; // At least this hot, C
+} foc_temp_t;
+
 // Thread-only PID and resistance-estimator state (kept in SRAM1 .bss to free CCM).
 typedef struct {
 	float m_pos_i_term;
@@ -371,7 +385,7 @@ typedef struct {
 	float m_speed_prev_error;
 	float m_speed_d_filter;
 	float m_res_est;
-	float m_r_est_state;
+	foc_temp_t temp;
 	float m_pos_pid_set;
 	float m_speed_command_rpm;
 	float m_min_rpm_hyst_timer;
@@ -570,6 +584,7 @@ bool foc_1dof_enter(motor_all_state_t *motor, float dt, float v_lin);
 void foc_precalc_live_values(motor_all_state_t *motor);
 void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
 void foc_flux_configure(motor_all_state_t *motor);
+void foc_temp_update(motor_all_state_t *motor, float dt);
 void foc_observer_update_legacy_call(float v_alpha, float v_beta, float i_alpha, float i_beta,
 		float dt, observer_state *state, float *phase, motor_all_state_t *motor);
 void foc_flux_update(motor_all_state_t *motor, observer_state *state, float *phase,

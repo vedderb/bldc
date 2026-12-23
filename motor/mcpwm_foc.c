@@ -1805,6 +1805,12 @@ float mcpwm_foc_get_est_res(void) {
 	return pid ? pid->m_res_est : 0.0f;
 }
 
+// The winding is at least this hot, see foc_temp.c
+float mcpwm_foc_get_temp_est(bool is_second_motor) {
+	const motor_pid_state_t *pid = M_MOTOR(is_second_motor)->m_pid;
+	return pid ? pid->temp.winding : 0.0f;
+}
+
 // NOTE: Requires the regular HFI sensor mode to run
 float mcpwm_foc_get_est_ind(void) {
 	float real_bin0, imag_bin0;
@@ -2175,8 +2181,10 @@ int mcpwm_foc_measure_resistance(float current, int samples, bool stop_after, fl
 	chThdSleepMilliseconds(50);
 
 	// Sample
-	motor->m_samples.avg_current_tot = 0.0;
-	motor->m_samples.avg_voltage_tot = 0.0;
+	motor->m_samples.id_tot = 0.0;
+	motor->m_samples.iq_tot = 0.0;
+	motor->m_samples.vd_tot = 0.0;
+	motor->m_samples.vq_tot = 0.0;
 	motor->m_samples.sample_num = 0;
 
 	int cnt = 0;
@@ -2203,8 +2211,17 @@ int mcpwm_foc_measure_resistance(float current, int samples, bool stop_after, fl
 		}
 	}
 
-	const float current_avg = motor->m_samples.avg_current_tot / (float)motor->m_samples.sample_num;
-	const float voltage_avg = motor->m_samples.avg_voltage_tot / (float)motor->m_samples.sample_num;
+	// Only the voltage in phase with the current. The PWM steps and the dead time also make one across it,
+	// while the current controller holds the other axis at zero.
+	const float id_sum = motor->m_samples.id_tot, iq_sum = motor->m_samples.iq_tot;
+	const float i_sq = SQ(id_sum) + SQ(iq_sum);
+	const float current_avg = sqrtf(i_sq) / (float)motor->m_samples.sample_num;
+	float voltage_avg = (motor->m_samples.vd_tot * id_sum + motor->m_samples.vq_tot * iq_sum) /
+			(sqrtf(i_sq) * (float)motor->m_samples.sample_num);
+	if (!(current_avg > 0.1f * fabsf(current))) {
+		// An open phase. Only noise has a direction, and all of the voltage gives the large resistance.
+		voltage_avg = NORM2_f(motor->m_samples.vd_tot, motor->m_samples.vq_tot) / (float)motor->m_samples.sample_num;
+	}
 
 	// Stop
 	if (stop_after) {
@@ -4541,7 +4558,8 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 	foc_precalc_live_values(motor);
 
 	// Calculate temperature-compensated parameters here
-	if (mc_interface_temp_motor_filtered() > -30.0) {
+	// The estimate comes from the resistance itself and is only for the limit
+	if (mc_interface_temp_motor_filtered() > -30.0 && conf_now->m_motor_temp_sens_type != TEMP_SENSOR_ESTIMATE) {
 		float comp_fact = 1.0 + 0.00386 * (mc_interface_temp_motor_filtered() - conf_now->foc_temp_comp_base_temp);
 		motor->m_res_temp_comp = conf_now->foc_motor_r * comp_fact;
 		motor->m_current_ki_temp_comp = conf_now->foc_current_ki * comp_fact;
@@ -4658,6 +4676,17 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 			conf_now->foc_openloop_rpm);
 
 	utils_truncate_number_abs(&openloop_rpm_max, conf_now->foc_openloop_rpm);
+	// The observer follows a turning rotor from a few percent of the top speed on, also under full
+	// current. The open loop starts only below that, as it would take the angle away from it, and
+	// then still runs up to the open loop speed.
+	float start_rpm = openloop_rpm_max;
+	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS && conf_now->foc_motor_flux_linkage > 1e-6f) {
+		// The flux observer also starts a rotor from rest and follows it through a stall and through
+		// zero speed. There the open loop would take the angle away from it, and its ramp runs away
+		// from a heavy rotor, so it does not start.
+		start_rpm = conf_now->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX ? 0.0f : fminf(start_rpm,
+				RADPS2RPM_f(FOC_SLOW_PART * ONE_BY_SQRT3) * motor->m_motor_state.v_bus * motor->p_flux_linkage_inv);
+	}
 
 	motor_pid_state_t *pid_ol = motor->m_pid;
 	float openloop_rpm = openloop_rpm_max;
@@ -4686,7 +4715,7 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 	utils_norm_angle_rad((float*)&motor->m_phase_now_encoder_no_index);
 
 	if (pid_ol) {
-		if (fabsf(motor->m_pll_speed) < RPM2RADPS_f(openloop_rpm_max) &&
+		if (fabsf(motor->m_pll_speed) < RPM2RADPS_f(start_rpm) &&
 				pid_ol->m_min_rpm_hyst_timer < conf_now->foc_sl_openloop_hyst) {
 			pid_ol->m_min_rpm_hyst_timer += dt;
 		} else if (pid_ol->m_min_rpm_hyst_timer > 0.0) {
@@ -4748,8 +4777,10 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 		const volatile float id_tmp = motor->m_motor_state.id;
 		const volatile float iq_tmp = motor->m_motor_state.iq;
 
-		motor->m_samples.avg_current_tot += NORM2_f(id_tmp, iq_tmp);
-		motor->m_samples.avg_voltage_tot += NORM2_f(vd_tmp, vq_tmp);
+		motor->m_samples.id_tot += id_tmp;
+		motor->m_samples.iq_tot += iq_tmp;
+		motor->m_samples.vd_tot += vd_tmp;
+		motor->m_samples.vq_tot += vq_tmp;
 		motor->m_samples.sample_num++;
 	}
 
@@ -4764,20 +4795,9 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 	// 4.0 scaling is kind of arbitrary, but it should make configs from old VESC Tools more likely to work.
 	motor->m_gamma_now = gamma_tmp * 4.0;
 
-	// Run resistance observer
-	// See "An adaptive flux observer for the permanent magnet synchronous motor"
-	// https://doi.org/10.1002/acs.2587
+	// Resistance and temperature of the winding
 	if (motor->m_pid) {
-		motor_pid_state_t *pid = motor->m_pid;
-		float res_est_gain = 0.00002;
-		float i_abs_sq = SQ(motor->m_motor_state.i_abs);
-		pid->m_res_est = pid->m_r_est_state - 0.5 * res_est_gain * conf_now->foc_motor_l * i_abs_sq;
-		float res_dot = -res_est_gain * (pid->m_res_est * i_abs_sq + motor->m_speed_est_fast *
-				(motor->m_motor_state.i_beta * motor->m_observer_state.x1 - motor->m_motor_state.i_alpha * motor->m_observer_state.x2) -
-				(motor->m_motor_state.i_alpha * motor->m_motor_state.v_alpha + motor->m_motor_state.i_beta * motor->m_motor_state.v_beta));
-		pid->m_r_est_state += res_dot * dt;
-
-		utils_truncate_number(&pid->m_r_est_state, conf_now->foc_motor_r * 0.25, conf_now->foc_motor_r * 3.0);
+		foc_temp_update(motor, dt);
 	}
 
 	// Current offset calibration if motor is undriven
@@ -5590,6 +5610,11 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 #endif
 		mod_alpha_out = clipped.a;
 		mod_beta_out = clipped.b;
+	} else if (UTILS_LIKELY(!do_hfi && !sat->injecting)) {
+		// Audio limits the output to its circle, so the observer gets the voltage after it
+		audio_inject(motor, dt, voltage_normalize, s, c);
+		mod_alpha_out = state_m->mod_alpha_raw;
+		mod_beta_out = state_m->mod_beta_raw;
 	} else if (UTILS_UNLIKELY(motor->p_overmod_radius > 1.0f &&
 			(motor->m_1dof.active ||
 			SQ(mod_alpha_out) + SQ(mod_beta_out) > SQ(fk->sqrt3_by_2 * conf_now->l_max_duty)))) {
@@ -5612,14 +5637,9 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 		return;
 	}
 
-	if (UTILS_UNLIKELY(motor->m_audio.mode != MC_AUDIO_OFF || do_hfi)) {
-		if (UTILS_LIKELY(!do_hfi)) {
-			audio_inject(motor, dt, voltage_normalize, s, c);
-		} else {
-			control_current_do_hfi_cold(motor, dt, voltage_normalize, s, c);
-		}
-	}
-	if (UTILS_LIKELY(!do_hfi)) {
+	if (UTILS_UNLIKELY(do_hfi)) {
+		control_current_do_hfi_cold(motor, dt, voltage_normalize, s, c);
+	} else {
 #ifdef HW_HAS_DUAL_MOTORS
 		if (motor == &m_motor_2) {
 			CURRENT_FILTER_ON_M2();

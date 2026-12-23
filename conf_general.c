@@ -124,7 +124,9 @@ __attribute__((section(".text2"))) void conf_general_init(void) {
 			data_addr[2 * i] = (var >> 8) & 0xFF;
 			data_addr[2 * i + 1] = var & 0xFF;
 		} else {
-			is_ok = false;
+			// Older firmware has stored less. Keep that, and the new values start at zero.
+			memset(data_addr + 2 * i, 0, sizeof(backup_data) - 2 * i);
+			is_ok = 2 * i > offsetof(backup_data, temp_est_init_flag);
 			break;
 		}
 	}
@@ -158,6 +160,11 @@ __attribute__((section(".text2"))) void conf_general_init(void) {
 		} else {
 			backup_tmp.can_baud = APPCONF_CAN_BAUD_RATE;
 			backup_tmp.can_id = HW_DEFAULT_ID;
+		}
+
+		if (g_backup.temp_est_init_flag == BACKUP_VAR_INIT_CODE) {
+			memcpy((void*)backup_tmp.temp_est, (void*)g_backup.temp_est, sizeof(g_backup.temp_est));
+			backup_tmp.temp_est_init_flag = BACKUP_VAR_INIT_CODE;
 		}
 	}
 
@@ -1102,6 +1109,11 @@ int conf_general_autodetect_apply_sensors_foc(float current,
 		mempools_free_mcconf(mcconf_old);
 		return fault;
 	}
+	// The hall detection switches off at its full current, which then flows in the diodes for a while.
+	// A current controller that starts in that time takes the voltage of the diodes for the back-EMF
+	// of a spinning motor, which on a motor with a high voltage is enough for an overcurrent.
+	chThdSleepMilliseconds(100);
+
 	// Lock again, as hall detection will undo the lock
 	mc_interface_lock();
 
@@ -1316,29 +1328,47 @@ static bool wait_fault(int timeout_ms) {
 	return fault1 == FAULT_CODE_NONE && fault2 == FAULT_CODE_NONE;
 }
 
-static bool wait_motor_stop(int timeout_ms) {
+// The flux measurement leaves the motor spinning, and with much inertia it coasts for longer than
+// any wait. The sensor detection locks a phase with a current, which on a spinning motor gives an
+// overcurrent at once. So brake it, with the values that the detection has applied by now.
+static void brake_motor_stop(float current_m1, float current_m2, int timeout_ms) {
 	int motor_last = mc_interface_get_motor_thread();
+#ifdef HW_HAS_DUAL_MOTORS
+	const int motors = 2;
+#else
+	const int motors = 1;
+#endif
+	bool stopped = false;
 
-	for (int i = 0;i < (timeout_ms / 10);i++) {
-		mc_interface_select_motor_thread(1);
-		float rpm1 = mc_interface_get_rpm();
-		mc_interface_select_motor_thread(2);
-		float rpm2 = mc_interface_get_rpm();
+	for (int m = 1;m <= motors;m++) {
+		mc_interface_select_motor_thread(m);
+		mc_interface_lock();
+	}
 
-		if (fabsf(rpm1) < 100.0 && fabsf(rpm2) < 100.0) {
-			break;
+	for (int i = 0;i < (timeout_ms / 10) && !stopped;i++) {
+		stopped = true;
+		for (int m = 1;m <= motors;m++) {
+			mc_interface_select_motor_thread(m);
+			const bool spins = fabsf(mc_interface_get_rpm()) >= 100.0;
+			stopped = stopped && !spins;
+			mc_interface_lock_override_once();
+			if (spins) {
+				mc_interface_set_brake_current(m == 1 ? current_m1 : current_m2);
+			} else {
+				mc_interface_release_motor();
+			}
 		}
+		timeout_reset();
 		chThdSleepMilliseconds(10);
 	}
 
-	mc_interface_select_motor_thread(1);
-	float rpm1 = mc_interface_get_rpm();
-	mc_interface_select_motor_thread(2);
-	float rpm2 = mc_interface_get_rpm();
-
+	for (int m = 1;m <= motors;m++) {
+		mc_interface_select_motor_thread(m);
+		mc_interface_lock_override_once();
+		mc_interface_release_motor();
+		mc_interface_unlock();
+	}
 	mc_interface_select_motor_thread(motor_last);
-
-	return fabsf(rpm1) < 100.0 && fabsf(rpm2) < 100.0;
 }
 
 #ifdef HW_HAS_DUAL_MOTORS
@@ -1497,12 +1527,24 @@ static void apply_detection(mc_configuration *conf, float i_max, float r, float 
 	conf->l_max_duty = fminf(conf->l_max_duty,
 			1.0f - 2.0f * conf->foc_f_zv * (HW_DEAD_TIME_NSEC * 1.0e-9f));
 
-	if (mc_interface_temp_motor_filtered() > -10.0f) {
-		conf->foc_temp_comp_base_temp = mc_interface_temp_motor_filtered();
+	// Without a sensor the temperature is that of an override, or zero
+	const float temp_motor = mc_interface_temp_motor_filtered();
+	if (conf->m_motor_temp_sens_type == TEMP_SENSOR_ESTIMATE ||
+			(conf->m_motor_temp_sens_type == TEMP_SENSOR_DISABLED && temp_motor == 0.0f)) {
+		// The motor is about as warm as the board
+		conf->foc_temp_comp = false;
+		conf->foc_temp_comp_base_temp = mc_interface_temp_fet_filtered();
+	} else if (temp_motor > -10.0f) {
+		conf->foc_temp_comp_base_temp = temp_motor;
 		conf->foc_temp_comp = true;
 	}
 	conf_general_calc_apply_foc_cc_kp_ki_gain(conf, 1000.0f);
+
+	// The motor still spins, and the sensors of the old configuration can be those of another motor
+	const mc_foc_sensor_mode mode = conf->foc_sensor_mode;
+	conf->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
 	mc_interface_set_configuration(conf);
+	conf->foc_sensor_mode = mode;
 }
 
 /**
@@ -1741,7 +1783,11 @@ int conf_general_detect_apply_all_foc(float max_power_loss,
 		mc_interface_select_motor_thread(1);
 #endif
 
-		wait_motor_stop(10000);
+#ifdef HW_HAS_DUAL_MOTORS
+		brake_motor_stop(i_max / 3.0, r_l_imax_args.i_max / 3.0, 10000);
+#else
+		brake_motor_stop(i_max / 3.0, 0.0, 10000);
+#endif
 
 #ifdef HW_HAS_DUAL_MOTORS
 		detect_sensors_arg_t sensors_args;

@@ -32,6 +32,7 @@ how the control handles a motor of this kind, and not what the real one will do.
 | `foil*` | Field solutions for the [Flipsky 65161](https://flipsky.net/blogs/vesc-tool/more-known-about-fs65161-motor) and [photos of its inside](https://foil.zone/t/pictures-from-65161-inside/7247) |
 | `takuma_v1` | [VESC settings](https://foil.zone/t/bringing-a-dead-takuma-cruiser-v1-back-to-life/27157) |
 | `superflux`, `hypercore` | Field solution and [detection values](https://pev.dev/t/float-hub-documentation/2406) |
+| `hub_114v` | VESC settings of a hub motor with the saturation model. Pole pairs and inertia are assumed |
 | `qs205_*` | Field solutions for the [drawing](https://ae-pic-a1.aliexpress-media.com/kf/S68b5c8c63cb145b298ebe6df91e16535o.pdf#page=3) and [measured inductances](https://endless-sphere.com/sphere/threads/qs205-3000w-vs-qs205-5000w.119451/page-4) |
 | `g30*` | Field solutions for [teardowns](https://rollerplausch.com/threads/ninebot-g30d2-controller-tausch-schwarz-auf-silber.7996/page-2) |
 | `mxus_5t` | [VESC detection](https://endless-sphere.com/sphere/threads/72v-8kw-rockrider-with-mxus-3k-turbo-and-vesc-controller.129559/page-2) |

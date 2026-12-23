@@ -92,7 +92,8 @@ typedef enum {
 	TEMP_SENSOR_NTCX,
 	TEMP_SENSOR_PTCX,
 	TEMP_SENSOR_PT1000,
-	TEMP_SENSOR_DISABLED
+	TEMP_SENSOR_DISABLED,
+	TEMP_SENSOR_ESTIMATE // See foc_temp.c
 } temp_sensor_type;
 
 // mc_interface runs any number but DC as FOC, which includes FOC from older firmware, 2.
@@ -1440,6 +1441,11 @@ typedef struct {
 
 #define BACKUP_VAR_INIT_CODE				92891934
 
+// What the temperature estimate has learned, for the detected resistance and flux linkage. See foc_temp.c
+typedef struct __attribute__((packed)) {
+	float h, b, var_h, var_b, i_full, r, flux;
+} backup_temp_t;
+
 typedef struct __attribute__((packed)) {
 	uint32_t odometer_init_flag;
 	uint64_t odometer; // Meters
@@ -1460,6 +1466,10 @@ typedef struct __attribute__((packed)) {
 	uint32_t can_init_flag;
 	uint8_t can_baud;
 	uint8_t can_id;
+
+	// Temperature estimate of each motor
+	uint32_t temp_est_init_flag;
+	backup_temp_t temp_est[2];
 
 	uint8_t dummy;
 } backup_data;
