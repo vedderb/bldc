@@ -130,6 +130,15 @@ static void balance(foc_temp_t *f, float c, float part, float wl, float i, float
 			f->p[j][k] -= ph[j] * ph[k] / s;
 		}
 	}
+	// The winding is not colder than the air, and the others move by their correlation with it. Not above 25 C, as a
+	// board that was hot at the start says nothing about the motor.
+	const float low = fminf(f->air, 0.0f) - f->x[0];
+	if (low > 0.0f) {
+		const float k = low / f->p[0][0];
+		for (int j = 0; j < 4; j++) {
+			f->x[j] += k * f->p[j][0];
+		}
+	}
 	f->x[1] = fmaxf(f->x[1], 2e-4f);
 }
 
