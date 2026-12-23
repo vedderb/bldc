@@ -2175,8 +2175,10 @@ int mcpwm_foc_measure_resistance(float current, int samples, bool stop_after, fl
 	chThdSleepMilliseconds(50);
 
 	// Sample
-	motor->m_samples.avg_current_tot = 0.0;
-	motor->m_samples.avg_voltage_tot = 0.0;
+	motor->m_samples.id_tot = 0.0;
+	motor->m_samples.iq_tot = 0.0;
+	motor->m_samples.vd_tot = 0.0;
+	motor->m_samples.vq_tot = 0.0;
 	motor->m_samples.sample_num = 0;
 
 	int cnt = 0;
@@ -2203,8 +2205,17 @@ int mcpwm_foc_measure_resistance(float current, int samples, bool stop_after, fl
 		}
 	}
 
-	const float current_avg = motor->m_samples.avg_current_tot / (float)motor->m_samples.sample_num;
-	const float voltage_avg = motor->m_samples.avg_voltage_tot / (float)motor->m_samples.sample_num;
+	// Only the voltage in phase with the current. The PWM steps and the dead time also make one across it,
+	// while the current controller holds the other axis at zero.
+	const float id_sum = motor->m_samples.id_tot, iq_sum = motor->m_samples.iq_tot;
+	const float i_sq = SQ(id_sum) + SQ(iq_sum);
+	const float current_avg = sqrtf(i_sq) / (float)motor->m_samples.sample_num;
+	float voltage_avg = (motor->m_samples.vd_tot * id_sum + motor->m_samples.vq_tot * iq_sum) /
+			(sqrtf(i_sq) * (float)motor->m_samples.sample_num);
+	if (!(current_avg > 0.1f * fabsf(current))) {
+		// An open phase. Only noise has a direction, and all of the voltage gives the large resistance.
+		voltage_avg = NORM2_f(motor->m_samples.vd_tot, motor->m_samples.vq_tot) / (float)motor->m_samples.sample_num;
+	}
 
 	// Stop
 	if (stop_after) {
@@ -4759,8 +4770,10 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 		const volatile float id_tmp = motor->m_motor_state.id;
 		const volatile float iq_tmp = motor->m_motor_state.iq;
 
-		motor->m_samples.avg_current_tot += NORM2_f(id_tmp, iq_tmp);
-		motor->m_samples.avg_voltage_tot += NORM2_f(vd_tmp, vq_tmp);
+		motor->m_samples.id_tot += id_tmp;
+		motor->m_samples.iq_tot += iq_tmp;
+		motor->m_samples.vd_tot += vd_tmp;
+		motor->m_samples.vq_tot += vq_tmp;
 		motor->m_samples.sample_num++;
 	}
 

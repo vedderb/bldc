@@ -234,8 +234,8 @@ typedef struct {
 
 typedef struct {
 	int sample_num;
-	float avg_current_tot;
-	float avg_voltage_tot;
+	// Sums of the vectors. A sum of magnitudes would add the voltage across the current.
+	float id_tot, iq_tot, vd_tot, vq_tot;
 } mc_sample_t;
 
 typedef struct {
