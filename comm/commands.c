@@ -307,28 +307,24 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		break;
 
 	case COMM_ERASE_NEW_APP_ALL_CAN:
-		if (nrf_driver_ext_nrf_running()) {
-			nrf_driver_pause(6000);
-		}
-
-		data[-1] = COMM_ERASE_NEW_APP;
-		comm_can_send_buffer(255, data - 1, len + 1, 2);
-		chThdSleepMilliseconds(1500);
-		/* Falls through. */
-		/* no break */
 	case COMM_ERASE_NEW_APP: {
-		int32_t ind = 0;
+		uint8_t send_buffer[2] = {COMM_ERASE_NEW_APP, 0};
 
-		if (nrf_driver_ext_nrf_running()) {
-			nrf_driver_pause(6000);
+		if (len >= 4U) {
+			if (nrf_driver_ext_nrf_running()) {
+				nrf_driver_pause(packet_id == COMM_ERASE_NEW_APP_ALL_CAN ? 7500 : 6000);
+			}
+			if (packet_id == COMM_ERASE_NEW_APP_ALL_CAN) {
+				data[-1] = COMM_ERASE_NEW_APP;
+				comm_can_send_buffer(255, data - 1, 5, 2);
+				chThdSleepMilliseconds(1500);
+			}
+			int32_t ind = 0;
+			uint16_t flash_res = flash_helper_erase_new_app(buffer_get_uint32(data, &ind));
+			send_buffer[1] = flash_res == FLASH_COMPLETE ? 1 : 0;
 		}
-		uint16_t flash_res = flash_helper_erase_new_app(buffer_get_uint32(data, &ind));
 
-		ind = 0;
-		uint8_t send_buffer[50];
-		send_buffer[ind++] = COMM_ERASE_NEW_APP;
-		send_buffer[ind++] = flash_res == FLASH_COMPLETE ? 1 : 0;
-		reply_func(send_buffer, ind);
+		reply_func(send_buffer, 2);
 	} break;
 
 	case COMM_WRITE_NEW_APP_DATA_ALL_CAN_LZO:
