@@ -4320,17 +4320,21 @@ The following selection of app and motor parameters can be read and set from Lis
                         ;    weakening current to foc-fw-current-max
 'foc-1dof-angle-margin  ; Margin below the model-based MTPV angle in degrees (Added in FW 8.00)
 'foc-1dof-damping       ; 1-DOF damping, virtual resistance relative to speed * Ld (Added in FW 8.00)
-'foc-sat-comp-mode      ; Saturation compensation, bits of what uses the saturation model of
-                        ; foc-sat-iq, foc-sat-ik, foc-sat-id, foc-sat-ix and foc-sat-ixx (Added in FW 8.00)
+'foc-sat-comp-mode      ; Saturation compensation, bits of what uses the saturation model of the
+                        ; foc-sat parameters below (Added in FW 8.00)
                         ;    Bit 0: Observer
                         ;    Bit 1: MTPA
                         ;    Bit 2: Current controller decoupling
                         ;    Bit 3: Current controller Kp of each axis from its incremental inductance
-'foc-sat-iq             ; Saturation model q axis current in A, where Lq halves, 0 is off (Added in FW 8.00)
+'foc-sat-lq0            ; Saturation model Lq at zero current in H, 0 is that of the motor inductance (Added in FW 8.00)
+'foc-sat-ld0            ; Saturation model Ld at zero current in H, 0 is that of the motor inductance (Added in FW 8.00)
+'foc-sat-lq-floor       ; Saturation model part of Lq that does not saturate (Added in FW 8.00)
+'foc-sat-iq             ; Saturation model q axis current in A, where the saturating part of Lq halves, 0 is off (Added in FW 8.00)
+'foc-sat-iqx            ; Saturation model d axis current in A where foc-sat-iq has halved, 0 is off (Added in FW 8.00)
+'foc-sat-ix             ; Saturation model cross saturation current in A, the id where the saturating part of Lq halves, 0 is off (Added in FW 8.00)
+'foc-sat-ixx            ; Saturation model quadratic cross saturation current in A, negative subtracts its term, 0 is off (Added in FW 8.00)
 'foc-sat-id             ; Saturation model d axis current in A, where Ld halves, 0 is off (Added in FW 8.00)
-'foc-sat-ix             ; Saturation model cross saturation current in A, the id where Lq halves, 0 is off (Added in FW 8.00)
-'foc-sat-ixx            ; Saturation model quadratic cross saturation current in A, the |id| where Lq halves, 0 is off (Added in FW 8.00)
-'foc-sat-ik             ; Saturation model knee current in A, below which Lq stays nearly flat, 0 is off (Added in FW 8.00)
+'foc-sat-idd            ; Saturation model quadratic d axis current in A, negative subtracts its term, 0 is off (Added in FW 8.00)
 'min-speed              ; Minimum speed in meters per second (a negative value)
 'max-speed              ; Maximum speed in meters per second
 'app-to-use             ; App to use

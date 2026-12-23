@@ -62,6 +62,11 @@ static volatile backup_temp_t *backup(const motor_all_state_t *motor) {
 	return &g_backup.temp_est[motor != (const motor_all_state_t*)mcpwm_foc_get_motor_state(false)];
 }
 
+// Older detections without a sensor stored 0, which says nothing about the temperature then
+static float base_temp(const mc_configuration *conf) {
+	return conf->foc_temp_comp_base_temp != 0.0f ? conf->foc_temp_comp_base_temp : MCCONF_FOC_TEMP_COMP_BASE_TEMP;
+}
+
 static void start(foc_temp_t *f, const motor_all_state_t *motor, float air) {
 	const mc_configuration *conf = motor->m_conf;
 	const volatile backup_temp_t *k = backup(motor);
@@ -157,7 +162,7 @@ void foc_temp_update(motor_all_state_t *motor, float dt) {
 		motor->m_pid->m_res_est = conf->foc_motor_r;
 		f->wait += dt;
 		if (f->wait > 0.5f) {
-			start(f, motor, (mc_interface_temp_fet_filtered() - conf->foc_temp_comp_base_temp) * ALPHA);
+			start(f, motor, (mc_interface_temp_fet_filtered() - base_temp(conf)) * ALPHA);
 		}
 		return;
 	}
@@ -178,10 +183,11 @@ void foc_temp_update(motor_all_state_t *motor, float dt) {
 		const float id = st->id, iq = st->iq, i2 = SQ(id) + SQ(iq);
 		const foc_vec2_t dead = foc_dead_mod(motor, st->i_alpha, st->i_beta);
 		const float v2 = (SQ(st->mod_alpha_raw - dead.a) + SQ(st->mod_beta_raw - dead.b)) * SQ(vm);
-		// The flux of the current with its saturation when the flux observer runs, else from the detected inductances
+		// The flux of the current with its saturation when the flux observer runs, else from the saturation model
 		const bool sat = motor->m_flux.tracking;
-		const float psi_d = lam + (sat ? motor->m_flux.psi_d - motor->m_observer_state.lambda_est : motor->p_ld * id);
-		const float psi_q = sat ? motor->m_flux.psi_q : motor->p_lq * iq;
+		const float psi_d = lam + (sat ? motor->m_flux.psi_d - motor->m_observer_state.lambda_est :
+				motor->m_sat.ld * id - motor->m_sat.psi_x);
+		const float psi_q = sat ? motor->m_flux.psi_q : motor->m_sat.lq * iq;
 		const float q = w * (psi_d * id + psi_q * iq);
 		f->sum_run++;
 		f->sum_i += sqrtf(i2);
@@ -198,7 +204,7 @@ void foc_temp_update(motor_all_state_t *motor, float dt) {
 	const float c = f->sum_i2 * n * SQ(i_inv), iq = f->sum_iq * n * i_inv;
 	const float p_inv = n * SQ(i_inv) / conf->foc_motor_r;
 	const float bridge = HW_R_FET > 0.0f ? fminf(R_BRIDGE / conf->foc_motor_r, 0.5f) : 0.0f;
-	const float board = mc_interface_temp_fet_filtered() - conf->foc_temp_comp_base_temp;
+	const float board = mc_interface_temp_fet_filtered() - base_temp(conf);
 	const float hot = bridge * FET_ALPHA * board;
 	// A board that was hot when it started
 	f->air = fminf(f->air, board * ALPHA);
@@ -220,7 +226,7 @@ void foc_temp_update(motor_all_state_t *motor, float dt) {
 	utils_truncate_number(&f->x[0], -0.5f, 2.0f);
 	motor->m_pid->m_res_est = conf->foc_motor_r * (1.0f + (1.0f - bridge) * f->x[0] + hot);
 	const float low = fmaxf(f->x[0] - sqrtf(fmaxf(f->p[0][0], 0.0f)), fminf(f->x[0], fminf(f->air, SHOWN)));
-	f->winding = conf->foc_temp_comp_base_temp + low * (1.0f / ALPHA);
+	f->winding = base_temp(conf) + low * (1.0f / ALPHA);
 	f->sum_t = f->sum_i2 = f->sum_i = f->sum_id = f->sum_iq = f->sum_y = f->sum_wl = 0.0f;
 	f->sum_n = f->sum_run = 0;
 }
