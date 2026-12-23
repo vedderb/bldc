@@ -410,9 +410,7 @@ void foc_temp_update(motor_all_state_t *motor, float dt) {
 	for (int j = LH; j < N; j++) {
 		f->x[j] = fminf(fmaxf(f->x[j], first[j] - RANGE * sigma[j]), first[j] + RANGE * sigma[j]);
 	}
-	if (conf->m_motor_temp_sens_type == TEMP_SENSOR_ESTIMATE) {
-		save(f, motor);
-	}
+	save(f, motor);
 	motor->m_pid->m_res_est = conf->foc_motor_r * (1.0f + part * f->x[X] + hot);
 	f->winding = base_temp(conf) + fmaxf(f->x[X] - sqrtf(fmaxf(P(X, X), 0.0f)), f->low) * (1.0f / ALPHA);
 	memset(&f->sum, 0, sizeof(f->sum));

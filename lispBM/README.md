@@ -1860,6 +1860,20 @@ Get motor temperature.
 
 ---
 
+#### get-temp-mot-est
+
+| Platforms | Firmware |
+|---|---|
+| ESC | 8.00+ |
+
+```clj
+(get-temp-mot-est)
+```
+
+Get the motor temperature that is estimated from the winding resistance. The estimate runs with every temperature sensor type, so it can be compared to a sensor. It is one standard deviation on the low side, so the winding is most likely hotter. What it learns about the motor is stored with the backup data, see [store-backup](#store-backup).
+
+---
+
 #### get-temp-mot-res
 
 | Platforms | Firmware |
@@ -4207,6 +4221,7 @@ The following selection of app and motor parameters can be read and set from Lis
                         ;    6:  TEMP_SENSOR_PTCX
                         ;    7:  TEMP_SENSOR_PT1000
                         ;    8:  TEMP_SENSOR_DISABLED
+                        ;    9:  TEMP_SENSOR_ESTIMATE (Added in FW 8.00)
 'foc-sensor-mode        ; FOC sensor mode
                         ;    0: FOC_SENSOR_MODE_SENSORLESS
                         ;    1: FOC_SENSOR_MODE_ENCODER
