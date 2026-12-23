@@ -66,6 +66,9 @@
 // Settings
 #define PRINT_BUFFER_SIZE	400
 
+// The output is written over the packet, after the packet id and the offset
+#define LZO_MAX_OUT_LEN		(PACKET_MAX_PL_LEN - 5)
+
 // Threads
 static THD_FUNCTION(blocking_thread, arg);
 static THD_WORKING_AREA(blocking_thread_wa, 3000);
@@ -333,10 +336,18 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	case COMM_WRITE_NEW_APP_DATA_ALL_CAN_LZO:
 	case COMM_WRITE_NEW_APP_DATA_ALL_CAN:
 		if (packet_id == COMM_WRITE_NEW_APP_DATA_ALL_CAN_LZO) {
-			uint8_t *send_buffer_global = mempools_get_packet_buffer();
-			memcpy(send_buffer_global, data + 6, len - 6);
+			if (len < 6) {
+				break;
+			}
+
 			int32_t ind = 4;
 			lzo_uint decompressed_len = buffer_get_uint16(data, &ind);
+			if (decompressed_len > LZO_MAX_OUT_LEN) {
+				break;
+			}
+
+			uint8_t *send_buffer_global = mempools_get_packet_buffer();
+			memcpy(send_buffer_global, data + 6, len - 6);
 			lzo1x_decompress_safe(send_buffer_global, len - 6, data + 4, &decompressed_len, NULL);
 			mempools_free_packet_buffer(send_buffer_global);
 			len = decompressed_len + 4;
@@ -354,10 +365,18 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	case COMM_WRITE_NEW_APP_DATA_LZO:
 	case COMM_WRITE_NEW_APP_DATA: {
 		if (packet_id == COMM_WRITE_NEW_APP_DATA_LZO) {
-			uint8_t *send_buffer_global = mempools_get_packet_buffer();
-			memcpy(send_buffer_global, data + 6, len - 6);
+			if (len < 6) {
+				break;
+			}
+
 			int32_t ind = 4;
 			lzo_uint decompressed_len = buffer_get_uint16(data, &ind);
+			if (decompressed_len > LZO_MAX_OUT_LEN) {
+				break;
+			}
+
+			uint8_t *send_buffer_global = mempools_get_packet_buffer();
+			memcpy(send_buffer_global, data + 6, len - 6);
 			lzo1x_decompress_safe(send_buffer_global, len - 6, data + 4, &decompressed_len, NULL);
 			mempools_free_packet_buffer(send_buffer_global);
 			len = decompressed_len + 4;
@@ -2427,9 +2446,17 @@ static THD_FUNCTION(blocking_thread, arg) {
 		case COMM_BM_WRITE_FLASH_LZO:
 		case COMM_BM_WRITE_FLASH: {
 			if (packet_id == COMM_BM_WRITE_FLASH_LZO) {
-				memcpy(send_buffer, data + 6, len - 6);
+				if (len < 6) {
+					break;
+				}
+
 				int32_t ind = 4;
 				lzo_uint decompressed_len = buffer_get_uint16(data, &ind);
+				if (decompressed_len > LZO_MAX_OUT_LEN) {
+					break;
+				}
+
+				memcpy(send_buffer, data + 6, len - 6);
 				lzo1x_decompress_safe(send_buffer, len - 6, data + 4, &decompressed_len, NULL);
 				len = decompressed_len + 4;
 			}
