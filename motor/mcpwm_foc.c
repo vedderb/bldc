@@ -110,7 +110,7 @@ enum {
 	WORKER_THD_PID,
 	WORKER_THD_NUM,
 };
-static THD_WORKING_AREA(timer_thread_wa, 768);
+static THD_WORKING_AREA(timer_thread_wa, 512);
 static THD_FUNCTION(timer_thread, arg);
 static THD_WORKING_AREA(hfi_thread_wa, 512);
 static THD_FUNCTION(hfi_thread, arg);

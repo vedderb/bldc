@@ -1441,19 +1441,14 @@ typedef struct {
 
 #define BACKUP_VAR_INIT_CODE				92891934
 
-// What the temperature estimate has learned, for the detected resistance and flux linkage. See foc_temp.c
-#define FOC_TEMP_VALUES	10
-// The root of the information of n values: an upper triangle with a right side, each row from its diagonal on
-#define FOC_TEMP_ROOT(n)	((n) * ((n) + 3) / 2)
+// What the temperature estimate has learned, see foc_temp.c. It is only valid when the check fits it, the detected
+// resistance and the detected flux linkage.
+#define FOC_TEMP_KEPT	11
 typedef struct __attribute__((packed)) {
-	// The values, the root of their information, rate and gain of the board with their variances
-	float m[FOC_TEMP_VALUES], info[FOC_TEMP_ROOT(FOC_TEMP_VALUES)], board[4];
-	// The learned segments, and winding, iron, air and board when it was last running
-	float segs, last[4];
-	// Offset and slope of the launches with their covariance, then the voltage error of the inverter and the heating
-	// of the switches, each with its variance
-	float launch[9];
-	float i_full, speed_full, r, flux;
+	uint8_t i_full, speed_full; // Logarithms of the full current and speed. 0 is empty.
+	uint8_t learned; // How often the terms got more certain
+	int8_t values[FOC_TEMP_KEPT]; // Off the first ones
+	uint16_t check;
 } backup_temp_t;
 
 typedef struct __attribute__((packed)) {
@@ -1478,8 +1473,7 @@ typedef struct __attribute__((packed)) {
 	uint8_t can_id;
 
 	// Temperature estimate of each motor
-	uint32_t temp_est_init_flag;
-	backup_temp_t temp_est[2];
+	backup_temp_t temp_est[2]; // The second one is only stored with two motors
 
 	uint8_t dummy;
 } backup_data;
