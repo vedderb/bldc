@@ -16,7 +16,7 @@ PKG := $(ROOT)/../vesc_pkg
 
 CHIBIOS := $(ROOT)/ChibiOS_3.0.5
 STDPERIPH := $(CHIBIOS)/ext/stdperiph_stm32f4
-FIRMWARE := $(addprefix $(ROOT)/, motor/mcpwm_foc.c motor/foc_math.c motor/foc_1dof.c motor/foc_flux.c \
+FIRMWARE := $(addprefix $(ROOT)/, motor/mcpwm_foc.c motor/foc_math.c motor/foc_1dof.c motor/foc_flux.c motor/foc_temp.c \
 	motor/hfi_foc.c motor/hfi_saturation.c motor/foc_raw.c motor/mc_interface.c motor/mcpwm_dc.c \
 	util/utils_math.c util/utils_sys.c util/crc.c util/digital_filter.c util/worker.c comm/buffer.c \
 	confgenerator.c conf_general.c) \

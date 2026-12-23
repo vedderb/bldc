@@ -124,7 +124,9 @@ __attribute__((section(".text2"))) void conf_general_init(void) {
 			data_addr[2 * i] = (var >> 8) & 0xFF;
 			data_addr[2 * i + 1] = var & 0xFF;
 		} else {
-			is_ok = false;
+			// Older firmware has stored less. Keep that, and the new values start at zero.
+			memset(data_addr + 2 * i, 0, sizeof(backup_data) - 2 * i);
+			is_ok = 2 * i > offsetof(backup_data, temp_est_init_flag);
 			break;
 		}
 	}
@@ -158,6 +160,11 @@ __attribute__((section(".text2"))) void conf_general_init(void) {
 		} else {
 			backup_tmp.can_baud = APPCONF_CAN_BAUD_RATE;
 			backup_tmp.can_id = HW_DEFAULT_ID;
+		}
+
+		if (g_backup.temp_est_init_flag == BACKUP_VAR_INIT_CODE) {
+			memcpy((void*)backup_tmp.temp_est, (void*)g_backup.temp_est, sizeof(g_backup.temp_est));
+			backup_tmp.temp_est_init_flag = BACKUP_VAR_INIT_CODE;
 		}
 	}
 
@@ -1520,8 +1527,15 @@ static void apply_detection(mc_configuration *conf, float i_max, float r, float 
 	conf->l_max_duty = fminf(conf->l_max_duty,
 			1.0f - 2.0f * conf->foc_f_zv * (HW_DEAD_TIME_NSEC * 1.0e-9f));
 
-	if (mc_interface_temp_motor_filtered() > -10.0f) {
-		conf->foc_temp_comp_base_temp = mc_interface_temp_motor_filtered();
+	// Without a sensor the temperature is that of an override, or zero
+	const float temp_motor = mc_interface_temp_motor_filtered();
+	if (conf->m_motor_temp_sens_type == TEMP_SENSOR_ESTIMATE ||
+			(conf->m_motor_temp_sens_type == TEMP_SENSOR_DISABLED && temp_motor == 0.0f)) {
+		// The motor is about as warm as the board
+		conf->foc_temp_comp = false;
+		conf->foc_temp_comp_base_temp = mc_interface_temp_fet_filtered();
+	} else if (temp_motor > -10.0f) {
+		conf->foc_temp_comp_base_temp = temp_motor;
 		conf->foc_temp_comp = true;
 	}
 	conf_general_calc_apply_foc_cc_kp_ki_gain(conf, 1000.0f);

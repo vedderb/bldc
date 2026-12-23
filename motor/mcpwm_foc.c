@@ -1805,6 +1805,12 @@ float mcpwm_foc_get_est_res(void) {
 	return pid ? pid->m_res_est : 0.0f;
 }
 
+// The winding is at least this hot, see foc_temp.c
+float mcpwm_foc_get_temp_est(bool is_second_motor) {
+	const motor_pid_state_t *pid = M_MOTOR(is_second_motor)->m_pid;
+	return pid ? pid->temp.winding : 0.0f;
+}
+
 // NOTE: Requires the regular HFI sensor mode to run
 float mcpwm_foc_get_est_ind(void) {
 	float real_bin0, imag_bin0;
@@ -4552,7 +4558,8 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 	foc_precalc_live_values(motor);
 
 	// Calculate temperature-compensated parameters here
-	if (mc_interface_temp_motor_filtered() > -30.0) {
+	// The estimate comes from the resistance itself and is only for the limit
+	if (mc_interface_temp_motor_filtered() > -30.0 && conf_now->m_motor_temp_sens_type != TEMP_SENSOR_ESTIMATE) {
 		float comp_fact = 1.0 + 0.00386 * (mc_interface_temp_motor_filtered() - conf_now->foc_temp_comp_base_temp);
 		motor->m_res_temp_comp = conf_now->foc_motor_r * comp_fact;
 		motor->m_current_ki_temp_comp = conf_now->foc_current_ki * comp_fact;
@@ -4788,20 +4795,9 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 	// 4.0 scaling is kind of arbitrary, but it should make configs from old VESC Tools more likely to work.
 	motor->m_gamma_now = gamma_tmp * 4.0;
 
-	// Run resistance observer
-	// See "An adaptive flux observer for the permanent magnet synchronous motor"
-	// https://doi.org/10.1002/acs.2587
+	// Resistance and temperature of the winding
 	if (motor->m_pid) {
-		motor_pid_state_t *pid = motor->m_pid;
-		float res_est_gain = 0.00002;
-		float i_abs_sq = SQ(motor->m_motor_state.i_abs);
-		pid->m_res_est = pid->m_r_est_state - 0.5 * res_est_gain * conf_now->foc_motor_l * i_abs_sq;
-		float res_dot = -res_est_gain * (pid->m_res_est * i_abs_sq + motor->m_speed_est_fast *
-				(motor->m_motor_state.i_beta * motor->m_observer_state.x1 - motor->m_motor_state.i_alpha * motor->m_observer_state.x2) -
-				(motor->m_motor_state.i_alpha * motor->m_motor_state.v_alpha + motor->m_motor_state.i_beta * motor->m_motor_state.v_beta));
-		pid->m_r_est_state += res_dot * dt;
-
-		utils_truncate_number(&pid->m_r_est_state, conf_now->foc_motor_r * 0.25, conf_now->foc_motor_r * 3.0);
+		foc_temp_update(motor, dt);
 	}
 
 	// Current offset calibration if motor is undriven

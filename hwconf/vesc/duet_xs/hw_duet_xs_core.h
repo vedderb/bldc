@@ -201,6 +201,11 @@
 #ifndef CURRENT_SHUNT_RES
 #define CURRENT_SHUNT_RES       0.0005
 #endif
+#ifdef HW_XS60
+#define HW_R_FET                0.0012 // A switch at 25 C, typical
+#else
+#define HW_R_FET                0.0034
+#endif
 
 #define GET_INPUT_VOLTAGE()		((float)ADC_Value[ADC_IND_VIN_SENS] * ((V_REG / 4095.0) * ((VIN_R1 + VIN_R2) / VIN_R2)))
 

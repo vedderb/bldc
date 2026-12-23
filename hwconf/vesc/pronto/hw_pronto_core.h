@@ -147,6 +147,7 @@
 #ifndef CURRENT_SHUNT_RES
 #define CURRENT_SHUNT_RES		0.00025
 #endif
+#define HW_R_FET				0.0013 // A switch at 25 C, typical
 
 #define ENCODER_SIN_VOLTS		ADC_VOLTS(ADC_IND_EXT4)
 #define ENCODER_COS_VOLTS		ADC_VOLTS(ADC_IND_EXT3)
