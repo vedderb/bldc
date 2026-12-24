@@ -423,6 +423,8 @@ static THD_FUNCTION(mux_thread, arg) {
 			// Prevent the uart-pins from interfering
 			if (mcconf->m_sensor_port_mode == SENSOR_PORT_MODE_ABI ||
 					mcconf->m_sensor_port_mode == SENSOR_PORT_MODE_AS5047_SPI ||
+					mcconf->m_sensor_port_mode == SENSOR_PORT_MODE_TLE5012_SSC_SW ||
+					mcconf->m_sensor_port_mode == SENSOR_PORT_MODE_AMT22 ||
 					mcconf->m_sensor_port_mode == SENSOR_PORT_MODE_PWM_ABI ||
 					mcconf->m_sensor_port_mode == SENSOR_PORT_MODE_PWM_ABI_INVERTED ||
 					mcconf->m_sensor_port_mode == SENSOR_PORT_MODE_SINCOS) {
