@@ -153,6 +153,10 @@ static THD_FUNCTION(shutdown_thread, arg) {
 	systime_t last_iteration_time = chVTGetSystemTimeX();
 	uint64_t odometer_old = mc_interface_get_odometer();
 
+#ifdef HW_SHUTDOWN_NO
+	bool held_since_start = true;
+#endif
+
 	for(;;) {
 		float dt = (float)chVTTimeElapsedSinceX(last_iteration_time) / (float)CH_CFG_ST_FREQUENCY;
 		last_iteration_time = chVTGetSystemTimeX();
@@ -189,6 +193,13 @@ static THD_FUNCTION(shutdown_thread, arg) {
 		bool sample = sw_samples_t > sw_samples_f;
 		bool clicked = m_button_pressed && !sample;
 		m_button_pressed = sample;
+
+#ifdef HW_SHUTDOWN_NO
+		// Releasing the button that switched on the power is not a click. Latching switches are
+		// for the always off mode, which does not use clicks and always switches off.
+		clicked = clicked && !held_since_start;
+		held_since_start = held_since_start && sample;
+#endif
 
 		const app_configuration *conf = app_get_configuration();
 
