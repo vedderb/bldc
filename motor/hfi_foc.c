@@ -53,7 +53,7 @@ HFI_COLD_OS bool hfi_foc_supported(const volatile mc_configuration *c, float rat
 HFI_COLD_OS bool hfi_foc_has_profile(const volatile mc_configuration *c, float amps_per_count) {
 	// The coefficients are normalized to the original measurement. The
 	// current requested by a ride profile can change without a new fit.
-	return c->foc_lc_hfi_bias <= 100.f * HFI_SAT_BIAS_MAX &&
+	return fabsf(c->foc_lc_hfi_bias) <= 100.f * HFI_SAT_BIAS_MAX &&
 			c->foc_lc_hfi_current >= .1f && c->foc_lc_hfi_current <= 3276.7f &&
 			c->foc_lc_hfi_current >= 32.f * amps_per_count &&
 			c->foc_lc_hfi_current <= c->l_abs_current_max;
@@ -104,6 +104,16 @@ static hfi_cal_t profile(const mc_configuration *c) {
 // changes little from three quarters of this to nearly twice.
 #define NODE_CHARGE 1.8e-7f
 
+// The flux of the q current against that of the magnets, with the bias on top as it saturates the iron
+// too, above which the back-EMF no longer tells the motion of the rotor: an error of the inductance is then a
+// large angle. It is trusted in full with half less of it.
+#define EMF_FLUX_MAX 2.f
+#define EMF_CARRIER .5f // Part of the carrier that is left with it
+#define CARRIER_PEAK 2.f // Size of the carrier while the gain is up
+// Part of the carrier that is left without load on low side shunts, and the least saliency for less of it.
+#define IDLE_CARRIER .5f
+#define IDLE_SALIENCY .17f
+
 // The measurements that the pulse levels and the tracker were set up for.
 HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m, float step) {
 	const mc_configuration *c = m->m_conf;
@@ -119,11 +129,20 @@ HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m
 	float blank = c->foc_dt_us * 1e-6f, salient = 1.f - cfg->ld / cfg->lq;
 	float left = hfi_sat_low_side(cfg) ? .7f : .4f;
 	float dead = left * bus * blank / (cfg->ld * max_f(salient, .1f * left));
-	cfg->run = clip_f(max_f(dead, 2.f * step / max_f(salient, .1f)),
-			.0075f * cfg->current, .12f * cfg->current);
+	float iron = drive_limit(c) * (1.f + max_f(.01f * c->foc_lc_hfi_bias, 0.f));
+	cfg->trust = clip_f(2.f * (EMF_FLUX_MAX - m->p_lq * iron * m->p_flux_linkage_inv), 0.f, 1.f);
+	float part = 1.f - (1.f - EMF_CARRIER) * cfg->trust;
+	cfg->run = clip_f(part * max_f(dead, 2.f * step / max_f(salient, .05f)),
+			.0075f * part * cfg->current, .12f * cfg->current);
+	cfg->idle = 1.f;
+	if (hfi_sat_low_side(cfg)) {
+		cfg->idle -= (1.f - IDLE_CARRIER) * clip_f(16.f * (salient - IDLE_SALIENCY), 0.f, 1.f);
+	}
 	// With more than a quarter of the bus the bridge runs out of room for
 	// it beside the voltage that drives the current.
-	cfg->run = min_f(cfg->run, .0625f * bus * cfg->dt / cfg->ld);
+	float room = .0625f * bus * cfg->dt / cfg->ld;
+	cfg->run = min_f(cfg->run, room);
+	cfg->peak = min_f(CARRIER_PEAK, room / cfg->run);
 	// A current that moves the charge of a phase node within the dead
 	// time does not leave the phase waiting through it.
 	cfg->dead = blank / cfg->dt;
@@ -156,6 +175,39 @@ HFI_COLD_OS bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m) {
 	return !h->injecting;
 }
 
+// Ride profiles can lower the SVM limit while we are injecting. Use the same voltage budget for the current
+// controller and both pulses.
+HFI_COLD_OS static __attribute__((noinline)) void set_ceiling(hfi_foc_t *h, const motor_all_state_t *m, float volts) {
+	float ceiling = min_f(.95f, m->m_conf->l_max_duty);
+	h->ceiling_s3 = ceiling * (float)SQRT3_BY_2;
+	float limit = ceiling - min_f(volts * g_foc_k.sqrt3 * m->m_vbus_inv, .5f * ceiling);
+	if (m->p_overmod_radius > 1.f) {
+		// control_current multiplies max_duty by this factor.
+		limit *= m->p_overmod_radius_inv;
+	}
+	h->duty_max = limit;
+}
+
+// How far the rotor turns for its back-EMF, at the present currents
+HFI_COLD_OS static __attribute__((noinline)) void set_turns(hfi_settings_t *cfg, const motor_all_state_t *m) {
+	float flux, lq, r = .5f * cfg->resistance * cfg->dt;
+	foc_flux_turning(m, &flux, &lq);
+	float k = cfg->trust / flux;
+	cfg->turns = (hfi_turn_t){k * m->m_motor_state.v_bus * (1.f / 3.f) * cfg->dt, k * (lq - r), k * (lq + r)};
+}
+
+// Runs at 1 kHz in a thread, for what follows the currents and the errors more slowly than the PWM period, and
+// at the start.
+HFI_COLD_OS void hfi_foc_slow(hfi_foc_t *h, const motor_all_state_t *m, float dt) {
+	if (h->locked) {
+		hfi_sat_level(&h->sat, &h->cfg, m->m_motor_state.v_bus);
+		hfi_sat_errors(&h->sat, &h->cfg, dt);
+		hfi_sat_gains(&h->sat, &h->cfg, m->m_motor_state.iq_filter);
+		set_ceiling(h, m, h->sat.volts);
+		set_turns(&h->cfg, m);
+	}
+}
+
 // Scan the stationary motor. On a falling speed crossing take the angle
 // and speed of the observer and keep the current controller running.
 HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, bool moving) {
@@ -179,7 +231,7 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, bool moving) {
 		set_pll(m, 0.f, 0.f);
 	}
 	h->transfer = false;
-	h->least = cal.floor * cal.load;
+	h->least = cal.bias < 0.f ? -1e9f : cal.floor * cal.load;
 	h->slot = cal.slot;
 	h->span = hfi_sat_span(cal.bias, cal.floor);
 	// A profile with no d current has its saliency without it. With MTPA on,
@@ -198,6 +250,7 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, bool moving) {
 	h->rising = (uint16_t)(.01f / cfg->dt);
 	h->still = !moving;
 	h->locked = moving;
+	hfi_foc_slow(h, m, 0.f);
 	h->observer = false;
 	h->injecting = true;
 	m->m_hfi.observer_zero_time = 0.f;
@@ -448,7 +501,8 @@ HFI_COLD_OS static __attribute__((noinline)) bool sample_scan(hfi_foc_t *h, moto
 		h->over = true;
 		return false;
 	}
-	if (!hfi_sat_v0(s, &h->cfg, (hfi_vec_t){ix, iy})) {
+	if (!hfi_sat_v0(s, &h->cfg, (hfi_vec_t){ix, iy},
+			(hfi_vec_t){m->m_motor_state.mod_alpha_measured, m->m_motor_state.mod_beta_measured})) {
 		return false;
 	}
 	motor_state_t *st = &m->m_motor_state;
@@ -458,6 +512,7 @@ HFI_COLD_OS static __attribute__((noinline)) bool sample_scan(hfi_foc_t *h, moto
 		// Finding the pole is a change of coordinates, not a speed step.
 		set_pll(m, s->angle, s->speed);
 		h->locked = h->scanned = true;
+		hfi_foc_slow(h, m, 0.f);
 	}
 	m->m_phase_now_observer = s->angle;
 	return true;
@@ -473,7 +528,8 @@ HFI_ICODE bool hfi_foc_sample_xy(hfi_foc_t *h, motor_all_state_t *m, float ix, f
 		return sample_scan(h, m, ix, iy);
 	}
 	hfi_sat_t *s = &h->sat;
-	if (UTILS_UNLIKELY(!hfi_sat_v0(s, &h->cfg, (hfi_vec_t){ix, iy}))) {
+	if (UTILS_UNLIKELY(!hfi_sat_v0(s, &h->cfg, (hfi_vec_t){ix, iy},
+			(hfi_vec_t){m->m_motor_state.mod_alpha_measured, m->m_motor_state.mod_beta_measured}))) {
 		return false;
 	}
 	motor_state_t *st = &m->m_motor_state;
@@ -489,22 +545,6 @@ HFI_ICODE bool hfi_foc_sample_xy(hfi_foc_t *h, motor_all_state_t *m, float ix, f
 // that of the calibration at the largest q current of the profile.
 static inline __attribute__((always_inline)) float d_current(const hfi_foc_t *h, float bias, float q) {
 	return max_f(bias * q * min_f(q * h->sat.q_inv, 1.f), h->least);
-}
-
-static inline __attribute__((always_inline)) void limits_apply_ceiling(hfi_foc_t *h, motor_all_state_t *m, float volts) {
-	motor_state_t *st = &m->m_motor_state;
-	const foc_consts_t *fk = &g_foc_k;
-	// Ride profiles can lower the SVM limit while we are injecting. Use
-	// the same voltage budget for the current controller and both pulses.
-	const mc_configuration *conf = m->m_conf;
-	float ceiling = min_f(.95f, conf->l_max_duty);
-	h->ceiling_s3 = ceiling * fk->sqrt3_by_2;
-	float limit = ceiling - min_f(volts * fk->sqrt3 * m->m_vbus_inv, .5f * ceiling);
-	if (UTILS_UNLIKELY(m->p_overmod_radius > 1.f)) {
-		// control_current multiplies max_duty by this factor.
-		limit *= m->p_overmod_radius_inv;
-	}
-	st->max_duty = clamp_abs_f(st->max_duty, limit);
 }
 
 // The currents of hfi_foc_limits during the scan, while the d current rises and with the
@@ -557,7 +597,8 @@ HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA void limits_cold(hfi_foc_
 		}
 		volts = s->volts;
 	}
-	limits_apply_ceiling(h, m, volts);
+	set_ceiling(h, m, volts);
+	m->m_motor_state.max_duty = clamp_abs_f(m->m_motor_state.max_duty, h->duty_max);
 }
 
 // Reserve modulation for the carrier before PI anti-windup. The ordinary
@@ -577,7 +618,7 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, flo
 		*iq = *iq > 0.f ? q : -q;
 	}
 	*id = d_current(h, s->bias, q);
-	limits_apply_ceiling(h, m, s->volts);
+	m->m_motor_state.max_duty = clamp_abs_f(m->m_motor_state.max_duty, h->duty_max);
 }
 
 // A brake that shorts the phases leaves no voltage for the current
@@ -605,7 +646,7 @@ HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA bool voltage_v0_clamped_m
 	h->mod_mag = mag;
 	float inv_norm = st->v_bus * (2.f / 3.f);
 	float room = (h->ceiling_s3 - mag) * inv_norm;
-	return hfi_sat_pulse_mod(&h->sat, &h->cfg, mod, &h->next, room, norm, inv_norm, bx, by,
+	return hfi_sat_pulse_mod(&h->sat, &h->cfg, mod, &h->next, room, norm, bx, by,
 			st->phase_cos, st->phase_sin);
 }
 
@@ -621,7 +662,7 @@ static inline __attribute__((always_inline)) bool voltage_v0_core(hfi_foc_t *h, 
 	h->mod_mag = mag;
 	float inv_norm = st->v_bus * fk->two_by_3;
 	float room = (h->ceiling_s3 - mag) * inv_norm;
-	return hfi_sat_pulse_mod(&h->sat, &h->cfg, mod, &h->next, room, norm, inv_norm, bx, by,
+	return hfi_sat_pulse_mod(&h->sat, &h->cfg, mod, &h->next, room, norm, bx, by,
 			st->phase_cos, st->phase_sin);
 }
 

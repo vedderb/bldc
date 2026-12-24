@@ -24,6 +24,7 @@ typedef struct {
 	hfi_vec_t next; // V7 preload while injecting
 	hfi_vec_t lag, terminal[3]; // Terminal voltages while coasting
 	float coast_time, coast_turn;
+	float duty_max; // Duty cycle that leaves room for the carrier
 	float ceiling_s3, crossover, r_inv_pm, mod_mag;
 	float least; // d current that stays without q current
 	float slot; // From the configuration, where that in sat has a limit
@@ -47,6 +48,7 @@ bool hfi_foc_config_ok(const volatile mc_configuration *c, float amps_per_count)
 // After foc_precalc_values. False means the running carrier must stop.
 bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m);
 void hfi_foc_reset(hfi_foc_t *h);
+void hfi_foc_slow(hfi_foc_t *h, const motor_all_state_t *m, float dt);
 void hfi_foc_stop(hfi_foc_t *h, motor_all_state_t *m);
 bool hfi_foc_catch_rotor(const hfi_foc_t *h, motor_all_state_t *m);
 void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m);

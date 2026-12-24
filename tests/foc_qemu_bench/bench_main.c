@@ -23,6 +23,7 @@
 #include "encoder/encoder.h"
 #include "encoder/encoder_cfg.h"
 #include <stdio.h>
+#include "hfi_foc.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -72,6 +73,14 @@ static void set_hall_gpio(uint8_t state) {
 #endif
 }
 
+static hfi_sat_t *g_sat[2];
+static int g_sats;
+static bool g_lc;
+void __wrap_hfi_sat_init(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal) {
+    if (g_sats < 2) g_sat[g_sats++] = s;
+    hfi_sat_seed(s, c, cal, 0.5f, 100.0f);
+}
+
 /* Synthesize realistic 3-phase ADC currents, phase voltages, Vbus, and encoder signals */
 static void feed_stimulus(int iter, float elec_speed_rad_s, float dt,
                           float i_mag_a, float v_bus_v, bool high_duty_ccr,
@@ -87,6 +96,13 @@ static void feed_stimulus(int iter, float elec_speed_rad_s, float dt,
     float ia = i_mag_a * (-s);
     float ib = i_mag_a * (0.5f * s + 0.8660254f * c);
     float ic = -(ia + ib);
+
+    if (g_lc && g_sats) {
+        const hfi_sat_t *h = g_sat[0];
+        float k = h->level * (v7_cycle ? -1.0f : 1.0f);
+        float al = -i_mag_a * sinf(h->angle) + k * h->wave.x, be = i_mag_a * cosf(h->angle) + k * h->wave.y;
+        ia = al; ib = -.5f * al + .8660254f * be; ic = -(ia + ib);
+    }
 
     /* Scale amps -> ADC counts (FAC_CURRENT is in A/count) */
     float inv_fac = 1.0f / (float)FAC_CURRENT1;
@@ -111,13 +127,24 @@ static void feed_stimulus(int iter, float elec_speed_rad_s, float dt,
     ADC_Value[ADC_IND_CURR6] = (uint16_t)c3;
 #endif
 
+#ifdef HW_HAS_DUAL_MOTORS
+    for (int n = 0; g_lc && n < g_sats; n++) {
+        const hfi_sat_t *h = g_sat[n];
+        float k = h->level;
+        float al = -i_mag_a * sinf(h->angle) + k * h->wave.x, be = i_mag_a * cosf(h->angle) + k * h->wave.y;
+        float p[3] = {al, -.5f * al + .8660254f * be, -.5f * al - .8660254f * be};
+        for (int j = 0; j < 3; j++) ADC_Value[n ? (j == 0 ? ADC_IND_CURR4 : j == 1 ? ADC_IND_CURR5 : ADC_IND_CURR6) :
+                (j == 0 ? ADC_IND_CURR1 : j == 1 ? ADC_IND_CURR2 : ADC_IND_CURR3)] = (uint16_t)(2048 + (int)(-p[j] * inv_fac));
+    }
+#endif
+
     /* Bus voltage ADC value */
     float vin_scale = ((float)V_REG / 4095.0f) * (((float)VIN_R1 + (float)VIN_R2) / (float)VIN_R2);
     uint16_t vin_adc = (uint16_t)(v_bus_v / vin_scale);
     ADC_Value[ADC_IND_VIN_SENS] = vin_adc;
 
     /* 3-phase voltage sense (BEMF + modulation around Vbus/2) */
-    float v_amp = v_bus_v * 0.35f;
+    float v_amp = g_lc ? 0.f : v_bus_v * 0.35f;
     float va = v_bus_v * 0.5f + v_amp * c;
     float vb = v_bus_v * 0.5f + v_amp * (-0.5f * c + 0.8660254f * s);
     float vc = v_bus_v * 0.5f + v_amp * (-0.5f * c - 0.8660254f * s);
@@ -512,6 +539,24 @@ int main(void) {
         bench_cfg_meta_t m = {9, "hfi_v4_running", true, false, false, false, 100.0f, 18.0f, 48.0f};
         run_bench_case(&m, dt);
     }
+
+    init_base_conf(&conf);
+    conf.foc_sensor_mode = FOC_SENSOR_MODE_LC_HFI;
+    conf.foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
+    conf.foc_motor_ld_lq_diff = 0.000010f;
+    conf.foc_lc_hfi_current = 80.0f; conf.foc_lc_hfi_load = 80.0f; conf.foc_lc_hfi_bias = 0.0f;
+    conf.foc_lc_hfi_cross[0] = 5.0f;
+    conf.l_abs_current_max = 200.0f;
+    g_lc = true;
+    apply_conf_and_reset(&conf);
+    set_current_all(20.0f);
+    {
+        bench_cfg_meta_t m = {40, "lc_hfi_running", true, false, false, false, 100.0f, 20.0f, 48.0f};
+        for (int i = 0; i < 4000; i++) { feed_stimulus(i, 100.f, dt, 20.f, 48.f, false, i & 1, false); mcpwm_foc_adc_int_handler(NULL, 0); }
+        run_bench_case(&m, dt);
+        printf("LC status %d boost %.3f trust? speed %.1f miss %d\n", g_sats ? g_sat[0]->status : -1, (double)g_sat[0]->boost, (double)g_sat[0]->speed, g_sat[0]->miss);
+    }
+    g_lc = false;
 
     /* 10: HFI V2 (V0-only with double foc_svm + rotation matrix + foc_hfi_adjust_angle) */
     init_base_conf(&conf);

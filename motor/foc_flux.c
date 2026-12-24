@@ -173,6 +173,27 @@ static inline __attribute__((always_inline)) void saturation_reciprocals_u(float
 	*inv_1p_out = inv_1p;
 }
 
+// The d flux that turns with the rotor, without that of the incremental inductances, and the incremental Lq, from
+// the flux surface of foc_flux_step without the bend of its d axis. With the inductances of the configuration
+// where there is no model.
+HFI_COLD_OS void foc_flux_turning(const motor_all_state_t *motor, float *flux, float *lqq) {
+	const foc_flux_state_t *f = &motor->m_flux;
+	const float id = motor->m_motor_state.id_filter, iq = motor->m_motor_state.iq_filter;
+	const float pm = motor->m_conf->foc_motor_flux_linkage;
+	if (!(f->lq > 0.f)) {
+		*lqq = motor->p_lq;
+		*flux = pm + (motor->p_ld - motor->p_lq) * id;
+		return;
+	}
+	float iq2 = iq * iq, path = f->iron0 - f->cross_lq * id;
+	float t = 1.f / sqrtf(1.f + f->knee * iq2);
+	float k = f->coupling * id * f->knee * t * t * t, idk = id * k;
+	float lq = max_f(f->leak, f->leak + idk + (path * t - 1.5f * idk) * t * t);
+	float psi = (f->ld - f->coupling * (1.f - t)) * id - f->cross_lq * iq2 * t / (1.f + t);
+	*lqq = lq;
+	*flux = pm + psi - lq * id - (f->cross_lq * t + k) * iq2;
+}
+
 // The first update after another observer or a stop had the angle.
 HFI_COLD_OS static void start(motor_all_state_t *motor, observer_state *obs, float phase) {
 	foc_flux_state_t *f = &motor->m_flux;

@@ -604,6 +604,8 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *state, float *pha
 void foc_flux_stop(motor_all_state_t *motor);
 void foc_flux_follow_pm(foc_flux_state_t *f, const motor_all_state_t *motor);
 
+void foc_flux_turning(const motor_all_state_t *motor, float *flux, float *lqq);
+
 static inline bool foc_flux_controls_angle(const motor_all_state_t *motor) {
 	return motor->m_flux.tracking && !motor->m_using_encoder &&
 			!motor->m_using_hall && !motor->m_phase_override;

@@ -29,17 +29,33 @@
 #define RUN_MAX .08f
 // Natural frequency of the angle loop in rad/s at a gain setting of one.
 #define LOOP 1500.f
-// Largest angle error of one estimate, in radians.
-#define ERR_MAX .3f
+// Largest angle error of one estimate, in radians, and the largest that counts for the noise.
+#define ERR_MAX .45f
+#define ERR_SEEN 2.f
+// Above this mean size of the angle error the carrier grows, for current sensors with more noise than their
+// steps. By how much each second, for each part above it.
+#define ERR_QUIET .22f
+#define NEED_RATE 12.f
 // Filters of the mean angle error and of its size, in seconds.
 #define ERR_TAU .005f
 #define SLOW_TAU .1f
+// With the back-EMF the carrier has only slow errors left, and the gain comes down sooner.
+#define ERR_TAU_EMF .03f
+#define BOOST_TAU_EMF .02f
+// The speed from the back-EMF, as a part of each period.
+#define EMF_STEP .05f
+// Largest angle that the back-EMF turns the estimate by in one period.
+#define TURN_MAX .2f
+// The carrier has its full size from one over this part of the largest q current.
+#define IDLE_LOAD 10.f
+// Without a random polarity the carrier changes its size between plus and minus one, which spreads
+// its tone. Chance of a new goal in each period out of 2^32, and the largest change.
+#define SPREAD_CHANCE 858993459u
+#define SPREAD_STEP .25f
 // The gain rises where the mean error exceeds this part of its size, and
 // is full a thirtieth of a radian above that.
 #define ERR_NOISE .25f
 #define BOOST 30.f
-// Flux steps this many times the carrier's are a change of load.
-#define OPEN_STEP 64.f
 // How much the slots add to the cross response at the largest q current
 // of the profile, a quarter of their turn ahead, for each part at rest.
 #define SLOT_LOAD .7f
@@ -75,7 +91,7 @@ HFI_COLD_OS static hfi_vec_t unit(float angle) {
 HFI_COLD_OS bool hfi_sat_valid(const hfi_settings_t *c, hfi_cal_t cal) {
 	return c->dt > 1e-6f && c->dt < .01f && c->current > .01f && c->ld > 1e-9f && c->ld <= c->lq &&
 			c->flux > 0.f && c->resistance >= 0.f && c->startup > 0.f && c->run > 0.f && c->gain > 0.f &&
-			c->width >= 1 && cal.bias >= 0.f && cal.bias <= HFI_SAT_BIAS_MAX && cal.load >= 0.f &&
+			c->width >= 1 && fabsf(cal.bias) <= HFI_SAT_BIAS_MAX && cal.load >= 0.f &&
 			fabsf(cal.floor) < 1.f;
 }
 
@@ -102,6 +118,42 @@ HFI_COLD_OS void hfi_sat_defaults(hfi_settings_t *c, float bus) {
 	c->gain = HFI_SAT_GAIN;
 }
 
+HFI_COLD_OS void hfi_sat_level(hfi_sat_t *s, const hfi_settings_t *c, float bus) {
+	// Hold the carrier current against inductance and dead-time error.
+	float nominal = s->level * s->amps_inv;
+	float volts = s->volts + min_f(.02f * s->sum_weight, .5f) * (s->level - s->ripple) * s->amps_inv;
+	s->volts = clip_f(volts, .3f * nominal, 3.f * nominal);
+	s->scale = s->gain / max_f(s->ripple, .25f * s->level);
+	s->dead = (1.f / 3.f) * c->dead * bus / s->volts;
+}
+
+HFI_COLD_OS void hfi_sat_errors(hfi_sat_t *s, const hfi_settings_t *c, float dt) {
+	float weight = s->sum_weight;
+	if (weight > 0.f) {
+		float inv = 1.f / weight;
+		// The current turns with the angle, so that what the loop follows of the noise is torque that can
+		// be heard. The full gain is for a rotor that changes its speed, which leaves a mean error.
+		s->err += min_f(s->err_step * weight, 1.f) * (s->sum_err * inv - s->err);
+		s->err_abs += min_f(s->slow_step * weight, 1.f) * (s->sum_abs * inv - s->err_abs);
+		s->sum_weight = s->sum_err = s->sum_abs = 0.f;
+		// Up at once and down slowly, as the speed goes on changing
+		s->boost = clip_f(BOOST * (fabsf(s->err) - ERR_NOISE * s->err_abs), s->boost * (1.f - dt * s->boost_rate), 1.f);
+	}
+	s->need = clip_f(s->need + NEED_RATE * dt * (s->err_abs * (1.f / ERR_QUIET) - 1.f), 1.f, c->peak);
+}
+
+HFI_COLD_OS void hfi_sat_gains(hfi_sat_t *s, const hfi_settings_t *c, float q) {
+	s->most = ERR_MAX * s->need * s->need;
+	// Less carrier without load, where the iron does not saturate, and more with the gain
+	float rest = s->need * (c->idle + (1.f - c->idle) * min_f(IDLE_LOAD * s->q_inv * fabsf(q), 1.f));
+	s->size = rest + (c->peak - rest) * s->boost;
+	float part = HFI_SAT_QUIET + (1.f - HFI_SAT_QUIET) * s->boost;
+	// The weight of an estimate goes with the square of the carrier. Less of it than one does not raise the gain.
+	float per_weight = part / max_f(s->size * s->size, 1.f);
+	s->kp_now = s->kp * per_weight;
+	s->ki_now = s->ki * part * per_weight;
+}
+
 HFI_COLD_OS void hfi_sat_init(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal) {
 	memset(s, 0, sizeof(*s));
 	s->cal = cal;
@@ -110,17 +162,13 @@ HFI_COLD_OS void hfi_sat_init(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t c
 	s->share = SCAN_QUIET;
 	// Begin in the idle interval that precedes a sweep.
 	s->pos = DIRECTIONS * 2u * c->width;
-	// The carrier flux is F at V0 and -F at the V7 after it, one tone at
-	// the PWM frequency. Where that is within hearing, or V7 has no sample
-	// to tell the carrier from the load current, choose the polarity of
-	// each period at random. That leaves noise around the PWM frequency.
-	s->random = hfi_sat_low_side(c) || c->dt > 1.f / 18000.f;
+	s->need = s->env = s->goal = 1.f;
 	// Mean weight of a sample in hfi_sat_v0.
-	float weight = s->random ? .5f : 1.f;
+	float weight = .5f;
 	s->amps_inv = 4.f * c->ld / c->dt;
 	s->level = c->run;
 	s->ripple = c->run;
-	hfi_sat_set_volts(s, c->run * s->amps_inv);
+	s->volts = c->run * s->amps_inv;
 	s->gain = 1.f / max_f(1.f - c->ld / c->lq, .04f);
 	// The current limit applies to both currents, so the largest q
 	// current is smaller with a bias. The points span what is left.
@@ -131,17 +179,22 @@ HFI_COLD_OS void hfi_sat_init(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t c
 	s->kp = 2.f * wn * c->dt / weight;
 	s->ki = wn * wn * c->dt / weight;
 	s->boost = 1.f;
-	s->err_step = c->dt * (1.f / ERR_TAU);
+	s->err_step = c->dt / (ERR_TAU + c->trust * (ERR_TAU_EMF - ERR_TAU));
 	s->slow_step = c->dt * (1.f / SLOW_TAU);
+	s->emf_step = EMF_STEP / c->dt;
+	// Half of the periods have an estimate with low side shunts
+	s->boost_rate = (hfi_sat_low_side(c) ? .5f : 1.f) * ((1.f / SLOW_TAU) + c->trust * (1.f / BOOST_TAU_EMF));
 }
 
 HFI_COLD_OS void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float angle, float speed) {
 	hfi_sat_init(s, c, cal);
 	// A turning motor distorts the carrier. Start above the level and
 	// let the regulator come down.
-	hfi_sat_set_volts(s, 1.5f * s->volts);
+	s->volts *= 1.5f;
 	s->angle = angle;
 	s->speed = speed;
+	s->w_emf = c->trust * speed;
+	s->w_off = speed - s->w_emf;
 	s->axis = unit(angle);
 	s->skip = 2;
 	s->status = HFI_TRACKING;
@@ -251,13 +304,13 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 	// with it.
 	s->polar = false;
 	float line2 = dot(s->sum[1], s->sum[1]), mean0 = s->sum[0].x;
-	if (n > 1 && (s->prefer > 0 || 4.f * line2 < POLE_ONLY * POLE_ONLY * mean0 * mean0)) {
+	if (n > 1 && 4.f * line2 < POLE_ONLY * POLE_ONLY * mean0 * mean0) {
 		float k = inv * (1.f / DIRECTIONS);
 		hfi_vec_t mean = {k * s->polev.x, k * s->polev.y};
 		float len2 = dot(mean, mean);
 		float var = (s->polev_sq * k * (1.f / DIRECTIONS) - len2) / (2.f * (n - 1));
 		float snr = sqrtf(len2 / (var + 1e-12f * c->current * c->current));
-		if (s->prefer ? s->prefer > 0 : snr > s->snr) {
+		if (snr > s->snr) {
 			float len = sqrtf(len2);
 			d = (hfi_vec_t){mean.x / len, mean.y / len};
 			pole = len;
@@ -265,12 +318,12 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 			s->polar = true;
 		}
 	}
-	if (!s->raw && s->polar && s->share < 1.f) {
+	if (s->polar && s->share < 1.f) {
 		// The pole vector grows with the square of the voltage. What a
 		// turning rotor adds to it does not grow at all.
 		return rescan(s, 1.f);
 	}
-	if (!s->raw && s->snr < POLE_CONFIDENCE) {
+	if (s->snr < POLE_CONFIDENCE) {
 		if (s->share < 1.f) {
 			// Start over with the voltage that should resolve it.
 			return rescan(s, min_f(s->share * max_f(sqrtf(SCAN_MARGIN * POLE_CONFIDENCE / (s->snr + .01f)), 1.4f), 1.f));
@@ -291,7 +344,7 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 	if (!(gq > .02f * s->share * c->current && (s->polar || g2 > .0016f * g0))) {
 		// Saturation makes the saliency of a round rotor, and the quiet
 		// scan has less of it. Start over with all of the voltage.
-		if (!s->raw && s->share < 1.f && gq > .02f * s->share * c->current) {
+		if (s->share < 1.f && gq > .02f * s->share * c->current) {
 			return rescan(s, 1.f);
 		}
 		s->status = HFI_NO_RESPONSE;
@@ -300,13 +353,11 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 	s->response = gd;
 	s->saliency = 1.f - gq / gd;
 	s->pole = pole;
-	if (!s->raw && (pole < 0.f) != s->cal.invert) {
+	if ((pole < 0.f) != s->cal.invert) {
 		d = (hfi_vec_t){-d.x, -d.y};
 	}
 	s->angle = utils_fast_atan2_call(d.y, d.x);
-	if (!s->raw) {
-		s->axis = d;
-	}
+	s->axis = d;
 	s->last = now;
 	s->di = s->inc = s->a = s->b = s->next = (hfi_vec_t){0};
 	s->skip = 2;
@@ -354,32 +405,15 @@ HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA bool scan_pulse(hfi_sat_t
 	return true;
 }
 
-// With flux steps r in all directions the current steps are
-// d = G0 r + G2 conj(r). Twice the angle of the axis of largest response
-// is the angle of G2. Collect the sums that give both.
-HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA bool gather(hfi_sat_t *s, hfi_vec_t d, hfi_vec_t r) {
-	float n = dot(r, r);
-	if (s->skip) {
-		s->skip--;
-	} else if (n > 1.f && n < OPEN_STEP) {
-		accumulate(&s->sum[0], mul(d, r));
-		accumulate(&s->sum[1], mul(d, conj_v(r)));
-		accumulate(&s->sum[2], mul(r, r));
-		s->pole_sq += n;
-	}
-	return true;
-}
-
 // An estimate that only settles the carrier level, or that has too little of it for an angle.
 // False when there has been none for too long.
-HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA bool track_idle(hfi_sat_t *s, float volts, float angle) {
+HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA bool track_idle(hfi_sat_t *s, float angle) {
 	if (s->hold) {
 		s->hold--;
 	} else if (++s->miss > 1000) {
 		s->status = HFI_NO_RESPONSE;
 		return false;
 	}
-	hfi_sat_set_volts(s, volts);
 	if (UTILS_UNLIKELY(fabsf(angle) > (float)M_PI)) {
 		angle += angle > 0.f ? -2.f * (float)M_PI : 2.f * (float)M_PI;
 	}
@@ -392,26 +426,11 @@ HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA bool track_idle(hfi_sat_t
 // of flux and current over three samples reject a current ramp, and
 // their directions differ by the angle error times the saliency.
 static inline __attribute__((always_inline)) bool track(hfi_sat_t *s, const hfi_settings_t *c,
-		float ix, float iy, float incx, float incy, bool update) {
+		float ix, float iy, float incx, float incy, float turn, bool update) {
 	const foc_consts_t *fk = &g_foc_k;
 	float dix = ix - s->last.x, diy = iy - s->last.y;
 	float dx = dix - s->di.x, dy = diy - s->di.y;
 	float rx = incx - s->inc.x, ry = incy - s->inc.y;
-	if (update && !hfi_sat_low_side(c)) {
-		if (rx * rx + ry * ry < 8.f) {
-			// A carrier that changed polarity has the fluxes +F, +F, -F
-			// at the three samples, which leave a part of the current
-			// ramp. Saturation turns it into an offset that hides the
-			// angle while the rotor turns. The two samples a period
-			// earlier make it -F, +F, +F, -F, which rejects the ramp.
-			dx = dix - s->di2.x;
-			dy = diy - s->di2.y;
-			rx = incx - s->inc2.x;
-			ry = incy - s->inc2.y;
-		}
-		s->di2 = (hfi_vec_t){dix, diy};
-		s->inc2 = (hfi_vec_t){incx, incy};
-	}
 	s->last.x = ix;
 	s->last.y = iy;
 	s->di.x = dix;
@@ -421,10 +440,7 @@ static inline __attribute__((always_inline)) bool track(hfi_sat_t *s, const hfi_
 	if (!update) {
 		return true;
 	}
-	if (UTILS_UNLIKELY(s->open)) {
-		return gather(s, (hfi_vec_t){dx, dy}, (hfi_vec_t){rx, ry});
-	}
-	float angle = s->angle + s->speed * c->dt;
+	float angle = s->angle + turn + s->w_off * c->dt;
 	// Four carrier fluxes with alternating polarity, two or none otherwise.
 	float n = rx * rx + ry * ry;
 	if (UTILS_UNLIKELY(s->skip)) {
@@ -436,72 +452,27 @@ static inline __attribute__((always_inline)) bool track(hfi_sat_t *s, const hfi_
 		float ed = (dx * rx + dy * ry) * (1.f / 16.f);
 		float eq = (rx * dy - ry * dx) * (1.f / 16.f);
 		s->ripple += .25f * (ed - weight * s->ripple);
-		float level = s->ripple;
-		// Hold the carrier current against inductance and dead-time error.
-		float nominal = s->level * s->amps_inv;
-		float volts = s->volts + .02f * (weight * s->level - ed) * s->amps_inv;
-		float v_lo = .3f * nominal;
-		float v_hi = 3.f * nominal;
-		if (UTILS_UNLIKELY(volts < v_lo)) {
-			volts = v_lo;
-		} else if (UTILS_UNLIKELY(volts > v_hi)) {
-			volts = v_hi;
+		s->sum_weight += weight;
+		if (UTILS_UNLIKELY(s->hold || !(s->ripple > .25f * s->level))) {
+			return track_idle(s, angle);
 		}
-		if (UTILS_UNLIKELY(s->hold || !(level > .25f * s->level))) {
-			return track_idle(s, volts, angle);
-		} else {
-			// One division for 1 / level and 1 / volts
-			float denom = level * volts;
-			const float inv = 1.f / denom;
-			s->miss = 0;
-			s->volts = volts;
-			float cross_w = weight * s->cross;
-			s->volts_inv = inv * level;
-			// What the carrier draws across itself, less what it draws
-			// there with the estimate on the pole.
-			float seen = eq * (inv * volts);
-			float err = (seen - cross_w) * s->gain;
-			if (UTILS_UNLIKELY(fabsf(err) > ERR_MAX)) {
-				err = err > 0.f ? ERR_MAX : -ERR_MAX;
-			}
-			// The current turns with the angle, so that what the loop follows of the noise is torque that can
-			// be heard. The full gain is for a rotor that changes its speed, which leaves a mean error.
-			s->err += s->err_step * (err - weight * s->err);
-			s->err_abs += s->slow_step * (fabsf(err) - weight * s->err_abs);
-			float boost = BOOST * (fabsf(s->err) - ERR_NOISE * s->err_abs);
-			if (boost > 1.f) {
-				boost = 1.f;
-			}
-			// Up at once and down slowly, as the speed goes on changing
-			s->boost -= s->slow_step * s->boost;
-			if (boost > s->boost) {
-				s->boost = boost;
-			}
-			float part = HFI_SAT_QUIET + (1.f - HFI_SAT_QUIET) * s->boost;
-			float step = part * err;
-			angle += s->kp * step;
-			// With comparisons, as the sums of clamp_fabs_f would round the steps of the integrator away
-			s->speed = clamp_abs_f(s->speed + s->ki * part * step, HFI_SAT_MAX_SPEED);
+		s->miss = 0;
+		// What the carrier draws across itself, less what it draws there with the estimate on the pole
+		float err = eq * s->scale - weight * s->cross * s->gain;
+		s->sum_abs += min_f(fabsf(err), ERR_SEEN);
+		if (UTILS_UNLIKELY(fabsf(err) > s->most)) {
+			err = err > 0.f ? s->most : -s->most;
 		}
+		s->sum_err += err;
+		angle += s->kp_now * err;
+		// With comparisons, as the sums of clamp_fabs_f would round the steps of the integrator away
+		s->w_off = clamp_abs_f(s->w_off + s->ki_now * err, HFI_SAT_MAX_SPEED);
 	}
 	if (UTILS_UNLIKELY(fabsf(angle) > fk->pi)) {
 		angle += angle > 0.f ? fk->neg_two_pi : fk->two_pi;
 	}
 	s->angle = angle;
 	return true;
-}
-
-// How far each phase current is below where a half period began, or above
-// where it ends, at its own edge. Scale k15 = 1.5 * half_scale = 0.25 * k * ripple
-// and kh = (sqrt(3)/2) * half_scale = k15 / sqrt(3) are pre-folded so the
-// output multiplies disappear (half_scale >= 0 preserves |.|).
-static inline __attribute__((always_inline)) void edge_turn_scaled(float vx, float vy, float k15, float kh,
-		float *d0, float *d1, float *d2) {
-	float x = k15 * vx, h = kh * vy;
-	float m = fabsf(x - h), p = fabsf(x + h), h2 = 2.f * fabsf(h), h3 = 3.f * h;
-	*d0 = m + p - 2.f * x;
-	*d1 = m + h2 + x - h3;
-	*d2 = p + h2 + x + h3;
 }
 
 static inline __attribute__((always_inline)) float dead_rise(float u) {
@@ -518,37 +489,34 @@ static inline __attribute__((always_inline)) void dead_flux(const hfi_sat_t *s, 
 		float ix_raw, float iy_raw, float *lx_out, float *ly_out) {
 	const foc_consts_t *fk = &g_foc_k;
 	float k = c->hold_inv;
-	float k15 = .25f * (k * s->ripple);
-	float kh = k15 * fk->one_by_sqrt3;
+	// How far each phase current is below where a half period began, or above where it ends, at its own edge.
+	// Before the last V0 the carrier went to its opposite. After it the carrier did the same the other way, or
+	// next to nothing where the polarity changed.
+	float k2 = .5f * (k * s->ripple);
+	float x = k2 * s->old.x, h = (k2 * fk->one_by_sqrt3) * s->old.y;
+	float m = fabsf(x - h), p = fabsf(x + h), h2 = 2.f * fabsf(h), h3 = 3.f * h;
+	float e0 = m + p, x2 = 2.f * x, e1 = m + h2, e2 = p + h2, u = x - h3, v = x + h3;
 	float sq3_2 = fk->sqrt3_by_2;
-	float r0, r1, r2;
-	edge_turn_scaled(s->b.x, s->b.y, k15, kh, &r0, &r1, &r2);
 	float lx = k * s->last.x, lh = sq3_2 * (k * s->last.y);
-	float pa = dead_rise(lx - r0);
-	float pb = dead_rise(lh - .5f * lx - r1);
-	float pc = dead_rise(-lh - .5f * lx - r2);
-	float f0, f1, f2;
-	edge_turn_scaled(s->a.x, s->a.y, k15, kh, &f0, &f1, &f2);
+	float pa = dead_rise(lx - (e0 + x2));
+	float pb = dead_rise(lh - .5f * lx - (e1 - u));
+	float pc = dead_rise(-lh - .5f * lx - (e2 - v));
 	float ix = k * ix_raw, ih = sq3_2 * (k * iy_raw);
-	pa += dead_fall(ix + f0);
-	pb += dead_fall(ih - .5f * ix + f1);
-	pc += dead_fall(-ih - .5f * ix + f2);
+	float ia = ix, ib = ih - .5f * ix, ic = -ih - .5f * ix;
+	if (s->sign == s->prev) {
+		ia += e0 - x2;
+		ib += e1 + u;
+		ic += e2 + v;
+	}
+	pa += dead_fall(ia);
+	pb += dead_fall(ib);
+	pc += dead_fall(ic);
 
-	float half = .5f * s->dead;
-	*lx_out = half * (2.f * pa - pb - pc);
-	*ly_out = (fk->sqrt3 * half) * (pb - pc);
+	*lx_out = s->dead * (2.f * pa - pb - pc);
+	*ly_out = (fk->sqrt3 * s->dead) * (pb - pc);
 }
 
-HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA bool hfi_sat_v0_open(
-		hfi_sat_t *s, const hfi_settings_t *c, float ix, float iy, float incx, float incy, bool low) {
-	// No earlier sample has the opposite carrier while it turns (calibration only).
-	float amps = (float)s->sign * s->level;
-	s->current.x = ix - amps * s->wave.x;
-	s->current.y = iy - amps * s->wave.y;
-	return track(s, c, ix, iy, incx, incy, low);
-}
-
-HFI_ICODE_SINGLE bool hfi_sat_v0(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t i) {
+HFI_ICODE_SINGLE bool hfi_sat_v0(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t i, hfi_vec_t mod) {
 	if (UTILS_UNLIKELY(s->status != HFI_TRACKING)) {
 		return s->status == HFI_ACQUIRING && scan_sample(s, c, i);
 	}
@@ -559,27 +527,44 @@ HFI_ICODE_SINGLE bool hfi_sat_v0(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_
 		px -= s->di.x;
 		py -= s->di.y;
 	}
+	float turn = 0.f;
 	if (UTILS_LIKELY(!s->skip)) {
+		// The turn is the stator flux across the rotor since the last V0, less that of the resistive drop and
+		// of the change of the current, over the flux that turns with the rotor.
+		const hfi_turn_t *t = &c->turns;
+		float ax = s->axis.x, ay = s->axis.y;
+		float mx = mod.x + s->past.x, my = mod.y + s->past.y;
+		float q0 = ax * s->current.y - ay * s->current.x;
 		s->current.x = .5f * (i.x + px);
 		s->current.y = .5f * (i.y + py);
+		if (UTILS_LIKELY(s->known)) {
+			turn = t->mod * (ax * my - ay * mx) + t->start * q0 - t->end * (ax * s->current.y - ay * s->current.x);
+			turn = clamp_abs_f(turn, TURN_MAX);
+		}
+		s->known = true;
 	} else {
 		s->current.x = i.x;
 		s->current.y = i.y;
+		s->known = false;
 	}
+	s->turn = turn;
+	s->past = mod;
+	s->w_emf += s->emf_step * turn - EMF_STEP * s->w_emf;
+	s->speed = s->w_emf + s->w_off;
 
-	float incx = s->a.x, incy = s->a.y;
+	float incx, incy;
 	if (low) {
 		float lostx, losty;
 		dead_flux(s, c, i.x, i.y, &lostx, &losty);
-		incx += s->b.x - lostx;
-		incy += s->b.y - losty;
-	}
-	if (UTILS_UNLIKELY(s->open)) {
-		return hfi_sat_v0_open(s, c, i.x, i.y, incx, incy, low);
+		incx = s->wave.x - s->old.x - lostx;
+		incy = s->wave.y - s->old.y - losty;
+	} else {
+		incx = s->a.x;
+		incy = s->a.y;
 	}
 	// With a sample at V7, the three samples around V0 see one step of
 	// the current controller's voltage less than those around V7.
-	return track(s, c, i.x, i.y, incx, incy, low);
+	return track(s, c, i.x, i.y, incx, incy, turn, low);
 }
 
 #if !defined(HFI_SAT_LOW_SIDE) || !HFI_SAT_LOW_SIDE
@@ -590,40 +575,19 @@ HFI_COLD_OS
 void hfi_sat_v7(hfi_sat_t *s, const hfi_settings_t *c, const float abc[3]) {
 	if (!hfi_sat_low_side(c) && s->status == HFI_TRACKING) {
 		hfi_vec_t cl = hfi_sat_clarke(abc[0], abc[1], abc[2]);
-		track(s, c, cl.x, cl.y, s->b.x, s->b.y, true);
+		track(s, c, cl.x, cl.y, s->b.x, s->b.y, s->turn, true);
 	}
 }
 
-HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA bool pulse_open_cold(
-		hfi_sat_t *s, hfi_vec_t *up, hfi_vec_t *down, int last,
-		float v, float bx, float by) {
-	// Turn the carrier a sixth of a turn each period (calibration only).
-	const int x = s->sign;
-	hfi_vec_t w = mul(s->wave, (hfi_vec_t){.5f, .8660254f});
-	float inv_v = 1.f / v;
-	float base_x = bx * inv_v, base_y = by * inv_v;
-	float wx = x < 0 ? -w.x : w.x, wy = x < 0 ? -w.y : w.y;
-	float px = last < 0 ? -s->wave.x : s->wave.x, py = last < 0 ? -s->wave.y : s->wave.y;
-	float fx = wx + px, fy = wy + py;
-	float backx = -2.f * wx, backy = -2.f * wy;
-	s->b = s->next;
-	s->a.x = fx + base_x;
-	s->a.y = fy + base_y;
-	s->next.x = backx + base_x;
-	s->next.y = backy + base_y;
-	s->wave = w;
-	up->x = bx + v * fx;
-	up->y = by + v * fy;
-	down->x = bx + v * backx;
-	down->y = by + v * backy;
-	return true;
-}
-
 HFI_ICODE bool hfi_sat_pulse_mod(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t *up, hfi_vec_t *down,
-		float room, float norm, float inv_norm, float bx, float by, float cs, float sn) {
-	if (UTILS_UNLIKELY(!(room > 0.f))) {
-		s->status = HFI_NO_ROOM;
-		return false;
+		float room, float norm, float bx, float by, float cs, float sn) {
+	float volts = s->volts;
+	if (UTILS_UNLIKELY(!(volts <= room))) {
+		if (!(room > 0.f)) {
+			s->status = HFI_NO_ROOM;
+			return false;
+		}
+		volts = room;
 	}
 	if (UTILS_UNLIKELY(s->status != HFI_TRACKING)) {
 		return scan_pulse(s, c, up, down, room, norm, bx, by);
@@ -633,40 +597,12 @@ HFI_ICODE bool hfi_sat_pulse_mod(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_
 	float turn = s->speed * c->dt;
 	float ux = cs - sn * turn;
 	float uy = sn + cs * turn;
-	int last = s->sign, x = 1;
-	if (s->random) {
-		uint32_t n = shuffle(s->noise);
-		s->noise = n;
-		if ((int32_t)n < 0) {
-			x = -1;
-		}
-		// No more than two periods alike, so that a V0 sample of the
-		// opposite polarity is never far away.
-		if (x == last && x == s->prev) {
-			x = -x;
-		}
-		s->prev = last;
-	}
-	s->sign = x;
+	uint32_t n = shuffle(s->noise);
+	s->noise = n;
 	s->axis.x = ux;
 	s->axis.y = uy;
 	// Half the carrier volts for each unit of carrier flux.
-	// Only dead_flux uses the dead time, for low side shunts. It is half of c->dead over v.
-	float v;
-	if (UTILS_LIKELY(s->volts <= room)) {
-		v = .5f * norm * s->volts;
-		if (hfi_sat_low_side(c)) {
-			s->dead = c->dead * (inv_norm * s->volts_inv);
-		}
-	} else {
-		v = .5f * norm * room;
-		if (hfi_sat_low_side(c)) {
-			s->dead = .5f * c->dead / v;
-		}
-	}
-	if (UTILS_UNLIKELY(s->open)) {
-		return pulse_open_cold(s, up, down, last, v, bx, by);
-	}
+	float v = .5f * norm * volts;
 	// Load turns the axis of largest response away from the pole, and
 	// the more the iron saturates the more that axis follows the
 	// current instead of the rotor. The carrier stays on the pole,
@@ -684,20 +620,59 @@ HFI_ICODE bool hfi_sat_pulse_mod(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_
 	s->cross = q * (s->cal.cross[0] + mag * s->cal.cross[1]) -
 			s->cal.slot * (s2 * (c4 - 1.f) + fk->flux_cop_k * q * c2 * (c4 - 3.f));
 
-	// From the opposite flux at V7 to this one at V0, and back. The
-	// carrier flux of the half period in progress and the next two.
-	// x and last are always +1 or -1; negate directly instead of vcvt + vmul.
-	float wx = x < 0 ? -ux : ux, wy = x < 0 ? -uy : uy;
-	float px = last < 0 ? -s->wave.x : s->wave.x, py = last < 0 ? -s->wave.y : s->wave.y;
-	float fx = wx + px, fy = wy + py;
-	float backx = -2.f * wx, backy = -2.f * wy;
-	s->b = s->next;
-	s->a.x = fx;
-	s->a.y = fy;
-	s->next.x = backx;
-	s->next.y = backy;
-	s->wave.x = ux;
-	s->wave.y = uy;
+	if (s->cal.bias < 0.f) {
+		float st = HFI_SAT_TILT * q, ct = 1.f - .5f * st * st;
+		float tx = ux * ct - uy * st;
+		uy = uy * ct + ux * st;
+		ux = tx;
+	}
+	float size = s->size;
+	// The carrier goes to one flux at V0 and to the opposite one at V7, one tone at the PWM frequency. Its flux
+	// steps in the next two half periods:
+	float fx, fy, backx, backy;
+	if (hfi_sat_low_side(c)) {
+		// Without a sample at V7 to tell the carrier from the load current, its polarity is random. That leaves
+		// noise around the PWM frequency. No more than two periods alike, so that a V0
+		// sample of the opposite polarity is never far away.
+		int last = s->sign, x = (int32_t)n < 0 ? -1 : 1;
+		if (x == last && x == s->prev) {
+			x = -x;
+		}
+		s->prev = last;
+		s->sign = x;
+		if (x < 0) {
+			size = -size;
+		}
+		ux *= size;
+		uy *= size;
+		fx = ux + s->wave.x;
+		fy = uy + s->wave.y;
+		s->old = s->wave;
+		s->wave.x = ux;
+		s->wave.y = uy;
+		backx = -2.f * ux;
+		backy = -2.f * uy;
+	} else {
+		// The size changes between plus and minus one. V0 has that of the V7 before it, as the mean of the two
+		// samples is the current without the carrier.
+		float now = size * s->env;
+		if (n < SPREAD_CHANCE) {
+			s->goal = -s->goal;
+		}
+		s->env += clamp_abs_f(s->goal - s->env, SPREAD_STEP);
+		float next = size * s->env;
+		fx = now * ux + s->wave.x;
+		fy = now * uy + s->wave.y;
+		s->wave.x = next * ux;
+		s->wave.y = next * uy;
+		backx = -now * ux - s->wave.x;
+		backy = -now * uy - s->wave.y;
+		s->b = s->next;
+		s->a.x = fx;
+		s->a.y = fy;
+		s->next.x = backx;
+		s->next.y = backy;
+	}
 	up->x = bx + v * fx;
 	up->y = by + v * fy;
 	down->x = bx + v * backx;
