@@ -646,7 +646,10 @@ float encoder_get_error_rate(void) {
 		res = encoder_cfg_as504x.state.spi_error_rate;
 		break;
 	case ENCODER_TYPE_MT6816:
-		res = encoder_cfg_mt6816.state.encoder_no_magnet_error_rate;
+		res = encoder_cfg_mt6816.state.spi_error_rate;
+		if (encoder_cfg_mt6816.state.encoder_no_magnet_error_rate > res) {
+			res = encoder_cfg_mt6816.state.encoder_no_magnet_error_rate;
+		}
 		break;
 	case ENCODER_TYPE_MT6835:
 		res = encoder_cfg_mt6835.state.spi_error_rate;
@@ -723,6 +726,9 @@ void encoder_check_faults(volatile mc_configuration *m_conf, bool is_second_moto
 			break;
 
 		case SENSOR_PORT_MODE_MT6816_SPI_HW:
+			if (encoder_cfg_mt6816.state.spi_error_rate > 0.05) {
+				mc_interface_fault_stop(FAULT_CODE_ENCODER_SPI, is_second_motor, false);
+			}
 			if (encoder_cfg_mt6816.state.encoder_no_magnet_error_rate > 0.05) {
 				mc_interface_fault_stop(FAULT_CODE_ENCODER_NO_MAGNET, is_second_motor, false);
 			}
@@ -897,6 +903,10 @@ static void terminal_encoder(int argc, const char **argv) {
 		break;
 
 	case SENSOR_PORT_MODE_MT6816_SPI_HW:
+		commands_printf("SPI encoder value: %d, errors: %d, error rate: %.3f %%",
+				encoder_cfg_mt6816.state.spi_val,
+				encoder_cfg_mt6816.state.spi_error_cnt,
+				(double)(encoder_cfg_mt6816.state.spi_error_rate * 100.0));
 		commands_printf("Low flux error (no magnet): errors: %d, error rate: %.3f %%",
 				encoder_cfg_mt6816.state.encoder_no_magnet_error_cnt,
 				(double)(encoder_cfg_mt6816.state.encoder_no_magnet_error_rate * 100.0));

@@ -57,6 +57,13 @@ void spi_bb_transfer_16(spi_bb_state *s, uint16_t *in_buf, const uint16_t *out_b
 	}
 }
 
+void spiStart(SPIDriver *spip, const SPIConfig *config) {}
+
+// The MT6816 sends the high byte from register 3 and the low byte from register 4
+uint16_t spiPolledExchange(SPIDriver *spip, uint16_t frame) {
+	return frame == 0x8300 ? reply >> 8 : reply & 0xFF;
+}
+
 bool spi_bb_check_parity(uint16_t x) {
 	return !__builtin_parity(x);
 }
@@ -138,6 +145,48 @@ static void test_as504x(mc_configuration *conf) {
 	conf->foc_sensor_mode = FOC_SENSOR_MODE_ENCODER;
 }
 
+// MT6816. The angle is in the highest 14 bits, then a bit for no magnet and the parity
+static void mt6816_routine(void) { enc_mt6816_routine(&encoder_cfg_mt6816); }
+static uint16_t mt6816_word(int angle, int no_magnet) {
+	uint16_t x = (angle & 0x3FFF) << 2 | no_magnet << 1;
+	return x | __builtin_parity(x);
+}
+static uint16_t mt6816_turning(int i) { return mt6816_word(i * 3, 0); }
+static uint16_t mt6816_first_bad(int i) { return mt6816_turning(i) ^ (i == 0); }
+static uint16_t mt6816_some_bad(int i) { return mt6816_turning(i) ^ (i % 50 == 0); }
+static uint16_t mt6816_all_bad(int i) { return mt6816_turning(i) ^ 1; }
+static uint16_t mt6816_no_magnet(int i) { return mt6816_word(i * 3, 1); }
+
+static void test_mt6816(mc_configuration *conf) {
+	static SPIDriver spi;
+	static GPIO_TypeDef gpio;
+	encoder_cfg_mt6816.spi_dev = &spi;
+	encoder_cfg_mt6816.nss_gpio = &gpio;
+
+	conf->m_sensor_port_mode = SENSOR_PORT_MODE_MT6816_SPI_HW;
+	enc_mt6816_init(&encoder_cfg_mt6816);
+	using_encoder = true;
+
+	check("MT6816: no fault when the first read is bad", run(conf, mt6816_routine, mt6816_first_bad, 1.0) < 0.0);
+	check("MT6816: no fault when 2 % of the reads are bad", run(conf, mt6816_routine, mt6816_some_bad, 10.0) < 0.0);
+
+	double time = run(conf, mt6816_routine, mt6816_all_bad, 1.0);
+	check("MT6816: SPI fault within 0.1 s when all reads are bad",
+			time > 0.01 && time < 0.1 && faults[FAULT_CODE_ENCODER_SPI] == any_fault());
+	run(conf, mt6816_routine, mt6816_turning, 5.0);
+	check("MT6816: no fault after it is back", run(conf, mt6816_routine, mt6816_turning, 1.0) < 0.0);
+	time = run(conf, mt6816_routine, mt6816_no_magnet, 1.0);
+	check("MT6816: only the magnet fault without a magnet",
+			time > 0.01 && time < 0.1 && faults[FAULT_CODE_ENCODER_NO_MAGNET] == any_fault());
+
+	using_encoder = false;
+	check("MT6816: no fault above the sensorless ERPM", run(conf, mt6816_routine, mt6816_all_bad, 1.0) < 0.0);
+	using_encoder = true;
+	conf->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
+	check("MT6816: no fault in sensorless mode", run(conf, mt6816_routine, mt6816_all_bad, 1.0) < 0.0);
+	conf->foc_sensor_mode = FOC_SENSOR_MODE_ENCODER;
+}
+
 int main(void) {
 	static mc_configuration conf;
 	conf.motor_type = MOTOR_TYPE_FOC;
@@ -145,6 +194,7 @@ int main(void) {
 	set_time(5.0);
 
 	test_as504x(&conf);
+	test_mt6816(&conf);
 
 	return ok ? 0 : 1;
 }

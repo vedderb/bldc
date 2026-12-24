@@ -3,7 +3,7 @@
 ROOT := ../..
 SIM := ../foc_sim
 CHIBIOS := $(ROOT)/ChibiOS_3.0.5
-FIRMWARE := $(addprefix $(ROOT)/encoder/, encoder.c enc_as504x.c)
+FIRMWARE := $(addprefix $(ROOT)/encoder/, encoder.c enc_as504x.c enc_mt6816.c)
 
 CFLAGS := -O1 -g -std=gnu99 -D_GNU_SOURCE -DSTM32F407xx -DUSE_STDPERIPH_DRIVER
 CFLAGS += -DHW_HEADER='"hw_pronto.h"' -DHW_SOURCE='"hw_pronto.c"' -include $(SIM)/host/target.h
