@@ -4482,8 +4482,8 @@ static lbm_value ext_conf_get(lbm_value *args, lbm_uint argn) {
 			mcconf->l_abs_current_max = 500.0;
 #endif
 #ifdef HW_LIM_VIN
-			mcconf->l_max_vin = lim_max(HW_LIM_CURRENT_ABS);
-			mcconf->l_min_vin = lim_min(HW_LIM_CURRENT_ABS);
+			mcconf->l_max_vin = lim_max(HW_LIM_VIN);
+			mcconf->l_min_vin = lim_min(HW_LIM_VIN);
 #else
 			mcconf->l_max_vin = 100.0;
 			mcconf->l_min_vin = 3.0;
