@@ -2282,6 +2282,12 @@ int mcpwm_foc_measure_inductance(float duty, int samples, float *curr, float *ld
 	motor->m_state = MC_STATE_OFF;
 	stop_pwm_hw((motor_all_state_t*)motor);
 
+	// The current that found the resistance can leave a rotor with much reluctance torque turning
+	for (int i = 0, still = 0;i < 100 && still < 3;i++) {
+		chThdSleepMilliseconds(5);
+		still = fabsf(RADPS2RPM_f(motor->m_speed_est_fast)) < 100.0 ? still + 1 : 0;
+	}
+
 	motor->m_conf->foc_sensor_mode = FOC_SENSOR_MODE_HFI;
 	motor->m_conf->foc_hfi_amb_mode = FOC_AMB_MODE_SIX_VECTOR;
 	motor->m_conf->foc_hfi_voltage_start = duty * mc_interface_get_input_voltage_filtered() * (2.0 / 3.0) * SQRT3_BY_2;
@@ -4508,7 +4514,10 @@ mtpa_control_current:
 		float spd_limit = fabsf(spd_fast);
 		if (UTILS_UNLIKELY(M_SAT(motor_now)->injecting)) {
 			// The noise takes the fast speed through zero while the motor turns
-			spd_limit = fmaxf(spd_limit, fabsf(M_SAT(motor_now)->sat.speed));
+			const float spd_sat = fabsf(M_SAT(motor_now)->sat.speed);
+			if (spd_sat > spd_limit) {
+				spd_limit = spd_sat;
+			}
 		}
 		utils_truncate_number_abs(&pll_speed, spd_limit * 3.0f);
 
@@ -4569,6 +4578,7 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 
 	// Follow parameters that were written directly to the configuration
 	foc_precalc_live_values(motor);
+	hfi_foc_slow(M_SAT(motor), motor, dt);
 
 	// Calculate temperature-compensated parameters here
 	// The estimate comes from the resistance itself and is only for the limit

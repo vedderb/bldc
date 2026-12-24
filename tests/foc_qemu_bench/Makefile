@@ -158,7 +158,7 @@ $(BOARD_OUT)/obj/%.o: %.c | $(BOARD_OUT)/obj
 	@$(CC) -c $(CFLAGS) $(INCS) $< -o $@
 
 $(ELF): $(OBJS) bench.ld
-	@$(CC) $(OBJS) $(LDFLAGS) -o $@
+	@$(CC) $(OBJS) $(LDFLAGS) -Wl,--wrap=hfi_sat_init -o $@
 	@$(SIZE) $@
 
 $(SYMS): $(ELF)
