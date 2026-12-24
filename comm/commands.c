@@ -2213,8 +2213,16 @@ static THD_FUNCTION(blocking_thread, arg) {
 				float offset = 0.0;
 				float ratio = 0.0;
 				bool inverted = false;
-				mcpwm_foc_encoder_detect(current, false, &offset, &ratio, &inverted);
+				int fault = mcpwm_foc_encoder_detect(current, false, &offset, &ratio, &inverted);
 				mc_interface_set_configuration(mcconf_old);
+
+				// VESC Tool takes an offset above 1000 as a failed detection. 1001 is for no
+				// encoder, and a fault is 1100 plus the fault code.
+				if (fault != FAULT_CODE_NONE) {
+					offset = 1100.0 + (float)fault;
+					ratio = 0.0;
+					inverted = false;
+				}
 
 				ind = 0;
 				send_buffer[ind++] = COMM_DETECT_ENCODER;
