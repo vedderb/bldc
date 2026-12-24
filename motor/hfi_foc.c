@@ -11,10 +11,6 @@
 // tracker keeps the profile that it was calibrated with.
 #define MTPA_LEAST .1f
 
-// Filter of the rotor speed for the back-EMF. The inertia keeps the rotor from following
-// the steps of the tracked angle, and the current controller takes what the filter lags.
-#define ROTOR_SPEED_TAU .02f
-
 static inline bool flux_active(const motor_all_state_t *m) {
 	return m->m_conf->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX;
 }
@@ -182,8 +178,6 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, bool moving) {
 		m->m_motor_state.vd_int = m->m_motor_state.vq_int = 0.f;
 		set_pll(m, 0.f, 0.f);
 	}
-	h->rotor_speed = h->sat.speed;
-	h->rotor_alpha = cfg->dt / (ROTOR_SPEED_TAU + cfg->dt);
 	h->transfer = false;
 	h->least = cal.floor * cal.load;
 	h->slot = cal.slot;
@@ -490,6 +484,13 @@ HFI_ICODE bool hfi_foc_sample_xy(hfi_foc_t *h, motor_all_state_t *m, float ix, f
 }
 
 
+// The d current beside the q current q. A rotor keeps its saliency with little d current at a small load,
+// and with d current each step of the angle turns into torque. So its share grows with the load, up to
+// that of the calibration at the largest q current of the profile.
+static inline __attribute__((always_inline)) float d_current(const hfi_foc_t *h, float bias, float q) {
+	return max_f(bias * q * min_f(q * h->sat.q_inv, 1.f), h->least);
+}
+
 static inline __attribute__((always_inline)) void limits_apply_ceiling(hfi_foc_t *h, motor_all_state_t *m, float volts) {
 	motor_state_t *st = &m->m_motor_state;
 	const foc_consts_t *fk = &g_foc_k;
@@ -534,7 +535,7 @@ HFI_COLD_OS static __attribute__((noinline)) FOC_NOIPA void limits_cold(hfi_foc_
 		// With the duty set, the d current follows the measured q current, and the
 		// MTPA part of it would turn the torque with each step of that current.
 		float bias = clamped ? s->cal.bias : s->bias;
-		*id = max_f(bias * q, h->least);
+		*id = d_current(h, bias, q);
 		if (h->rising) {
 			// Until that current is there the saliency can be the wrong
 			// way round. The estimate keeps its angle, and a rotor at
@@ -575,7 +576,7 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, flo
 		q = q_max;
 		*iq = *iq > 0.f ? q : -q;
 	}
-	*id = max_f(s->bias * q, h->least);
+	*id = d_current(h, s->bias, q);
 	limits_apply_ceiling(h, m, s->volts);
 }
 
