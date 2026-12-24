@@ -318,6 +318,7 @@ void hw_try_restore_i2c(void) {
 
 static THD_FUNCTION(mux_thread, arg) {
 	(void)arg;
+	bool hall_pullups = false;
 
 	chRegSetThreadName("adc_mux");
 
@@ -380,10 +381,16 @@ static THD_FUNCTION(mux_thread, arg) {
 			palSetPadMode(HW_ADC_EXT4_GPIO, HW_ADC_EXT4_PIN, PAL_MODE_OUTPUT_PUSHPULL);
 			palSetPad(HW_ADC_EXT3_GPIO, HW_ADC_EXT3_PIN);
 			palSetPad(HW_ADC_EXT4_GPIO, HW_ADC_EXT4_PIN);
+			hall_pullups = true;
 
 			// Prevent the uart-pins from interfering
 			palSetPadMode(HW_UART_TX_PORT, HW_UART_TX_PIN, PAL_MODE_INPUT);
 			palSetPadMode(HW_UART_RX_PORT, HW_UART_RX_PIN, PAL_MODE_INPUT);
+		} else if (hall_pullups) {
+			// Release them after hall sensor mode. Only once, as scripts can use these pins too.
+			palSetPadMode(HW_ADC_EXT3_GPIO, HW_ADC_EXT3_PIN, PAL_MODE_INPUT_ANALOG);
+			palSetPadMode(HW_ADC_EXT4_GPIO, HW_ADC_EXT4_PIN, PAL_MODE_INPUT_ANALOG);
+			hall_pullups = false;
 		} else if (mcconf->motor_type == MOTOR_TYPE_FOC &&
 			(mcconf->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER ||
 			 mcconf->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER_AB)) {

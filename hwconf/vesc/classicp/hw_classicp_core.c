@@ -297,6 +297,7 @@ static THD_FUNCTION(switch_color_thread, arg) {
 	float switch_red = 0.0;
 	float switch_green = 0.0;
 	float switch_blue = 0.0;
+	bool hall_pullups = false;
 
 	for(int i = 0; i < 400; i++) {
 		float angle = i*3.14/400.0;
@@ -385,6 +386,12 @@ static THD_FUNCTION(switch_color_thread, arg) {
 			palSetPadMode(HW_ADC_EXT5_GPIO, HW_ADC_EXT5_PIN, PAL_MODE_OUTPUT_PUSHPULL);
 			palSetPad(HW_ADC_EXT4_GPIO, HW_ADC_EXT4_PIN);
 			palSetPad(HW_ADC_EXT5_GPIO, HW_ADC_EXT5_PIN);
+			hall_pullups = true;
+		} else if (hall_pullups) {
+			// Release them after hall sensor mode. Only once, as scripts can use these pins too.
+			palSetPadMode(HW_ADC_EXT4_GPIO, HW_ADC_EXT4_PIN, PAL_MODE_INPUT_ANALOG);
+			palSetPadMode(HW_ADC_EXT5_GPIO, HW_ADC_EXT5_PIN, PAL_MODE_INPUT_ANALOG);
+			hall_pullups = false;
 		} else if (mcconf->motor_type == MOTOR_TYPE_FOC &&
 			(mcconf->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER ||
 			 mcconf->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER_AB)) {
