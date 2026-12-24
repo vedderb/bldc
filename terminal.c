@@ -63,7 +63,8 @@ typedef struct _terminal_callback_struct {
 
 // Private variables
 static volatile fault_data fault_vec[FAULT_VEC_LEN];
-static volatile int fault_vec_write = 0;
+static volatile int fault_vec_write = 0; // Faults since startup. fault_vec has the last FAULT_VEC_LEN of them
+static volatile mc_fault_code fault_first = FAULT_CODE_NONE;
 static terminal_callback_struct callbacks[CALLBACK_LEN];
 static int callback_write = 0;
 
@@ -280,8 +281,16 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 			commands_printf("No faults registered since startup\n");
 		} else {
 			commands_printf("Active fault: %s\n", mc_interface_fault_to_string(mc_interface_get_fault()));
-			commands_printf("The following faults were registered since start:\n");
-			for (int i = 0;i < fault_vec_write;i++) {
+			int fault_cnt = fault_vec_write;
+			int fault_ofs = 0;
+			if (fault_cnt > FAULT_VEC_LEN) {
+				fault_ofs = fault_cnt - FAULT_VEC_LEN;
+				commands_printf("%d faults were registered since start. These are the last %d:\n", fault_cnt, FAULT_VEC_LEN);
+			} else {
+				commands_printf("The following faults were registered since start:\n");
+			}
+			for (int fault_ind = fault_ofs;fault_ind < fault_cnt;fault_ind++) {
+				int i = fault_ind % FAULT_VEC_LEN;
 				commands_printf("Fault            : %s", mc_interface_fault_to_string(fault_vec[i].fault));
 				commands_printf("Motor            : %d", fault_vec[i].motor);
 				commands_printf("Current          : %.1f", (double)fault_vec[i].current);
@@ -1162,18 +1171,15 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 }
 
 void terminal_add_fault_data(fault_data *data) {
-	fault_vec[fault_vec_write++] = *data;
-	if (fault_vec_write >= FAULT_VEC_LEN) {
-		fault_vec_write = 0;
+	if (fault_vec_write == 0) {
+		fault_first = data->fault;
 	}
+	fault_vec[fault_vec_write % FAULT_VEC_LEN] = *data;
+	fault_vec_write++;
 }
 
 mc_fault_code terminal_get_first_fault(void) {
-	if (fault_vec_write == 0) {
-		return FAULT_CODE_NONE;
-	} else {
-		return fault_vec[0].fault;
-	}
+	return fault_first;
 }
 
 /**
