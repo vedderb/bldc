@@ -5318,21 +5318,15 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 	const mc_foc_cc_decoupling_mode dec = conf_now->foc_cc_decoupling;
 	if (motor->m_control_mode < CONTROL_MODE_HANDBRAKE && dec != FOC_CC_DECOUPLING_DISABLED) {
 		float w = motor->m_speed_est_fast; // Electrical speed in rad/s
-		float w_rotor = w;
 		if (UTILS_UNLIKELY(M_SAT(motor)->injecting)) {
-			// The frame of the controller turns with each step of the tracked angle, so the cross terms take the
-			// speed of the tracker. The rotor does not, and with the back-EMF those steps would turn into torque.
-			hfi_foc_t *sat = M_SAT(motor);
-			w = sat->sat.speed;
-			sat->rotor_speed += sat->rotor_alpha * (w - sat->rotor_speed);
-			w_rotor = sat->rotor_speed;
+			// Without the noise of the angle steps, which would turn into torque
+			w = M_SAT(motor)->sat.speed;
 		}
 		float dec_vq = 0.0f;
 		bool add_bemf;
 		if (use_flux) {
 			// Use the observer's flux surface at saturated torque.
 			w = motor->m_flux.speed;
-			w_rotor = w;
 
 			// A stale dead-time voltage can hold current near zero at
 			// torque reversal. Cover the calibrated first harmonic up to
@@ -5367,7 +5361,7 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 			add_bemf = dec == FOC_CC_DECOUPLING_BEMF || dec == FOC_CC_DECOUPLING_CROSS_BEMF;
 		}
 		if (add_bemf) {
-			dec_vq += foc_bemf(conf_now, w_rotor);
+			dec_vq += foc_bemf(conf_now, w);
 		}
 		vq += dec_vq;
 	}

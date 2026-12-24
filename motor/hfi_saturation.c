@@ -29,6 +29,15 @@
 #define RUN_MAX .08f
 // Natural frequency of the angle loop in rad/s at a gain setting of one.
 #define LOOP 1500.f
+// Largest angle error of one estimate, in radians.
+#define ERR_MAX .3f
+// Filters of the mean angle error and of its size, in seconds.
+#define ERR_TAU .005f
+#define SLOW_TAU .1f
+// The gain rises where the mean error exceeds this part of its size, and
+// is full a thirtieth of a radian above that.
+#define ERR_NOISE .25f
+#define BOOST 30.f
 // Flux steps this many times the carrier's are a change of load.
 #define OPEN_STEP 64.f
 // How much the slots add to the cross response at the largest q current
@@ -121,6 +130,9 @@ HFI_COLD_OS void hfi_sat_init(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t c
 	float wn = LOOP * c->gain;
 	s->kp = 2.f * wn * c->dt / weight;
 	s->ki = wn * wn * c->dt / weight;
+	s->boost = 1.f;
+	s->err_step = c->dt * (1.f / ERR_TAU);
+	s->slow_step = c->dt * (1.f / SLOW_TAU);
 }
 
 HFI_COLD_OS void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float angle, float speed) {
@@ -444,18 +456,32 @@ static inline __attribute__((always_inline)) bool track(hfi_sat_t *s, const hfi_
 			s->miss = 0;
 			s->volts = volts;
 			float cross_w = weight * s->cross;
-			const float err_lim = fk->dof_p20;
 			s->volts_inv = inv * level;
 			// What the carrier draws across itself, less what it draws
 			// there with the estimate on the pole.
 			float seen = eq * (inv * volts);
 			float err = (seen - cross_w) * s->gain;
-			if (UTILS_UNLIKELY(fabsf(err) > err_lim)) {
-				err = err > 0.f ? err_lim : -err_lim;
+			if (UTILS_UNLIKELY(fabsf(err) > ERR_MAX)) {
+				err = err > 0.f ? ERR_MAX : -ERR_MAX;
 			}
-			angle += s->kp * err;
+			// The current turns with the angle, so that what the loop follows of the noise is torque that can
+			// be heard. The full gain is for a rotor that changes its speed, which leaves a mean error.
+			s->err += s->err_step * (err - weight * s->err);
+			s->err_abs += s->slow_step * (fabsf(err) - weight * s->err_abs);
+			float boost = BOOST * (fabsf(s->err) - ERR_NOISE * s->err_abs);
+			if (boost > 1.f) {
+				boost = 1.f;
+			}
+			// Up at once and down slowly, as the speed goes on changing
+			s->boost -= s->slow_step * s->boost;
+			if (boost > s->boost) {
+				s->boost = boost;
+			}
+			float part = HFI_SAT_QUIET + (1.f - HFI_SAT_QUIET) * s->boost;
+			float step = part * err;
+			angle += s->kp * step;
 			// With comparisons, as the sums of clamp_fabs_f would round the steps of the integrator away
-			s->speed = clamp_abs_f(s->speed + s->ki * err, HFI_SAT_MAX_SPEED);
+			s->speed = clamp_abs_f(s->speed + s->ki * part * step, HFI_SAT_MAX_SPEED);
 		}
 	}
 	if (UTILS_UNLIKELY(fabsf(angle) > fk->pi)) {

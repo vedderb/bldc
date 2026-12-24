@@ -20,8 +20,9 @@
 #define HFI_SAT_LOW_SIDE 1
 #endif
 
-// Tracking gain.
+// Tracking gain, and the part of it that is left while the angle error does not stand out of its noise.
 #define HFI_SAT_GAIN .30f
+#define HFI_SAT_QUIET .15f
 
 // Timer counts at 168 MHz that the shunt amplifiers need to settle.
 #define HFI_SAT_SETTLE_TICKS 960U
@@ -125,6 +126,8 @@ typedef struct {
 	float dead; // A sixth of the carrier flux that a phase loses in the dead time
 	float volts, volts_inv; // Carrier volts and their reciprocal, see hfi_sat_set_volts
 	float level, amps_inv, kp, ki, gain;
+	float err, err_abs, boost; // Means of the angle error and of its size, and the gain from quiet (0) to full (1)
+	float err_step, slow_step; // Steps of their filters
 	float bias; // d current per unit of q current
 	float q_inv; // One over the largest q current of the profile
 	float cross; // The profile at the present current
