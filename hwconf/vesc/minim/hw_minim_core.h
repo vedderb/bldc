@@ -244,17 +244,10 @@
 #define HW_ENC_TIM_ISR_CH		TIM3_IRQn
 #define HW_ENC_TIM_ISR_VEC		TIM3_IRQHandler
 
-// SPI pins //Replicated from the IMU
-#define HW_SPI_DEV				SPID1
-#define HW_SPI_GPIO_AF			GPIO_AF_SPI1
-#define HW_SPI_PORT_NSS			GPIOB
-#define HW_SPI_PIN_NSS			11
-#define HW_SPI_PORT_SCK			GPIOB
-#define HW_SPI_PIN_SCK			2
-#define HW_SPI_PORT_MOSI		GPIOB
-#define HW_SPI_PIN_MOSI			2
-#define HW_SPI_PORT_MISO		GPIOA
-#define HW_SPI_PIN_MISO			6
+// There are no HW_SPI pins, as PA6 and PB2 are used by the IMU. Software SPI uses the
+// Hall sensor pins, and this pin for data to an external NRF module.
+#define NRF_PORT_MOSI			HW_UART_TX_PORT
+#define NRF_PIN_MOSI			HW_UART_TX_PIN
 
 // Measurement macros
 #define ADC_V_L1				ADC_Value[ADC_IND_SENS1]
