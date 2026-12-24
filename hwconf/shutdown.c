@@ -274,7 +274,13 @@ static THD_FUNCTION(shutdown_thread, arg) {
 			default: break;
 			}
 
-			if (m_inactivity_time >= shutdown_timeout && m_button_pressed) {
+			bool shutdown_now = m_inactivity_time >= shutdown_timeout;
+#ifndef HW_SHUTDOWN_NO
+			// Not with a normally open button, as that is only pressed while someone holds it
+			shutdown_now = shutdown_now && m_button_pressed;
+#endif
+
+			if (shutdown_now) {
 				gates_disabled_here = do_shutdown(false);
 				if (gates_disabled_here) {
 					// If the power stays on, wait for another timeout instead of storing every iteration
