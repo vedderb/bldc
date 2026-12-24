@@ -5149,14 +5149,14 @@ While-loop that starts in a new thread. The argument stack is the stack-size of 
 Example that forever prints "Hello World" every two seconds:
 
 ```clj
-(loopwhile-thd 100 t {
+(loopwhile-thd 150 t {
         (print "Hello World")
         (sleep 2)
 })
 
 ; The above is equivalent to the following code
 
-(spawn 100 (fn () (loopwhile t {
+(spawn 150 (fn () (loopwhile t {
                 (print "Hello World")
                 (sleep 2)
 })))
@@ -5171,8 +5171,8 @@ From firmware 6.06 it is possible to give the thread a name and/or a stack size.
         (sleep 2)
 })
 
-; No name and stack size 100
-(loopwhile-thd 100 t {
+; No name and stack size 150
+(loopwhile-thd 150 t {
         (print "Hello Worl2")
         (sleep 2)
 })
@@ -5183,8 +5183,8 @@ From firmware 6.06 it is possible to give the thread a name and/or a stack size.
         (sleep 2)
 })
 
-; Name ThdTest2 and stack size 100
-(loopwhile-thd ("ThdTest2" 100) t {
+; Name ThdTest2 and stack size 150
+(loopwhile-thd ("ThdTest2" 150) t {
         (print "Hello World4")
         (sleep 2)
 })
@@ -6645,13 +6645,13 @@ Mutexes can be used to lock resources from other contexts. Example:
         (mutex-unlock mtx)
 })
 
-(spawn 100 print-numbers)
+(spawn 150 print-numbers)
 (sleep 0.1)
-(spawn 100 print-numbers)
+(spawn 150 print-numbers)
 (sleep 0.1)
-(spawn 100 print-numbers)
+(spawn 150 print-numbers)
 (sleep 0.1)
-(spawn 100 print-numbers)
+(spawn 150 print-numbers)
 ```
 
 ---
