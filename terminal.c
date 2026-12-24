@@ -981,7 +981,7 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 										"to be fixed for proper operation.\n", (double)(max - min));
 					}
 
-					commands_printf("Done. Go to the Realtime Data > Experiment page to see the plot.\n");
+					commands_printf("Done. Go to Data Analysis > Experiment Plot to see the plot.\n");
 				}
 			} else {
 				commands_printf("Invalid argument(s). Current must be between 0.0 and %.2f\n", (double)mc_interface_get_configuration()->l_current_max);
