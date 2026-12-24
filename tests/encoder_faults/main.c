@@ -46,6 +46,15 @@ void mc_interface_fault_stop(mc_fault_code fault, bool is_second_motor, bool is_
 	faults[fault]++;
 }
 
+// These drivers do not build here. All of them check this first
+bool enc_as5x47u_init(AS5x47U_config_t *cfg) { return cfg->spi_dev != NULL; }
+bool enc_bissc_init(BISSC_config_t *cfg) { return cfg->spi_dev != NULL; }
+bool enc_ma782_init(ma782_config_t *cfg) { return cfg->spi_dev != NULL; }
+
+void TIM_DeInit(TIM_TypeDef *tim) {}
+void terminal_register_command_callback(const char *command, const char *help, const char *arg_names,
+		void(*cbf)(int argc, const char **argv)) {}
+
 void spi_bb_init(spi_bb_state *s) {}
 void spi_bb_begin(spi_bb_state *s) {}
 void spi_bb_end(spi_bb_state *s) {}
@@ -82,7 +91,7 @@ static int any_fault(void) {
 }
 
 static void check(const char *name, bool good) {
-	printf("%-70s %s\n", name, good ? "ok" : "FAILED");
+	printf(HW_NAME " %-70s %s\n", name, good ? "ok" : "FAILED");
 	ok = ok && good;
 }
 
@@ -187,6 +196,38 @@ static void test_mt6816(mc_configuration *conf) {
 	conf->foc_sensor_mode = FOC_SENSOR_MODE_ENCODER;
 }
 
+// Encoders that need SPI on the COMM port, on hardware that does not have it
+static void no_routine(void) {}
+
+static void test_no_spi(mc_configuration *conf) {
+	const struct { const char *name; sensor_port_mode mode; } encoders[] = {
+			{"MT6816", SENSOR_PORT_MODE_MT6816_SPI_HW}, {"MT6835", SENSOR_PORT_MODE_MT6835_SPI_HW},
+			{"TLE5012", SENSOR_PORT_MODE_TLE5012_SSC_HW}, {"AS5x47U", SENSOR_PORT_MODE_AS5x47U_SPI},
+			{"BiSS C", SENSOR_PORT_MODE_BISSC}, {"MA782", SENSOR_PORT_MODE_MA782},
+	};
+
+	for (int i = 0;i < sizeof(encoders) / sizeof(encoders[0]);i++) {
+		char name[100];
+		conf->m_sensor_port_mode = encoders[i].mode;
+		snprintf(name, sizeof(name), "%s without SPI: not started", encoders[i].name);
+		check(name, !encoder_init(conf) && encoder_is_configured() == ENCODER_TYPE_NONE);
+
+		using_encoder = true;
+		snprintf(name, sizeof(name), "%s without SPI: SPI fault", encoders[i].name);
+		check(name, run(conf, no_routine, all_zeros, 0.1) >= 0.0 && faults[FAULT_CODE_ENCODER_SPI] == any_fault());
+
+		using_encoder = false;
+		snprintf(name, sizeof(name), "%s without SPI: no fault above the sensorless ERPM", encoders[i].name);
+		check(name, run(conf, no_routine, all_zeros, 0.1) < 0.0);
+
+		using_encoder = true;
+		conf->foc_sensor_mode = FOC_SENSOR_MODE_HALL;
+		snprintf(name, sizeof(name), "%s without SPI: no fault in Hall mode", encoders[i].name);
+		check(name, run(conf, no_routine, all_zeros, 0.1) < 0.0);
+		conf->foc_sensor_mode = FOC_SENSOR_MODE_ENCODER;
+	}
+}
+
 int main(void) {
 	static mc_configuration conf;
 	conf.motor_type = MOTOR_TYPE_FOC;
@@ -194,7 +235,11 @@ int main(void) {
 	set_time(5.0);
 
 	test_as504x(&conf);
+#ifdef HW_SPI_DEV
 	test_mt6816(&conf);
+#else
+	test_no_spi(&conf);
+#endif
 
 	return ok ? 0 : 1;
 }

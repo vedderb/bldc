@@ -705,6 +705,24 @@ void encoder_check_faults(volatile mc_configuration *m_conf, bool is_second_moto
 			mcpwm_foc_is_using_encoder();
 
 	if (is_foc_encoder) {
+#ifndef HW_SPI_DEV
+		// This hardware has no SPI for these encoders, so encoder_init did not start them and
+		// there is no angle.
+		switch (m_conf->m_sensor_port_mode) {
+		case SENSOR_PORT_MODE_MT6816_SPI_HW:
+		case SENSOR_PORT_MODE_MT6835_SPI_HW:
+		case SENSOR_PORT_MODE_TLE5012_SSC_HW:
+		case SENSOR_PORT_MODE_AS5x47U_SPI:
+		case SENSOR_PORT_MODE_BISSC:
+		case SENSOR_PORT_MODE_MA782:
+			mc_interface_fault_stop(FAULT_CODE_ENCODER_SPI, is_second_motor, false);
+			break;
+
+		default:
+			break;
+		}
+#endif
+
 		switch (m_conf->m_sensor_port_mode) {
 		case SENSOR_PORT_MODE_AS5047_SPI:
 			if (encoder_cfg_as504x.state.spi_error_rate > 0.05) {
