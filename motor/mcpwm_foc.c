@@ -1910,7 +1910,7 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 	}
 
 	if (print) {
-		commands_printf("Index found");
+		commands_printf(encoder_index_found() ? "Index found" : "Index not found");
 	}
 
 	// Rotate
