@@ -1066,8 +1066,14 @@ static void terminal_encoder(int argc, const char **argv) {
 
 static void terminal_encoder_clear_errors(int argc, const char **argv) {
 	(void)argc; (void)argv;
-	encoder_reset_errors();
-	commands_printf("Done!\n");
+
+	if (m_encoder_type_now == ENCODER_TYPE_TS5700N8501 ||
+			m_encoder_type_now == ENCODER_TYPE_AD2S1205_SPI) {
+		encoder_reset_errors();
+		commands_printf("Done!\n");
+	} else {
+		commands_printf("Only the TS5700N8501 and the AD2S1205 have errors that can be cleared.\n");
+	}
 }
 
 static void terminal_encoder_clear_multiturn(int argc, const char **argv) {
