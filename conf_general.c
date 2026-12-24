@@ -1946,6 +1946,9 @@ int conf_general_detect_apply_all_foc_can(bool detect_can, float max_power_loss,
 		mcconf->foc_sl_erpm = MCCONF_FOC_SL_ERPM;
 	}
 
+	// The transition to sensorless has to start below its end, as when the configuration is written
+	utils_truncate_number_abs(&mcconf->foc_sl_erpm_start, mcconf->foc_sl_erpm * 0.9);
+
 	mc_interface_set_configuration(mcconf);
 #ifdef HW_HAS_DUAL_MOTORS
 	mc_interface_select_motor_thread(2);
@@ -1956,6 +1959,7 @@ int conf_general_detect_apply_all_foc_can(bool detect_can, float max_power_loss,
 	mcconf_second->l_in_current_max = mcconf->l_in_current_max;
 	mcconf_second->foc_openloop_rpm = mcconf->foc_openloop_rpm;
 	mcconf_second->foc_sl_erpm = mcconf->foc_sl_erpm;
+	utils_truncate_number_abs(&mcconf_second->foc_sl_erpm_start, mcconf_second->foc_sl_erpm * 0.9);
 
 	mc_interface_set_configuration(mcconf_second);
 	mc_interface_select_motor_thread(1);

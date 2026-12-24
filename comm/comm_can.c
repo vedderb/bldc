@@ -1972,6 +1972,7 @@ static void decode_msg(uint32_t eid, uint8_t *data8, int len, bool is_replaced) 
 					mcconf->foc_sl_erpm != foc_sl_erpm) {
 				mcconf->foc_openloop_rpm = foc_openloop_rpm;
 				mcconf->foc_sl_erpm = foc_sl_erpm;
+				utils_truncate_number_abs(&mcconf->foc_sl_erpm_start, mcconf->foc_sl_erpm * 0.9);
 
 				if (cmd == CAN_PACKET_CONF_STORE_FOC_ERPMS) {
 					conf_general_store_mc_configuration(mcconf,
