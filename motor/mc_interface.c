@@ -2464,6 +2464,9 @@ static THD_FUNCTION(timer_thread, arg) {
 	chRegSetThreadName("mcif timer");
 
 	for(;;) {
+		if (MCPWM_DC_SUPPORTED) {
+			mcpwm_dc_run_speed_pid();
+		}
 		run_timer_tasks(&m_motor_1);
 #ifdef HW_HAS_DUAL_MOTORS
 		run_timer_tasks(&m_motor_2);

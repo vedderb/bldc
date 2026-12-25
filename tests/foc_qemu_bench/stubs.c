@@ -222,6 +222,7 @@ void mcpwm_dc_set_configuration(volatile mc_configuration *c) { (void)c; }
 void mcpwm_dc_set_duty(float d) { (void)d; }
 void mcpwm_dc_set_duty_noramp(float d) { (void)d; }
 void mcpwm_dc_set_pid_speed(float r) { (void)r; }
+void mcpwm_dc_run_speed_pid(void) {}
 void mcpwm_dc_set_pid_pos(float p) { (void)p; }
 void mcpwm_dc_set_current(float c) { (void)c; }
 void mcpwm_dc_set_brake_current(float c) { (void)c; }

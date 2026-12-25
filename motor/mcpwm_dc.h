@@ -39,6 +39,7 @@ void mcpwm_dc_set_configuration(volatile mc_configuration *conf);
 void mcpwm_dc_set_duty(float duty);
 void mcpwm_dc_set_duty_noramp(float duty);
 void mcpwm_dc_set_pid_speed(float rpm);
+void mcpwm_dc_run_speed_pid(void);
 void mcpwm_dc_set_pid_pos(float pos);
 void mcpwm_dc_set_current(float current);
 void mcpwm_dc_set_brake_current(float current);
