@@ -34,7 +34,6 @@
 #include "stm32f4xx_conf.h"
 #include <math.h>
 #include "mc_interface.h"
-#include "digital_filter.h"
 #include "ema.h"
 #include "utils_math.h"
 #include "utils_sys.h"
@@ -54,7 +53,6 @@
 // Current FIR filter
 #define CURR_FIR_TAPS_BITS			4
 #define CURR_FIR_LEN				(1 << CURR_FIR_TAPS_BITS)
-#define CURR_FIR_FCUT				0.15
 
 typedef struct {
 	uint32_t top;
@@ -90,7 +88,14 @@ static volatile float m_offset[3];
 static volatile float m_offset_sum[3];
 static volatile int m_offset_samples;
 static volatile timer_settings_t m_timer;
-static float m_curr_fir_coeffs[CURR_FIR_LEN];
+// Precomputed from filter_create_fir_lowpass(buf, 0.15f, CURR_FIR_TAPS_BITS, 1)
+// on Cortex-M4F. Full-length: the taps are centered on index 8, the Hamming window on 7.5.
+static const float m_curr_fir_coeffs[CURR_FIR_LEN] = {
+	0.0f, -0.00105286262f, -0.00601127278f, -0.0117484154f,
+	0.0f, 0.0509287752f, 0.137632489f, 0.219945773f,
+	0.247486979f, 0.202660188f, 0.116184041f, 0.0388965607f,
+	0.0f, -0.00685677351f, -0.00310062524f, -0.000703263388f,
+};
 static float m_curr_fir_samples[CURR_FIR_LEN];
 static uint32_t m_curr_fir_index;
 
@@ -148,7 +153,6 @@ void mcpwm_dc_init(volatile mc_configuration *conf) {
 	}
 	m_offset_samples = OFFSET_SAMPLES;
 
-	filter_create_fir_lowpass(m_curr_fir_coeffs, CURR_FIR_FCUT, CURR_FIR_TAPS_BITS, 1);
 	for (int i = 0;i < CURR_FIR_LEN;i++) {
 		m_curr_fir_samples[i] = 0.0;
 	}
@@ -847,9 +851,15 @@ static void adc_int_handler(void *p, uint32_t flags) {
 	utils_truncate_number(&current, -current_lim, current_lim);
 
 	m_current = current;
-	filter_add_sample(m_curr_fir_samples, current, CURR_FIR_TAPS_BITS, &m_curr_fir_index);
-	m_current_filtered = filter_run_fir_iteration(m_curr_fir_samples, m_curr_fir_coeffs,
-			CURR_FIR_TAPS_BITS, m_curr_fir_index);
+	m_curr_fir_samples[m_curr_fir_index] = current;
+	uint32_t fir_idx = (m_curr_fir_index + 1) & (CURR_FIR_LEN - 1);
+	m_curr_fir_index = fir_idx;
+	float curr_filt = 0.0f;
+	for (int i = 0; i < CURR_FIR_LEN; i++) {
+		curr_filt += m_curr_fir_coeffs[i] * m_curr_fir_samples[fir_idx];
+		fir_idx = (fir_idx + 1) & (CURR_FIR_LEN - 1);
+	}
+	m_current_filtered = curr_filt;
 
 	const float vin_raw = (float)ADC_Value[ADC_IND_VIN_SENS];
 
