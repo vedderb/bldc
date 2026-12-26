@@ -152,6 +152,92 @@ int utils_middle_of_3_int(int a, int b, int c) {
 	return middle;
 }
 
+#define UTILS_PI_F		3.14159265358979323846f
+#define UTILS_PI_2_F	1.57079632679489661923f
+#define UTILS_PI_4_F	0.78539816339744830962f
+
+#if defined(__GNUC__) && !defined(__clang__)
+#define UTILS_NO_FMA_ATTR __attribute__((optimize("fp-contract=off")))
+#else
+#define UTILS_NO_FMA_ATTR
+#endif
+
+#if defined(__arm__)
+/*
+ * Degree-15 odd Remez minimax approximation of atan(a) on [0, 1] with exact
+ * linear term (c0 = 1.0f): a + (a * s) * P(s), s = a^2.
+ * Disabling FMA contraction on Cortex-M4F avoids 3-cycle VFMA in favor of
+ * 1-cycle VMUL + VADD/VSUB.
+ */
+UTILS_NO_FMA_ATTR
+static inline float atan_unit(float a) {
+	float s = a * a;
+	float p = -0.333323916f + s * (0.199742141f + s * (-0.1404132779f
+			+ s * (0.09968473211f + s * (-0.06020313216f + s * (0.02473406503f
+			- 0.004822534797f * s)))));
+	return a + (a * s) * p;
+}
+
+UTILS_NO_FMA_ATTR
+static inline float atan2f_octant_core(float y, float x) {
+	if (isnan(x) || isnan(y)) {
+		return x + y;
+	}
+
+	float ax = fabsf(x);
+	float ay = fabsf(y);
+	bool swap = ax < ay;
+	float mn = swap ? ax : ay;
+	float mx = swap ? ay : ax;
+	float a = mn / mx;
+	float r;
+	if (isnan(a)) {
+		// 0/0 or Inf/Inf: only possible when ax == ay == 0 or both Inf
+		r = (mx == 0.0f) ? 0.0f : UTILS_PI_4_F;
+	} else {
+		r = atan_unit(a);
+	}
+
+	bool xneg = signbit(x);
+	if (swap) {
+		r = xneg ? (UTILS_PI_2_F + r) : (UTILS_PI_2_F - r);
+	} else if (xneg) {
+		r = UTILS_PI_F - r;
+	}
+
+	return copysignf(r, y);
+}
+
+/*
+ * Override libm single-precision inverse trig before -lm on ARM firmware
+ * builds to avoid POSIX errno wrappers and share the single octant core.
+ */
+UTILS_NO_FMA_ATTR
+float atan2f(float y, float x) {
+	return atan2f_octant_core(y, x);
+}
+
+float atanf(float x) {
+	return atan2f(x, 1.0f);
+}
+
+float asinf(float x) {
+	float ax = fabsf(x);
+	if (ax > 1.0f || isnan(x)) {
+		return NAN;
+	}
+	return atan2f(x, sqrtf((1.0f - ax) * (1.0f + ax)));
+}
+
+float acosf(float x) {
+	float ax = fabsf(x);
+	if (ax > 1.0f || isnan(x)) {
+		return NAN;
+	}
+	return atan2f(sqrtf((1.0f - ax) * (1.0f + ax)), x);
+}
+#endif
+
 float utils_fast_sin(float angle) {
 	while (angle < -M_PI) {
 		angle += 2.0 * M_PI;
