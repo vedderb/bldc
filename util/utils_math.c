@@ -240,6 +240,19 @@ UTILS_COLD bool utils_saturate_vector_2d_call(float *x, float *y, float max) {
 	return utils_saturate_vector_2d(x, y, max);
 }
 
+#if defined(__arm__)
+// Override newlib's sf_fmax.o/sf_fmin.o/sf_fpclassify.o with direct VFP
+// comparisons. (NaN, NaN) returns a instead of b (IEEE-754 leaves payload
+// unspecified), and signed zeros match newlib (returning b when a == b).
+float fmaxf(float a, float b) {
+	return (a > b || isnan(b)) ? a : b;
+}
+
+float fminf(float a, float b) {
+	return (a < b || isnan(b)) ? a : b;
+}
+#endif
+
 /**
  * Create string representation of the binary content of a byte
  *

@@ -32,8 +32,6 @@
 #include <math.h>
 #include <string.h>
 
-static volatile uint32_t m_icu_last_width = 0;
-static volatile uint32_t m_icu_last_period = 0;
 static volatile uint32_t m_icu_update_cnt = 0;
 static volatile float m_icu_angle = 0.0;
 static volatile float m_icu_angle_last = 0.0;
@@ -43,11 +41,11 @@ static volatile float m_speed_now = 0.0;
 static volatile bool m_inverted = false;
 
 static void icuwidthcb(ICUDriver *icup) {
-	m_icu_last_width = icuGetWidthX(icup);
-	m_icu_last_period = icuGetPeriodX(icup);
+	const uint32_t width = icuGetWidthX(icup);
+	const uint32_t period = icuGetPeriodX(icup);
 	m_icu_update_cnt++;
 
-	float angle_tmp = fminf(m_icu_last_width, m_icu_last_period) / m_icu_last_period * 360.0;
+	float angle_tmp = (float)(width < period ? width : period) / (float)period * 360.0f;
 
 	if (m_inverted) {
 		m_icu_angle = 360.0 - angle_tmp;
