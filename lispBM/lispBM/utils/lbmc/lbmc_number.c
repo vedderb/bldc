@@ -17,11 +17,11 @@
 
 /* Number literals following the rules of the LispBM tokenizer
    (src/tokpar.c): optional '-', decimal or 0x hex digits, optional
-   fraction (makes it a float), optional type suffix.
+   fraction (makes it a float), optional type suffix. The reader takes
+   the number at the start of a token and reads the rest as a token of
+   its own, so 5e-3 is 5 and then the symbol e-3.
 
-   TODO: this is a sketch. It should be checked against tokpar.c in
-   detail (exponents, overflow behaviour, accepted character set) and
-   ideally tokpar.c should use this function so that there is a single
+   Ideally tokpar.c should use this function so that there is a single
    source of truth. */
 
 #include <string.h>
@@ -50,7 +50,7 @@ static unsigned int digit_val(char ch) {
   return (unsigned int)(ch - 'A' + 10);
 }
 
-bool lbmc_parse_number(const char *s, size_t len, lbmc_number_t *out) {
+size_t lbmc_parse_number(const char *s, size_t len, lbmc_number_t *out) {
   size_t i = 0;
   bool neg = false;
   bool hex = false;
@@ -69,46 +69,50 @@ bool lbmc_parse_number(const char *s, size_t len, lbmc_number_t *out) {
     acc = acc * (hex ? 16u : 10u) + digit_val(s[i]);
     i ++;
   }
-  if (i == digits_start && !(!hex && neg && i < len && s[i] == '.')) return false;
+  bool no_digits = i == digits_start;
+  if (no_digits && !(!hex && neg && i < len && s[i] == '.')) return 0;
   size_t num_end = i;
+  /* The reader tries a float first. Without fraction digits, or with an
+     e that is followed by neither a digit nor a '-', it is none, and the
+     reader takes the integer before the '.' instead. */
   if (!hex && i < len && s[i] == '.') {
-    is_float = true;
-    i ++;
-    size_t frac_start = i;
-    while (i < len && is_digit(s[i], false)) i ++;
-    if (i == frac_start) return false;
-    if (i < len && s[i] == 'e') {
-      i ++;
-      if (i < len && s[i] == '-') i ++;
-      size_t exp_start = i;
-      while (i < len && is_digit(s[i], false)) i ++;
-      if (i == exp_start) return false;
+    size_t f = i + 1;
+    while (f < len && is_digit(s[f], false)) f ++;
+    bool ok = f > i + 1;
+    if (ok && f < len && s[f] == 'e') {
+      f ++;
+      ok = f < len && (is_digit(s[f], false) || s[f] == '-');
+      if (ok && s[f] == '-') f ++;
+      while (f < len && is_digit(s[f], false)) f ++;
     }
-    num_end = i;
+    if (ok) {
+      is_float = true;
+      i = num_end = f;
+    }
   }
+  if (no_digits && !is_float) return 0;
 
+  /* The first suffix of the table that follows, as in the reader, which
+     reads 5u8 as 5u and then 8. */
   lbmc_num_type_t t = is_float ? LBMC_NUM_F32 : LBMC_NUM_I;
-  if (i < len) {
-    bool found = false;
-    for (unsigned int k = 0; k < sizeof(suffixes) / sizeof(suffixes[0]); k ++) {
-      size_t sl = strlen(suffixes[k].s);
-      if (len - i == sl && memcmp(s + i, suffixes[k].s, sl) == 0) {
-        t = suffixes[k].t;
-        found = true;
-        break;
-      }
+  for (unsigned int k = 0; k < sizeof(suffixes) / sizeof(suffixes[0]); k ++) {
+    size_t sl = strlen(suffixes[k].s);
+    if (len - i >= sl && memcmp(s + i, suffixes[k].s, sl) == 0) {
+      t = suffixes[k].t;
+      i += sl;
+      break;
     }
-    if (!found) return false;
   }
-  if (is_float && t != LBMC_NUM_F32 && t != LBMC_NUM_F64) return false;
-  /* As the reader, an integer literal beyond 64 bits is an error. */
-  if (overflow && !is_float) return false;
+  /* The reader gives a read error for a float suffix on an integer, an
+     integer suffix on a float and an integer literal beyond 64 bits. */
+  if (is_float != (t == LBMC_NUM_F32 || t == LBMC_NUM_F64)) return 0;
+  if (overflow && !is_float) return 0;
 
   out->type = t;
   if (t == LBMC_NUM_F32 || t == LBMC_NUM_F64) {
     char buf[128];
     size_t n = num_end;
-    if (n >= sizeof(buf)) return false;
+    if (n >= sizeof(buf)) return 0;
     memcpy(buf, s, n);
     buf[n] = 0;
     /* strtod expects the decimal point of the C locale, which is a comma
@@ -126,8 +130,8 @@ bool lbmc_parse_number(const char *s, size_t len, lbmc_number_t *out) {
     out->type = LBMC_NUM_U64;
     out->v.u = acc;
   } else {
-    if (t == LBMC_NUM_I && neg && acc > (uint64_t)INT64_MAX + 1) return false;
+    if (t == LBMC_NUM_I && neg && acc > (uint64_t)INT64_MAX + 1) return 0;
     out->v.i = (int64_t)(neg ? 0 - acc : acc);
   }
-  return true;
+  return i;
 }

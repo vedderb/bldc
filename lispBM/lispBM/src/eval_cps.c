@@ -4753,6 +4753,74 @@ static void cont_read_next_token(eval_context_t *ctx) {
   READ_ERROR_CTX(lbm_channel_row(chan), lbm_channel_column(chan));
 }
 
+// Array literals are read into a small block that grows while there is more to read
+// and is shrunk to what they need when they end.
+#define READ_ARRAY_FIRST_WORDS 16
+
+static bool read_array_allocate(lbm_value *array, bool byte_array, lbm_uint words) {
+  if (words > READ_ARRAY_FIRST_WORDS) words = READ_ARRAY_FIRST_WORDS;
+  if (words == 0) return false;
+  return byte_array ?
+    lbm_heap_allocate_array(array, words * sizeof(lbm_uint)) :
+    lbm_heap_allocate_lisp_array(array, words);
+}
+
+static lbm_value read_array_start(lbm_char_channel_t *str, bool byte_array) {
+  lbm_value array = ENC_SYM_NIL;
+#ifdef LBM_ALWAYS_GC
+  gc();
+#endif
+  lbm_uint words = lbm_memory_num_free() / 10;
+  for (int i = 0; !read_array_allocate(&array, byte_array, words); i ++) {
+    if (i == 1) gc();
+    if (i == 2) {
+      lbm_set_error_reason((char*)lbm_error_str_read_no_mem);
+      lbm_channel_reader_close(str);
+      ERROR_CTX(ENC_SYM_MERROR);
+    }
+    words = (lbm_uint)((float)lbm_memory_longest_free() * 0.9);
+  }
+  return array;
+}
+
+// Makes a full array literal twice as large, or as large as it can be with less memory
+// than that. It stays where it is if there is room after it, otherwise it is moved.
+static void read_array_grow(lbm_array_header_t *arr) {
+  lbm_uint used = arr->size / sizeof(lbm_uint);
+  lbm_uint words = used;
+#ifdef LBM_ALWAYS_GC
+  gc();
+#endif
+  for (int i = 0; i < 3 && words <= used; i ++) {
+    if (i == 2) gc(); // Can also make room after it.
+    words = lbm_memory_expand((lbm_uint*)arr->data, 2 * used);
+    if (words <= used) {
+      lbm_uint n = 2 * used;
+      if (i > 0) {
+        lbm_uint longest = lbm_memory_longest_free();
+        if (n > longest) n = longest;
+      }
+      lbm_uint *data = n > used ? (lbm_uint*)lbm_malloc(n * sizeof(lbm_uint)) : NULL;
+      if (data) {
+        memcpy(data, arr->data, used * sizeof(lbm_uint));
+        lbm_memory_free((lbm_uint*)arr->data);
+        arr->data = data;
+        words = n;
+      }
+    }
+  }
+  // This is an MERROR because there is a literal array in the code that does
+  // not fit in the free memory. The programmer should be informed that
+  // her program uses too much memory.
+  if (words <= used) {
+    ERROR_CTX(ENC_SYM_MERROR);
+  }
+
+  // The rest is 0, symbol NIL, which is safe for the GC to inspect.
+  memset((lbm_uint*)arr->data + used, 0, (words - used) * sizeof(lbm_uint));
+  arr->size = words * sizeof(lbm_uint);
+}
+
 static void cont_read_start_bytearray(eval_context_t *ctx) {
   lbm_char_channel_t *str = lbm_dec_channel(ctx->reader_stream);
   if (str == NULL || str->state == NULL) {
@@ -4774,44 +4842,11 @@ static void cont_read_start_bytearray(eval_context_t *ctx) {
     ctx->r = array;
     ctx->app_cont = true;
   } else if (lbm_is_number(ctx->r)) {
-#ifdef LBM_ALWAYS_GC
-    gc();
-#endif
-    lbm_uint num_free = lbm_memory_longest_free();
-    lbm_uint initial_size = (lbm_uint)((float)num_free * 0.9);
-    if (initial_size == 0) {
-      gc();
-      num_free = lbm_memory_longest_free();
-      initial_size = (lbm_uint)((float)num_free * 0.9);
-      if (initial_size == 0) {
-        lbm_channel_reader_close(str);
-        ERROR_CTX(ENC_SYM_MERROR);
-      }
-    }
-    lbm_value array;
-    // lbm_memory should not be large enough
-    // for this to overflow a 32bit number.
-    initial_size = sizeof(lbm_uint) * initial_size;
-
-    // Keep in mind that this allocation can fail for both
-    // lbm_memory and heap reasons.
-    if (!lbm_heap_allocate_array(&array, initial_size)) {
-      gc();
-      if (!lbm_heap_allocate_array(&array, initial_size)) {
-        lbm_set_error_reason((char*)lbm_error_str_read_no_mem);
-        lbm_channel_reader_close(str);
-        ERROR_CTX(ENC_SYM_FATAL_ERROR);
-        // NOTE: If array is not created evaluation ends here.
-        // Static analysis seems unaware.
-      }
-    }
-
-
-    lbm_value *rptr = stack_reserve(ctx, 4);
+    lbm_value array = read_array_start(str, true);
+    lbm_value *rptr = stack_reserve(ctx, 3);
     rptr[0] = array;
-    rptr[1] = lbm_enc_u(initial_size);
-    rptr[2] = lbm_enc_u(0);
-    rptr[3] = READ_APPEND_BYTEARRAY;
+    rptr[1] = lbm_enc_u(0);
+    rptr[2] = READ_APPEND_BYTEARRAY;
     ctx->app_cont = true;
   } else {
     lbm_channel_reader_close(str);
@@ -4820,27 +4855,19 @@ static void cont_read_start_bytearray(eval_context_t *ctx) {
 }
 
 static void cont_read_append_bytearray(eval_context_t *ctx) {
-  lbm_uint *sptr = get_stack_ptr(ctx, 3);
+  lbm_uint *sptr = get_stack_ptr(ctx, 2);
 
   lbm_value array  = sptr[0];
-  lbm_value size   = lbm_dec_u(sptr[1]);
-  lbm_value ix     = lbm_dec_u(sptr[2]);
-
-  // This is an MERROR because if this comparison
-  // is true, there is a literal byte array in the code
-  // and it did not fit into the array we are reading into,
-  // which is 90% of free memory.
-  if (ix >= size) {
-    ERROR_CTX(ENC_SYM_MERROR);
-  }
+  lbm_uint ix      = lbm_dec_u(sptr[1]);
 
   // if sptr[0] is not an array something is very very wrong.
   // Not robust against a garbage on stack. But how would garbage get onto stack?
   lbm_array_header_t *arr = assume_array(array);
   if (lbm_is_number(ctx->r)) {
+    if (ix >= arr->size) read_array_grow(arr);
     ((uint8_t*)arr->data)[ix] = (uint8_t)lbm_dec_as_u32(ctx->r);
 
-    sptr[2] = lbm_enc_u(ix + 1);
+    sptr[1] = lbm_enc_u(ix + 1);
     lbm_value *rptr = stack_reserve(ctx, 2);
     rptr[0] = READ_APPEND_BYTEARRAY;
     rptr[1] = READ_NEXT_TOKEN;
@@ -4853,7 +4880,7 @@ static void cont_read_append_bytearray(eval_context_t *ctx) {
     }
     lbm_memory_shrink((lbm_uint*)arr->data, array_size);
     arr->size = ix;
-    stack_drop(ctx, 3);
+    stack_drop(ctx, 2);
     ctx->r = array;
     ctx->app_cont = true;
   } else {
@@ -4884,77 +4911,36 @@ static void cont_read_start_array(eval_context_t *ctx) {
     ctx->r = array;
     ctx->app_cont = true;
   } else {
-#ifdef LBM_ALWAYS_GC
-    gc();
-#endif
-    lbm_uint num = ((lbm_uint)((float)lbm_memory_longest_free() * 0.9) / sizeof(lbm_uint)) ;
-    lbm_uint initial_size = (lbm_uint)num;
-    if (initial_size == 0) {
-      gc();
-      num = ((lbm_uint)((float)lbm_memory_longest_free() * 0.9) / sizeof(lbm_uint)) ;
-      initial_size = (lbm_uint)num;
-      if (initial_size == 0) {
-        lbm_channel_reader_close(str);
-        ERROR_CTX(ENC_SYM_MERROR);
-      }
-    }
-    lbm_value array;
-    // lbm_memory should not be large enough
-    // for this to overflow a 32bit number.
-    initial_size = sizeof(lbm_uint) * initial_size;
-
-    if (!lbm_heap_allocate_lisp_array(&array, initial_size)) {
-      gc();
-      if (!lbm_heap_allocate_lisp_array(&array, initial_size)) {
-        lbm_set_error_reason((char*)lbm_error_str_read_no_mem);
-        lbm_channel_reader_close(str);
-        ERROR_CTX(ENC_SYM_FATAL_ERROR);
-      }
-    }
-
-    lbm_value *rptr = stack_reserve(ctx, 4);
+    lbm_value array = read_array_start(str, false);
+    lbm_value *rptr = stack_reserve(ctx, 3);
     rptr[0] = array;
-    rptr[1] = lbm_enc_u(initial_size);
-    rptr[2] = lbm_enc_u(0);
-    rptr[3] = READ_APPEND_ARRAY;
+    rptr[1] = lbm_enc_u(0);
+    rptr[2] = READ_APPEND_ARRAY;
     ctx->app_cont = true;
   }
 }
 
 static void cont_read_append_array(eval_context_t *ctx) {
-  lbm_uint *sptr = get_stack_ptr(ctx, 3);
+  lbm_uint *sptr = get_stack_ptr(ctx, 2);
 
   lbm_value array  = sptr[0];
-  lbm_value size   = lbm_dec_as_u32(sptr[1]);
-  lbm_value ix     = lbm_dec_as_u32(sptr[2]);
-
-  // This is a MERROR because if this comparison is true
-  // it means that a literal lisp aray is requireing more that
-  // 90% of currently free memory. The programmer should
-  // be informed that her program uses too much memory.
-  if (ix >= (size / sizeof(lbm_uint))) {
-    ERROR_CTX(ENC_SYM_MERROR);
-  }
+  lbm_uint ix      = lbm_dec_u(sptr[1]);
 
   // if sptr[0] is not an array something is very very wrong.
   // Not robust against a garbage on stack. But how would garbage get onto stack?
   lbm_array_header_t *arr = assume_array(array);
   if (lbm_is_symbol(ctx->r) && ctx->r == ENC_SYM_CLOSEARRAY) {
-    lbm_uint array_size = ix;
-
-    if (ix % sizeof(lbm_uint) != 0) {
-      array_size = array_size + 1;
-    }
-    lbm_memory_shrink((lbm_uint*)arr->data, array_size);
+    lbm_memory_shrink((lbm_uint*)arr->data, ix);
     // Ix is small and ix * sizeof(lbm_uint) will not overflow.
     arr->size = ix * sizeof(lbm_uint);
-    stack_drop(ctx, 3);
+    stack_drop(ctx, 2);
     ctx->r = array;
     ctx->app_cont = true;
   } else {
+    if (ix >= arr->size / sizeof(lbm_uint)) read_array_grow(arr);
     ((lbm_uint*)arr->data)[ix] = ctx->r;
 
-    sptr[2] = lbm_enc_u(ix + 1);
+    sptr[1] = lbm_enc_u(ix + 1);
     lbm_value *rptr = stack_reserve(ctx, 2);
     rptr[0] = READ_APPEND_ARRAY;
     rptr[1] = READ_NEXT_TOKEN;

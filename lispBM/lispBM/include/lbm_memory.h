@@ -230,6 +230,12 @@ void lbm_free(void *ptr);
  * \return true on success and false on failure.
  */
 bool lbm_memory_shrink(lbm_uint *ptr, lbm_uint n);
+/** Expand an allocated array into the free memory right after it, without moving it.
+ * \param ptr Pointer to array to expand
+ * \param n Wanted size of array in words
+ * \return Size of array in words afterwards, less than n if there was not enough room, 0 on failure.
+ */
+lbm_uint lbm_memory_expand(lbm_uint *ptr, lbm_uint n);
 
 /** Check if a pointer points into the lbm_memory
  *
