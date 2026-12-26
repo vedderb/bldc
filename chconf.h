@@ -430,6 +430,10 @@
   tp->motor_selected = 1; \
 }
 
+#if !defined(__ASSEMBLER__) && defined(USE_LISPBM)
+extern volatile bool lispif_lib_reap_pending;
+#endif
+
 /**
  * @brief   Threads finalization hook.
  * @details User finalization code added to the @p chThdExit() API.
@@ -438,9 +442,15 @@
  * @note    It is also invoked when the threads simply return in order to
  *          terminate.
  */
+#ifdef USE_LISPBM
+#define CH_CFG_THREAD_EXIT_HOOK(tp) {                                       \
+  __atomic_store_n(&lispif_lib_reap_pending, true, __ATOMIC_RELAXED);       \
+}
+#else
 #define CH_CFG_THREAD_EXIT_HOOK(tp) {                                       \
   /* Add threads finalization code here.*/                                  \
 }
+#endif
 
 /**
  * @brief   Context switch hook.

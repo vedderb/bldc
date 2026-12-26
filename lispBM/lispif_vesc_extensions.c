@@ -6112,6 +6112,10 @@ static THD_FUNCTION(event_thread, arg) {
 		}
 		chMtxUnlock(&rmsg_mutex);
 
+		if (__atomic_load_n(&lispif_lib_reap_pending, __ATOMIC_RELAXED)) {
+			lispif_reap_lib_threads();
+		}
+
 		chThdSleepMilliseconds(1);
 	}
 }
