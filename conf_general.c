@@ -132,8 +132,9 @@ __attribute__((section(".text2"))) void conf_general_init(void) {
 			data_addr[2 * i] = (var >> 8) & 0xFF;
 			data_addr[2 * i + 1] = var & 0xFF;
 		} else {
-			// Older firmware has stored less. Keep that, and the temperature estimate starts at zero.
-			is_ok = 2 * i > offsetof(backup_data, temp_est);
+			// Older firmware has stored less. Keep that, and what is learned of the battery and the motor
+			// starts at zero.
+			is_ok = 2 * i > offsetof(backup_data, battery);
 			break;
 		}
 	}
@@ -169,7 +170,8 @@ __attribute__((section(".text2"))) void conf_general_init(void) {
 			backup_tmp.can_id = HW_DEFAULT_ID;
 		}
 
-		// This has a check of its own
+		// These have checks of their own
+		memcpy((void*)&backup_tmp.battery, (void*)&g_backup.battery, sizeof(g_backup.battery));
 		memcpy((void*)backup_tmp.temp_est, (void*)g_backup.temp_est, sizeof(g_backup.temp_est));
 	}
 

@@ -1,4 +1,5 @@
 CSRC += \
+	motor/battery.c \
 	motor/foc_math.c \
 	motor/foc_1dof.c \
 	motor/foc_temp.c \

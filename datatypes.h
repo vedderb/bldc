@@ -1451,6 +1451,16 @@ typedef struct __attribute__((packed)) {
 	uint16_t check;
 } backup_temp_t;
 
+// What is learned of the battery, see battery.c. It is only valid when the check fits it and the battery settings.
+#define BATTERY_BANDS	8
+typedef struct __attribute__((packed)) {
+	int8_t x[BATTERY_BANDS + 1]; // Charge of each voltage band and the resistance, logarithms
+	uint8_t sigma[BATTERY_BANDS + 1]; // How sure each band is, and what they have in common
+	uint16_t q; // Charge left, over all
+	uint16_t full; // Voltage at rest that is shown as full, mV
+	uint16_t check;
+} backup_battery_t;
+
 typedef struct __attribute__((packed)) {
 	uint32_t odometer_init_flag;
 	uint64_t odometer; // Meters
@@ -1471,6 +1481,9 @@ typedef struct __attribute__((packed)) {
 	uint32_t can_init_flag;
 	uint8_t can_baud;
 	uint8_t can_id;
+
+	// Battery
+	backup_battery_t battery;
 
 	// Temperature estimate of each motor
 	backup_temp_t temp_est[2]; // The second one is only stored with two motors
