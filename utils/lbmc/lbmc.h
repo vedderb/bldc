@@ -190,8 +190,11 @@ lbmc_reason_t lbmc_compile_thread(const lbmc_ast_api_t *ast, void *fe,
 
 /* LispBM number literal syntax: [-]digits[.digits][suffix], 0x hex,
  * suffixes b i u i32 u32 i64 u64 f32 f64. Shared by front ends so that
- * they classify literals exactly like the LispBM reader. */
-bool lbmc_parse_number(const char *s, size_t len, lbmc_number_t *out);
+ * they classify literals exactly like the LispBM reader. Returns the
+ * length of the number at the start of s, which the reader ends there
+ * even when more of the token follows, or 0 when s does not start with
+ * one or the reader would give a read error. */
+size_t lbmc_parse_number(const char *s, size_t len, lbmc_number_t *out);
 
 /* Disassemble a code bytearray (header + instructions) into buf.
  * Returns the number of characters written (excluding the 0). */
