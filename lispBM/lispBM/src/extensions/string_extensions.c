@@ -593,13 +593,18 @@ static lbm_value ext_str_replicate(lbm_value *args, lbm_uint argn) {
 
   if (lbm_is_number(args[0]) &&
       lbm_is_number(args[1])) {
-    uint32_t len = lbm_dec_as_u32(args[0]);
+    int32_t len = lbm_dec_as_i32(args[0]);
     uint8_t c = lbm_dec_as_char(args[1]);
 
+    if (len < 0) {
+      lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
+      return ENC_SYM_EERROR;
+    }
+
     lbm_value lbm_res;
-    if (lbm_create_array(&lbm_res, len + 1)) {
+    if (lbm_create_array(&lbm_res, (lbm_uint)len + 1)) {
       lbm_array_header_t *arr = (lbm_array_header_t*)lbm_car(lbm_res);
-      for (unsigned int i = 0;i < len;i++) {
+      for (int32_t i = 0;i < len;i++) {
         ((char*)(arr->data))[i] = (char)c;
       }
       ((char*)(arr->data))[len] = '\0';

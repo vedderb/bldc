@@ -379,7 +379,7 @@ void lbm_set_eval_time_quota(uint32_t quota) {
 static volatile uint32_t eval_steps_refill = EVAL_STEPS_QUOTA;
 static uint32_t eval_steps_quota = EVAL_STEPS_QUOTA;
 void lbm_set_eval_step_quota(uint32_t quota) {
-  eval_steps_refill = quota;
+  eval_steps_refill = quota ? quota : 1;
 }
 #endif
 
@@ -6409,9 +6409,7 @@ void lbm_run_eval(void){
       // switched.
       uint32_t unsigned_difference = lbm_timestamp() - eval_current_quota;
       bool is_negative = unsigned_difference & (1u << 31);
-      if (is_negative && ctx_running) {
-        evaluation_step();
-      } else {
+      if (!is_negative || !ctx_running) {
         if (eval_cps_state_changed) break;
         if (!is_atomic) {
           if (gc_requested) {
@@ -6443,7 +6441,11 @@ void lbm_run_eval(void){
         // logic could potentially overflow the timestamp and create a situation
         // where the scheduled task has a humongous quota!
         eval_current_quota = lbm_timestamp() + eval_time_refill;
+        if (!ctx_running) continue;
       }
+      // The first step after a switch does not look at the quota, so that all
+      // contexts make progress with a quota of 0 or above 2^31.
+      evaluation_step();
 #else
       if (eval_steps_quota && ctx_running) {
         eval_steps_quota--;
