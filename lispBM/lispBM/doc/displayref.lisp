@@ -428,7 +428,7 @@
   (ref-entry "img-text"
              (list
               (para (list "Draw text into an image."
-                          "The form of an `img-text` expression is `(img-text image x1 y1 fg bg font)`."
+                          "The form of an `img-text` expression is `(img-text image x1 y1 fg bg font text)`."
                           ))
               (para (list "|Arg || \n"
                           "|----|----|\n"
@@ -437,6 +437,7 @@
                           "`fg bg` | Foreground and Background color.\n"
                           "`font` | font to use. This should be a bin type font as created by for example VESC Tool."
                           "The font file can be `imported` or loaded depending on platform\n"
+                          "`text` | The text to draw, as a string.\n"
                           ))
               (code-png-str 'my-img '(0x00 0xffffff)
                             '("(img-text my-img 40 40 1 0 font \"LispBM\")"
