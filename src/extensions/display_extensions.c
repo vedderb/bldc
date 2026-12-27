@@ -328,6 +328,7 @@ static int parse_text_attr(lbm_value v, float *mag, int *spacing, int *align, in
     if (!lbm_is_number(val)) return -1;
     float m = lbm_dec_as_float(val);
     if (m < 0.1f) m = 0.1f;
+    if (m > MAX_WIDTH) m = MAX_WIDTH; // One pixel of a letter fills any image
     *mag = m;
     return 1;
   }
@@ -897,27 +898,24 @@ static lbm_value ext_getpixel(lbm_value *args, lbm_uint argn) {
 }
 
 // Numbers from LispBM can be huge when they are calculated wrong, and then drawing
-// takes very long or overflows. No image is as large as these limits. They are
-// used in many places, and take much more flash when they are inlined.
-#define DEC_NOINLINE __attribute__((noinline))
-
-static int limit(int value, int max) {
-  return value > max ? max : value < -max ? -max : value;
+// takes very long or overflows. No image is as large as these limits.
+static int limit(int64_t value, int max) {
+  return value > max ? max : value < -max ? -max : (int)value;
 }
 
-static DEC_NOINLINE int dec_int(lbm_value val) {
+// These take much more flash when they are inlined.
+static __attribute__((noinline)) int dec_int(lbm_value val) {
   return limit(lbm_dec_as_i32(val), 65535);
 }
 
-// Also for the thickness, as thick lines are made of circles
-static DEC_NOINLINE int dec_radius(lbm_value val) {
+// Also for the thickness, as thick lines are made of circles.
+static __attribute__((noinline)) int dec_radius(lbm_value val) {
   return limit(lbm_dec_as_i32(val), 23169); // (2 * radius)^2 fits in an int
 }
 
-static DEC_NOINLINE float dec_angle(lbm_value val) {
-  float angle = lbm_dec_as_float(val);
-  if (fabsf(angle) > 1.0e6f) angle = fmodf(angle, 360.0f);
-  return isfinite(angle) ? angle : 0.0f;
+// Limits the right or bottom edge, as a large rectangle can start far outside.
+static __attribute__((noinline)) int dec_size(lbm_value pos, lbm_value size) {
+  return limit((int64_t)lbm_dec_as_i32(pos) + lbm_dec_as_i32(size), 65535) - dec_int(pos);
 }
 
 // lisp args: img x1 y1 x2 y2 color opt-attr1 ... opt-attrN
@@ -934,8 +932,8 @@ static lbm_value ext_line(lbm_value *args, lbm_uint argn) {
        dec_int(arg_dec.args[2]),
        dec_int(arg_dec.args[3]),
        dec_radius(arg_dec.attr_thickness.args[0]),
-       lbm_dec_as_i32(arg_dec.attr_dotted.args[0]),
-       lbm_dec_as_i32(arg_dec.attr_dotted.args[1]),
+       dec_int(arg_dec.attr_dotted.args[0]),
+       dec_int(arg_dec.attr_dotted.args[1]),
        lbm_dec_as_u32(arg_dec.args[4]));
 
   return ENC_SYM_TRUE;
@@ -951,8 +949,8 @@ static arc_params_t make_arc_params(const img_args_t *a, bool rounded, bool sect
     .filled     = a->attr_filled.is_valid,
     .sector     = sector,
     .segment    = segment,
-    .dot1       = lbm_dec_as_i32(a->attr_dotted.args[0]),
-    .dot2       = lbm_dec_as_i32(a->attr_dotted.args[1]),
+    .dot1       = dec_int(a->attr_dotted.args[0]),
+    .dot2       = dec_int(a->attr_dotted.args[1]),
     .resolution = dec_int(a->attr_resolution.args[0]),
     .color      = lbm_dec_as_u32(color_arg),
   };
@@ -1008,8 +1006,8 @@ static lbm_value ext_arc(lbm_value *args, lbm_uint argn) {
       dec_int(arg_dec.args[0]),
       dec_int(arg_dec.args[1]),
       dec_radius(arg_dec.args[2]),
-      dec_angle(arg_dec.args[3]),
-      dec_angle(arg_dec.args[4]),
+      lbm_dec_as_float(arg_dec.args[3]),
+      lbm_dec_as_float(arg_dec.args[4]),
       &p);
 
   return ENC_SYM_TRUE;
@@ -1028,8 +1026,8 @@ static lbm_value ext_circle_sector(lbm_value *args, lbm_uint argn) {
       dec_int(arg_dec.args[0]),
       dec_int(arg_dec.args[1]),
       dec_radius(arg_dec.args[2]),
-      dec_angle(arg_dec.args[3]),
-      dec_angle(arg_dec.args[4]),
+      lbm_dec_as_float(arg_dec.args[3]),
+      lbm_dec_as_float(arg_dec.args[4]),
       &p);
 
   return ENC_SYM_TRUE;
@@ -1048,8 +1046,8 @@ static lbm_value ext_circle_segment(lbm_value *args, lbm_uint argn) {
       dec_int(arg_dec.args[0]),
       dec_int(arg_dec.args[1]),
       dec_radius(arg_dec.args[2]),
-      dec_angle(arg_dec.args[3]),
-      dec_angle(arg_dec.args[4]),
+      lbm_dec_as_float(arg_dec.args[3]),
+      lbm_dec_as_float(arg_dec.args[4]),
       &p);
 
 
@@ -1067,13 +1065,13 @@ static lbm_value ext_rectangle(lbm_value *args, lbm_uint argn) {
   image_buffer_t *img = &arg_dec.img;
   int x = dec_int(arg_dec.args[0]);
   int y = dec_int(arg_dec.args[1]);
-  int width = dec_int(arg_dec.args[2]);
-  int height = dec_int(arg_dec.args[3]);
+  int width = dec_size(arg_dec.args[0], arg_dec.args[2]);
+  int height = dec_size(arg_dec.args[1], arg_dec.args[3]);
   int rad = dec_radius(arg_dec.attr_rounded.args[0]);
   int thickness = dec_radius(arg_dec.attr_thickness.args[0]);
   uint32_t color = lbm_dec_as_u32(arg_dec.args[4]);
-  int dot1 = lbm_dec_as_i32(arg_dec.attr_dotted.args[0]);
-  int dot2 = lbm_dec_as_i32(arg_dec.attr_dotted.args[1]);
+  int dot1 = dec_int(arg_dec.attr_dotted.args[0]);
+  int dot2 = dec_int(arg_dec.attr_dotted.args[1]);
   int resolution = dec_int(arg_dec.attr_resolution.args[0]);
 
   if (arg_dec.attr_rounded.is_valid) {
@@ -1111,8 +1109,8 @@ static lbm_value ext_triangle(lbm_value *args, lbm_uint argn) {
   int x2 = dec_int(arg_dec.args[4]);
   int y2 = dec_int(arg_dec.args[5]);
   int thickness = dec_radius(arg_dec.attr_thickness.args[0]);
-  int dot1 = lbm_dec_as_i32(arg_dec.attr_dotted.args[0]);
-  int dot2 = lbm_dec_as_i32(arg_dec.attr_dotted.args[1]);
+  int dot1 = dec_int(arg_dec.attr_dotted.args[0]);
+  int dot2 = dec_int(arg_dec.attr_dotted.args[1]);
   uint32_t color = lbm_dec_as_u32(arg_dec.args[6]);
 
   if (arg_dec.attr_filled.is_valid) {
