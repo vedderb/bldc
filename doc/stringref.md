@@ -805,7 +805,7 @@ When `delimiter` is an integer, the input is split into chunks of that many char
 
 ### str-replicate
 
-`str-replicate` creates a string by repeating a character. The form is `(str-replicate n char)` where `n` is the number of characters and `char` is the character as a byte value. Returns a new string of length `n`. 
+`str-replicate` creates a string by repeating a character. The form is `(str-replicate n char)` where `n` is the number of characters and `char` is the character as a byte value. Returns a new string of length `n`. A negative `n` gives an eval_error. 
 
 <table>
 <tr>

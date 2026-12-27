@@ -265,7 +265,7 @@ static const uint8_t indexed4_shift[4] = {0, 2, 4, 6};
 static const uint8_t indexed16_mask[2] = {0x0F, 0xF0};
 static const uint8_t indexed16_shift[2] = {0, 4};
 
-static inline void putpixel_indexed2(uint8_t *data, uint16_t w, uint32_t x, uint32_t y, uint32_t c) {
+static inline void putpixel_indexed2(uint8_t *data, uint32_t w, uint32_t x, uint32_t y, uint32_t c) {
   uint32_t pos = y * (uint32_t)w + x;
   uint32_t byte = pos >> 3;
   uint32_t bit  = 7 - (pos & 0x7);
@@ -276,7 +276,7 @@ static inline void putpixel_indexed2(uint8_t *data, uint16_t w, uint32_t x, uint
   }
 }
 
-static inline void putpixel_indexed4(uint8_t *data, uint16_t w, uint32_t x, uint32_t y, uint32_t c) {
+static inline void putpixel_indexed4(uint8_t *data, uint32_t w, uint32_t x, uint32_t y, uint32_t c) {
   uint32_t pos = y * (uint32_t)w + x;
   uint32_t byte = pos >> 2;
   uint32_t ix  = 3 - (pos & 0x3);
@@ -284,7 +284,7 @@ static inline void putpixel_indexed4(uint8_t *data, uint16_t w, uint32_t x, uint
   data[byte] = (uint8_t)((uint8_t)(data[byte] & ~indexed4_mask[ix]) | (uint8_t)(c << indexed4_shift[ix]));
 }
 
-static inline void putpixel_indexed16(uint8_t *data, uint16_t w, uint32_t x, uint32_t y, uint32_t c) {
+static inline void putpixel_indexed16(uint8_t *data, uint32_t w, uint32_t x, uint32_t y, uint32_t c) {
   uint32_t pos = y * (uint32_t)w + x;
   uint32_t byte = pos >> 1;
   uint32_t ix  = 1 - (pos & 0x1);
@@ -292,19 +292,19 @@ static inline void putpixel_indexed16(uint8_t *data, uint16_t w, uint32_t x, uin
   data[byte] = (uint8_t)((uint8_t)(data[byte] & ~indexed16_mask[ix]) | (uint8_t)(c << indexed16_shift[ix]));
 }
 
-static inline void putpixel_rgb332(uint8_t *data, uint16_t w, uint32_t x, uint32_t y, uint32_t c) {
+static inline void putpixel_rgb332(uint8_t *data, uint32_t w, uint32_t x, uint32_t y, uint32_t c) {
   uint32_t pos = y * (uint32_t)w + x;
   data[pos] = rgb888to332(c);
 }
 
-static inline void putpixel_rgb565(uint8_t *data, uint16_t w, uint32_t x, uint32_t y, uint32_t c) {
+static inline void putpixel_rgb565(uint8_t *data, uint32_t w, uint32_t x, uint32_t y, uint32_t c) {
   uint32_t pos = y * ((uint32_t)w << 1) + (x << 1);
   uint16_t color = rgb888to565(c);
   data[pos] = (uint8_t)(color >> 8);
   data[pos+1] = (uint8_t)color;
 }
 
-static inline void putpixel_rgb888(uint8_t *data, uint16_t w, uint32_t x, uint32_t y, uint32_t c) {
+static inline void putpixel_rgb888(uint8_t *data, uint32_t w, uint32_t x, uint32_t y, uint32_t c) {
   uint32_t pos = y * ((uint32_t)w * 3) + (x * 3);
   data[pos] = (uint8_t)(c>>16);
   data[pos+1] = (uint8_t)(c>>8);
@@ -312,10 +312,10 @@ static inline void putpixel_rgb888(uint8_t *data, uint16_t w, uint32_t x, uint32
 }
 
 void putpixel(image_buffer_t* img, int x_i, int y_i, uint32_t c) {
-  uint16_t w = img->width;
-  uint16_t h = img->height;
-  uint16_t x = (uint16_t)x_i; // negative numbers become really large.
-  uint16_t y = (uint16_t)y_i;
+  uint32_t w = img->width;
+  uint32_t h = img->height;
+  uint32_t x = (uint32_t)x_i; // negative numbers become really large.
+  uint32_t y = (uint32_t)y_i;
 
   if (x < w && y < h) {
     uint8_t *data = img->data;
@@ -560,15 +560,20 @@ static void v_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
   }
 }
 #else
+// Only goes through what is in the image, so that large shapes do not take long
 static void h_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
-  for (int i = 0; i < len; i ++) {
-    putpixel(img, x+i, y, c);
+  if ((uint32_t)y >= img->height) return;
+  int end = MIN(x + len, img->width);
+  for (x = MAX(x, 0); x < end; x ++) {
+    putpixel(img, x, y, c);
   }
 }
 
 static void v_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
-  for (int i = 0; i < len; i ++) {
-    putpixel(img, x, y+i, c);
+  if ((uint32_t)x >= img->width) return;
+  int end = MIN(y + len, img->height);
+  for (y = MAX(y, 0); y < end; y ++) {
+    putpixel(img, x, y, c);
   }
 }
 #endif // USE_EFFICIENT_HLINE_VLINE
@@ -576,12 +581,22 @@ static void v_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
 ////////////////////////////////////////////////////////////
 //  LINES
 
+// True when a filled circle covers the whole image, so that the rest of a thick
+// line has nothing to add.
+static bool circle_covers(image_buffer_t *img, int x, int y, int radius) {
+  int dx = MAX(x, img->width - x);
+  int dy = MAX(y, img->height - y);
+  return radius > 4 && dx < radius && dy < radius && dx * dx + dy * dy < radius * radius;
+}
+
 // Thickness extends outwards and inwards from the given line equally, resulting
 // in double the total thickness.
 // TODO: This should be more efficient
 // http://homepages.enterprise.net/murphy/thickline/index.html
 // https://github.com/ArminJo/STMF3-Discovery-Demos/blob/master/lib/BlueDisplay/LocalGUI/ThickLine.hpp
 void tinygfx_line(image_buffer_t *img, int x0, int y0, int x1, int y1, int thickness, int dot1, int dot2, uint32_t c) {
+  thickness = MIN(thickness, 2048); // Each point is a filled circle, which takes long
+
   int dx = abs(x1 - x0);
   int sx = x0 < x1 ? 1 : -1;
   int dy = -abs(y1 - y0);
@@ -599,6 +614,7 @@ void tinygfx_line(image_buffer_t *img, int x0, int y0, int x1, int y1, int thick
       if (dotcnt <= dot1) {
         if (thickness > 1) {
           tinygfx_fill_circle(img, x0, y0, thickness, c);
+          if (circle_covers(img, x0, y0, thickness)) thickness = 1;
         } else {
           putpixel(img, x0, y0, c);
         }
@@ -637,6 +653,7 @@ void tinygfx_line(image_buffer_t *img, int x0, int y0, int x1, int y1, int thick
     while (true) {
       if (thickness > 1) {
         tinygfx_fill_circle(img, x0, y0, thickness, c);
+        if (circle_covers(img, x0, y0, thickness)) return;
       } else {
         putpixel(img, x0, y0, c);
       }
@@ -801,6 +818,9 @@ static void circle_row_draw(image_buffer_t *img, int c_x, int c_y, uint32_t colo
 // Filled disk, boundary-cursor version of fill_circle's radius>4 case: a
 // single boundary (no inner ring), always full_circle=true (no angle clip).
 static void fill_circle_scan(image_buffer_t *img, int c_x, int c_y, int radius, uint32_t color) {
+  if (c_x + radius <= 0 || c_x - radius >= img->width ||
+      c_y + radius <= 0 || c_y - radius >= img->height) return;
+
   int radius_dbl_sq = radius * radius * 4;
   int xo = -radius;
   for (int y0 = 0; y0 < radius; y0++) {
@@ -857,31 +877,27 @@ void tinygfx_fill_circle(image_buffer_t *img, int x, int y, int radius, uint32_t
     break;
 
   case 2:
-    h_line(img, x - 1, y - 2, 2, color);
-    h_line(img, x - 2, y - 1, 4, color);
-    h_line(img, x - 2, y, 4, color);
-    h_line(img, x - 1, y + 1, 2, color);
+    for (int i = -1; i < 1; i++) {
+      putpixel(img, x + i, y - 2, color);
+      putpixel(img, x + i, y + 1, color);
+    }
+    for (int i = -2; i < 2; i++) {
+      putpixel(img, x + i, y - 1, color);
+      putpixel(img, x + i, y, color);
+    }
     break;
 
   case 3:
-    h_line(img, x - 2, y - 3, 4, color);
-    h_line(img, x - 3, y - 2, 6, color);
-    h_line(img, x - 3, y - 1, 6, color);
-    h_line(img, x - 3, y, 6, color);
-    h_line(img, x - 3, y + 1, 6, color);
-    h_line(img, x - 2, y + 2, 4, color);
+  case 4: {
+    // Half the length of the rows, from the middle and out
+    static const uint8_t half[2][4] = {{3, 3, 2}, {4, 4, 3, 2}};
+    for (int i = 0; i < radius; i++) {
+      int len = half[radius - 3][i];
+      h_line(img, x - len, y + i, 2 * len, color);
+      h_line(img, x - len, y - 1 - i, 2 * len, color);
+    }
     break;
-
-  case 4:
-    h_line(img, x - 2, y - 4, 4, color);
-    h_line(img, x - 3, y - 3, 6, color);
-    h_line(img, x - 4, y - 2, 8, color);
-    h_line(img, x - 4, y - 1, 8, color);
-    h_line(img, x - 4, y, 8, color);
-    h_line(img, x - 4, y + 1, 8, color);
-    h_line(img, x - 3, y + 2, 6, color);
-    h_line(img, x - 2, y + 3, 4, color);
-    break;
+  }
 
   default:
     fill_circle_scan(img, x, y, radius, color);
