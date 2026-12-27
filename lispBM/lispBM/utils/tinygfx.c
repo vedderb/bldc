@@ -359,7 +359,7 @@ uint32_t getpixel(image_buffer_t* img, int x_i, int y_i) {
   uint16_t x = (uint16_t)x_i;
   uint16_t y = (uint16_t)y_i;
 
-  if (x < w && y < h) {
+  if ((uint32_t)x_i < w && (uint32_t)y_i < h) {
     color_format_t fmt = img->fmt;
     uint8_t *data = img->data;
     switch(fmt) {
@@ -560,8 +560,10 @@ static void v_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
   }
 }
 #else
-// Only goes through what is in the image, so that large shapes do not take long
-static void h_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
+// These only go through what is in the image, as shapes can be much larger than that.
+// One copy of each with putpixel inlined is faster and takes much less flash than
+// inlining them everywhere.
+static __attribute__((noinline, flatten)) void h_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
   if ((uint32_t)y >= img->height) return;
   int end = MIN(x + len, img->width);
   for (x = MAX(x, 0); x < end; x ++) {
@@ -569,7 +571,7 @@ static void h_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
   }
 }
 
-static void v_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
+static __attribute__((noinline, flatten)) void v_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
   if ((uint32_t)x >= img->width) return;
   int end = MIN(y + len, img->height);
   for (y = MAX(y, 0); y < end; y ++) {
@@ -581,12 +583,12 @@ static void v_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
 ////////////////////////////////////////////////////////////
 //  LINES
 
-// True when a filled circle covers the whole image, so that the rest of a thick
-// line has nothing to add.
+// True when a filled circle covers the whole image, so that the rest of a thick line
+// has nothing to add. The squares do not overflow, as dx and dy are below the radius.
 static bool circle_covers(image_buffer_t *img, int x, int y, int radius) {
   int dx = MAX(x, img->width - x);
   int dy = MAX(y, img->height - y);
-  return radius > 4 && dx < radius && dy < radius && dx * dx + dy * dy < radius * radius;
+  return dx < radius && dy < radius && dx * dx + dy * dy < radius * radius;
 }
 
 // Thickness extends outwards and inwards from the given line equally, resulting
@@ -595,7 +597,8 @@ static bool circle_covers(image_buffer_t *img, int x, int y, int radius) {
 // http://homepages.enterprise.net/murphy/thickline/index.html
 // https://github.com/ArminJo/STMF3-Discovery-Demos/blob/master/lib/BlueDisplay/LocalGUI/ThickLine.hpp
 void tinygfx_line(image_buffer_t *img, int x0, int y0, int x1, int y1, int thickness, int dot1, int dot2, uint32_t c) {
-  thickness = MIN(thickness, 2048); // Each point is a filled circle, which takes long
+  // Each point is a filled circle, which takes very long with a huge thickness.
+  thickness = MIN(thickness, 2048);
 
   int dx = abs(x1 - x0);
   int sx = x0 < x1 ? 1 : -1;
@@ -614,6 +617,7 @@ void tinygfx_line(image_buffer_t *img, int x0, int y0, int x1, int y1, int thick
       if (dotcnt <= dot1) {
         if (thickness > 1) {
           tinygfx_fill_circle(img, x0, y0, thickness, c);
+          // Go on without circles, as the dots continue in the next line.
           if (circle_covers(img, x0, y0, thickness)) thickness = 1;
         } else {
           putpixel(img, x0, y0, c);
@@ -877,27 +881,31 @@ void tinygfx_fill_circle(image_buffer_t *img, int x, int y, int radius, uint32_t
     break;
 
   case 2:
-    for (int i = -1; i < 1; i++) {
-      putpixel(img, x + i, y - 2, color);
-      putpixel(img, x + i, y + 1, color);
-    }
-    for (int i = -2; i < 2; i++) {
-      putpixel(img, x + i, y - 1, color);
-      putpixel(img, x + i, y, color);
-    }
+    h_line(img, x - 1, y - 2, 2, color);
+    h_line(img, x - 2, y - 1, 4, color);
+    h_line(img, x - 2, y, 4, color);
+    h_line(img, x - 1, y + 1, 2, color);
     break;
 
   case 3:
-  case 4: {
-    // Half the length of the rows, from the middle and out
-    static const uint8_t half[2][4] = {{3, 3, 2}, {4, 4, 3, 2}};
-    for (int i = 0; i < radius; i++) {
-      int len = half[radius - 3][i];
-      h_line(img, x - len, y + i, 2 * len, color);
-      h_line(img, x - len, y - 1 - i, 2 * len, color);
-    }
+    h_line(img, x - 2, y - 3, 4, color);
+    h_line(img, x - 3, y - 2, 6, color);
+    h_line(img, x - 3, y - 1, 6, color);
+    h_line(img, x - 3, y, 6, color);
+    h_line(img, x - 3, y + 1, 6, color);
+    h_line(img, x - 2, y + 2, 4, color);
     break;
-  }
+
+  case 4:
+    h_line(img, x - 2, y - 4, 4, color);
+    h_line(img, x - 3, y - 3, 6, color);
+    h_line(img, x - 4, y - 2, 8, color);
+    h_line(img, x - 4, y - 1, 8, color);
+    h_line(img, x - 4, y, 8, color);
+    h_line(img, x - 4, y + 1, 8, color);
+    h_line(img, x - 3, y + 2, 6, color);
+    h_line(img, x - 2, y + 3, 4, color);
+    break;
 
   default:
     fill_circle_scan(img, x, y, radius, color);
@@ -1212,8 +1220,18 @@ static void arc_ring(image_buffer_t *img, int c_x, int c_y, int radius, float an
   }
 }
 
+// Angles are normalized one turn at a time, which takes very long with huge ones and
+// never ends with infinite ones.
+static float limit_angle(float angle) {
+  if (fabsf(angle) > 1.0e6f) angle = fmodf(angle, 360.0f);
+  return isfinite(angle) ? angle : 0.0f;
+}
+
 void tinygfx_arc(image_buffer_t *img, int c_x, int c_y, int radius, float angle0, float angle1,
                 const arc_params_t *p) {
+  angle0 = limit_angle(angle0);
+  angle1 = limit_angle(angle1);
+
   if (p->dot1 > 0 && !p->filled) {
     arc_params_t p2 = *p;
     p2.thickness /= 2;
@@ -1490,45 +1508,57 @@ void tinygfx_img_putc(image_buffer_t *img, int x, int y, uint32_t *colors, int n
   // Converting mag to a fixed point represenation (with 8 bits fractional).
   int mag_fp = (int)(mag * 256.0f + 0.5f);
 
-  for (int i = 0; i < w * h; i++) {
-    int x0 = i % w;
-    int y0 = i / w;
+  // The corners of the image in the coordinates of the letter, to only go through what
+  // is in the image. Magnified text can be much larger than that.
+  int ax = oc[0] * -x + oc[2] * -y;
+  int ay = oc[1] * -x + oc[3] * -y;
+  int bx = ax + oc[0] * (img->width - 1) + oc[2] * (img->height - 1);
+  int by = ay + oc[1] * (img->width - 1) + oc[3] * (img->height - 1);
+  int x_min = MIN(ax, bx), x_max = MAX(ax, bx);
+  int y_min = MIN(ay, by), y_max = MAX(ay, by);
 
-    int sx0 = (x0 * mag_fp) >> 8;
-    int sx1 = (((x0 + 1) * mag_fp) >> 8) - 1;
+  for (int y0 = 0, i = 0; y0 < h; y0++) {
     int sy0 = (y0 * mag_fp) >> 8;
     int sy1 = (((y0 + 1) * mag_fp) >> 8) - 1;
-
-    if (sx1 < sx0) sx1 = sx0;
     if (sy1 < sy0) sy1 = sy0;
+    sy0 = MAX(sy0, y_min);
+    sy1 = MIN(sy1, y_max);
 
-    uint32_t color;
-    // These conditionals should be hoisted out of this w*h loop.
-    if (bits_per_pixel == 2) {
-      if (num_colors < 4) return;
-      uint8_t byte = font_data[4 + bytes_per_char * ch + (i / 4)];
-      uint8_t bit_pos = (uint8_t)(i % pixels_per_byte);
-      uint8_t pixel_value = (byte >> (bit_pos * 2)) & 0x03;
-      color = colors[pixel_value];
-    } else {
-      if (num_colors < 1) return;
-      int32_t fg = (int32_t)colors[0];
-      int32_t bg = (num_colors > 1) ? (int32_t)colors[1] : -1;
-      uint8_t byte = font_data[4 + bytes_per_char * ch + (i / 8)];
-      uint8_t bit_pos = (uint8_t)(i % 8);
-      uint8_t bit = (uint8_t)(byte & (1 << bit_pos));
-      if (!bit && bg < 0) {
-        continue;
+    for (int x0 = 0; x0 < w; x0++, i++) {
+      int sx0 = (x0 * mag_fp) >> 8;
+      int sx1 = (((x0 + 1) * mag_fp) >> 8) - 1;
+      if (sx1 < sx0) sx1 = sx0;
+      sx0 = MAX(sx0, x_min);
+      sx1 = MIN(sx1, x_max);
+
+      uint32_t color;
+      // These conditionals should be hoisted out of this w*h loop.
+      if (bits_per_pixel == 2) {
+        if (num_colors < 4) return;
+        uint8_t byte = font_data[4 + bytes_per_char * ch + (i / 4)];
+        uint8_t bit_pos = (uint8_t)(i % pixels_per_byte);
+        uint8_t pixel_value = (byte >> (bit_pos * 2)) & 0x03;
+        color = colors[pixel_value];
+      } else {
+        if (num_colors < 1) return;
+        int32_t fg = (int32_t)colors[0];
+        int32_t bg = (num_colors > 1) ? (int32_t)colors[1] : -1;
+        uint8_t byte = font_data[4 + bytes_per_char * ch + (i / 8)];
+        uint8_t bit_pos = (uint8_t)(i % 8);
+        uint8_t bit = (uint8_t)(byte & (1 << bit_pos));
+        if (!bit && bg < 0) {
+          continue;
+        }
+        color = bit ? (uint32_t)fg : (uint32_t)bg;
       }
-      color = bit ? (uint32_t)fg : (uint32_t)bg;
-    }
 
-    for (int py = sy0; py <= sy1; py++) {
-      for (int px = sx0; px <= sx1; px++) {
-        putpixel(img,
-                 x + oc[0] * px + oc[1] * py,
-                 y + oc[2] * px + oc[3] * py,
-                 color);
+      for (int py = sy0; py <= sy1; py++) {
+        for (int px = sx0; px <= sx1; px++) {
+          putpixel(img,
+                   x + oc[0] * px + oc[1] * py,
+                   y + oc[2] * px + oc[3] * py,
+                   color);
+        }
       }
     }
   }
@@ -1875,10 +1905,11 @@ void tinygfx_blit_transform(
   int src_w = img_src->width;
   int src_h = img_src->height;
 
-  int dest_x_start = clip_x;
-  int dest_y_start = clip_y;
-  int dest_x_end = clip_x + clip_w;
-  int dest_y_end = clip_y + clip_h;
+  // The clip area can be much larger than the image.
+  int dest_x_start = MAX(clip_x, 0);
+  int dest_y_start = MAX(clip_y, 0);
+  int dest_x_end = MIN(clip_x + clip_w, img_dest->width);
+  int dest_y_end = MIN(clip_y + clip_h, img_dest->height);
 
   if (rot_angle == 0.0f && scale == 1.0f) {
     if (!tile) {
