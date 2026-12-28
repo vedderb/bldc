@@ -25,10 +25,10 @@
 // copper loss and nothing is measured. A thermal model carries the winding there, and it is most of the estimate:
 //
 //   x' = h c (1 + x) - q (x - s)
-//   s' = r q (x - s) - g (s - a) + fe sp
+//   s' = r q (x - s) - g (1 + 3 sp) (s - a) + fe sp
 //
 // The winding heats with the copper loss, and passes the heat on to the iron s. The iron also heats with the iron loss,
-// and cools to the air a. The five values belong to the motor and to how it is mounted.
+// and cools to the air a, faster in motion. The five values belong to the motor and to how it is mounted.
 //
 // An extended Kalman filter has the temperatures, the logarithms of the five values and the terms of the balance as
 // states. It starts every ride as cold as the board. The values and the terms are kept when the power is off, and the
@@ -100,17 +100,18 @@ _Static_assert(N == FOC_TEMP_STATES && LH + FOC_TEMP_KEPT == LB, "States of the 
 #define BOARD_T			5.0f				// Time over which the board is compared, s
 #define BOARD_NOISE		(0.01f * ALPHA)		// Error of its rate of change, 1 / s
 #define BOARD_LOAD		(30.0f * ALPHA)		// Board to air at the full copper loss
-#define WALK			1e-7f				// Growth of the variances of the temperatures and of l per second
+#define WALK			1e-6f				// Growth of the variances of the temperatures and of l per second
 #define WALK_L			2.4e-6f
 #define LEARNED			900					// Measurements after which the terms are more certain at the next start,
+#define SAVE_MIN		100					// after which a new motor replaces the one that is kept,
 #define LEARNED_MOST	27					// most times that this counts,
 #define LEARNED_GAIN	2.0f				// and the information of each, over that before anything is learned
 #define RANGE			5.0f				// Most that a state is off its first value, in sigma
 #define KEPT_STEP		(1.0f / 25.0f)		// Resolution of what is kept, in sigma
 #define LOG_STEP		0.05f				// and of the full current and speed, as logarithm
 
-// Before they are learned: values and one sigma
-static const float first[N] = {[LH] = -5.2983f, [LQ] = -3.6889f, [LR] = -1.3863f, [LG] = -5.8091f, [LF] = -8.5172f,
+// Before they are learned: values and one sigma. The iron cools to the air in 12 min at rest.
+static const float first[N] = {[LH] = -5.2983f, [LQ] = -3.6889f, [LR] = -1.3863f, [LG] = -6.6f, [LF] = -8.5172f,
 		[LB] = -5.2983f};
 static const float sigma[N] = {[X] = COLD, [S] = COLD, [A] = AIR, [LH] = 0.7f, [LQ] = 0.5f, [LR] = 0.6f, [LG] = 0.6f,
 		[LF] = 0.8f, [B] = 0.08f, [B2] = 0.05f, [W] = 0.04f, [O] = 0.08f, [V] = 0.05f, [J] = 0.1f, [LB] = 1.0f,
@@ -175,7 +176,12 @@ static void start(foc_temp_t *f, const motor_all_state_t *motor, float air) {
 	P(X, S) = P(X, X);
 }
 
+// Not before there is something to keep, because the settings can be the default ones for some time after a firmware
+// update, and what was learned of the motor would be lost then
 static void save(foc_temp_t *f, const motor_all_state_t *motor) {
+	if (!f->kept.learned && f->n < SAVE_MIN) {
+		return;
+	}
 	for (int j = LH; j < LB; j++) {
 		f->kept.values[j - LH] = (int8_t)roundf((f->x[j] - first[j]) / (KEPT_STEP * sigma[j]));
 	}
@@ -188,7 +194,7 @@ static void save(foc_temp_t *f, const motor_all_state_t *motor) {
 // The thermal model over dt with the copper loss c and the speed sp. The other states only drift.
 static void predict(foc_temp_t *f, float c, float sp, float dt) {
 	float *x = f->x, *tx = f->work[0], *ts = f->work[1], fx[THERMAL] = {0.0f}, fs[THERMAL] = {0.0f};
-	const float h = expf(x[LH]), q = expf(x[LQ]), r = expf(x[LR]), g = expf(x[LG]), fe = expf(x[LF]);
+	const float h = expf(x[LH]), q = expf(x[LQ]), r = expf(x[LR]), g = expf(x[LG]) * (1.0f + 3.0f * sp), fe = expf(x[LF]);
 	const float heat = h * c * (1.0f + x[X]), flow = q * (x[X] - x[S]), out = g * (x[S] - x[A]);
 
 	// The derivatives of the two lines below, for P = F P F'
