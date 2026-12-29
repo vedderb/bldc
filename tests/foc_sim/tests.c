@@ -17,8 +17,11 @@ typedef enum {
 	FAST, // Up to the speed where the motor needs --voltage
 	SLOW, // Up to half the speed of the fast tests, with the current in all directions
 	HFI, // Up to the speed where LC-HFI hands over to the observer
-	RIDE // The shaft is free, with a flywheel
+	RIDE, // The shaft is free, with a flywheel
+	START // Observer only, at parts of the speed of the fast tests. Scored above START_SPEED of it
 } kind_t;
+
+#define START_SPEED		.04 // The observer cannot see the angle of a rotor that turns slower
 
 // From the calibration on, which --sim winding and --sim magnets set
 typedef enum {
@@ -47,6 +50,8 @@ struct test {
 	double write; // Time when the settings without setup are written
 	bool keep; // The motor has to stay on then, otherwise it has to start again
 	mc_fault_code fault; // Has to stop the motor
+	double flywheel; // Free shaft from the time 0 on, with this times the inertia of the ride test
+	bool (*locked)(double t); // Something blocks the free shaft
 };
 
 static double ramp(double t, double from, double time) {
@@ -126,12 +131,51 @@ static double stand(double t) {
 	return 0.;
 }
 
+// Little current most of the time, when the dead time disturbs LC-HFI most, and then all of it at once
+static bool idle(double t, double *id, double *iq) {
+	(void)id;
+	*iq *= fmod(t, .09) < .06 ? .02 : fmod(t, .18) < .09 ? 1. : -1.;
+	return true;
+}
+
+static double wander(double t) {
+	return .5 * sin(2. * M_PI / .21 * fmax(0., t - .02)) + .2 * sin(2. * M_PI / .073 * fmax(0., t - .02));
+}
+
 static double creep(double t) {
 	return ramp(t, .04, .02);
 }
 
 static double turn(double t) {
 	return sin(2. * M_PI / .3 * fmax(0., t - .04));
+}
+
+// Starts with the observer
+static bool against(double t, double *id, double *iq) {
+	*iq = -*iq;
+	return steady(t, id, iq);
+}
+
+static bool reverse(double t, double *id, double *iq) {
+	*iq *= t < .12 ? -1. : 1.;
+	return steady(t, id, iq);
+}
+
+static bool blocked(double t) {
+	return t >= .06 && t < .16;
+}
+
+static double constant(double t) {
+	(void)t;
+	return 1.;
+}
+
+static double cruise(double t) {
+	return ramp(t, .02, .04);
+}
+
+static double regen(double t) {
+	return -cruise(t);
 }
 
 // Full current takes the flywheel to the speed of the test in 0.4 s
@@ -208,6 +252,21 @@ static const test_t m_tests[] = {
 		{"hfi/scan", "A scan above the absolute current limit has to stop it", HFI, V0, .10, .05, 0., COLD, load, stand,
 				.setup = scan, .fault = FAULT_CODE_ABS_OVER_CURRENT},
 		{"hfi/hot", "Through zero speed under load, hot motor", HFI, V0, .36, 1., .6, HOT, load, turn},
+		{"hfi/idle", "Through zero speed without load, and full current at once", HFI, V0, .54, 1., .8, COLD, idle, wander},
+		{"hfi/cruise", "Constant speed under load", HFI, V0, .30, 1., .6, COLD, load, cruise},
+		{"hfi/regen", "Constant speed against the load", HFI, V0, .30, 1., .6, COLD, load, regen},
+
+		{"start/still", "Start of a flywheel at rest", START, V0, .40, 1., 0., COLD, steady, stand, .flywheel = 1.},
+		{"start/heavy", "Start of a heavy flywheel at half current", START, V0, .50, .5, 0., COLD, steady, stand,
+				.flywheel = 4.},
+		{"start/coast", "Start on a rotor that coasts slowly", START, V0, .16, 1., .06, COLD, steady, constant},
+		{"start/catch", "Brake a rotor that coasts slowly", START, V0, .16, 1., .06, COLD, against, constant},
+		{"start/stall", "The flywheel is blocked under full current, and then free again", START, V0, .40, 1., .1,
+				COLD, steady, constant, .flywheel = 1., .locked = blocked},
+		{"start/reverse", "Brakes a flywheel into reverse and back through zero speed", START, V0, .32, 1., .1,
+				COLD, reverse, constant, .flywheel = 1.},
+		{"start/release", "Off and on again at low speed under load, hot winding", START, V0, .30, 1., .15, WINDING,
+				restart, constant},
 
 		{"ride", "Accelerates a flywheel, coasts, brakes into reverse and to a stop", RIDE, V0, 1., 1., 1., COLD, ride, stand},
 };
@@ -239,6 +298,7 @@ typedef struct {
 static score_t m_score[SIM_MOTORS];
 static double m_limit; // Current
 static double m_torque[SIM_MOTORS]; // Which the command gives at the right angle
+static double m_slow; // Shaft speed from which the start tests score
 
 // Compares the angle that the control used for the currents of this sample with that of the rotor
 static void monitor(int motor, bool v0) {
@@ -255,13 +315,18 @@ static void monitor(int motor, bool v0) {
 		p->off = true;
 		return;
 	}
+	if (fabs(s->speed) < m_slow) {
+		p->found = false;
+		return;
+	}
 	if (!p->found) {
 		// LC-HFI does not follow the command before
 		p->found = m->m_motor_state.iq_target != 0. || m->m_motor_state.id_target != 0.;
 		p->off |= !p->found;
 		p->start = p->change = t;
 	}
-	if (!p->found || t < p->start + .005) {
+	// The start tests score at once when the motor comes back
+	if (!p->found || (t < p->start + .005 && !(m_slow > 0. && p->num))) {
 		return;
 	}
 
@@ -386,6 +451,10 @@ void test_run(const test_t *t, const motor_t *m, const options_t *o, result_t *r
 				t->heat == HOT ? sim_effects.magnets : 0.);
 	}
 	const double speed = test_speed(t, &sim_drive[0].shaft, &settings, o->voltage);
+	test_t at_full = *t;
+	at_full.speed = 1.;
+	const double full = test_speed(&at_full, &sim_drive[0].shaft, &settings, o->voltage);
+	m_slow = t->kind == START ? START_SPEED * full : 0.;
 	sim_boot();
 	sim_run(.02);
 
@@ -397,6 +466,8 @@ void test_run(const test_t *t, const motor_t *m, const options_t *o, result_t *r
 		s->speed = dir[i] * speed * t->shaft(0.);
 		if (t->kind == RIDE) {
 			s->m.inertia = 1.5 * m->pairs * m->flux * m_limit * m->pairs * .4 / speed;
+		} else if (t->flywheel > 0.) {
+			s->m.inertia = t->flywheel * 1.5 * m->pairs * m->flux * m_limit * m->pairs * .4 / full;
 		}
 	}
 	sim_monitor = monitor;
@@ -418,7 +489,9 @@ void test_run(const test_t *t, const motor_t *m, const options_t *o, result_t *r
 				found = false;
 				r->stop = sim_time() > find ? "angle not found" : NULL;
 			}
-			s->driven = t->kind != RIDE || now == 0.;
+			s->driven = t->kind == RIDE ? now == 0. : !(t->flywheel > 0. && now >= 0.);
+			// The block stops the flywheel with ten times the torque of the current limit, in about 10 ms
+			s->friction = t->locked && t->locked(now) ? 15. * m->pairs * m->flux * m_limit : 0.;
 			s->accel = (dir[i] * speed * t->shaft(now + STEP) - s->speed) / STEP;
 
 			if (t->write > 0. && fabs(now - t->write) < .5 * STEP && !r->stop) {
@@ -450,7 +523,7 @@ void test_run(const test_t *t, const motor_t *m, const options_t *o, result_t *r
 		} else if (!r->stop && t->write > 0. && p->off == t->keep) {
 			r->stop = t->keep ? "switched off" : "settings not taken";
 		} else if (!r->stop) {
-			r->stop = !p->num ? "did not run" : r->rms > 15. || r->worst > 60. ? "angle error" :
+			r->stop = !p->num ? (m_slow > 0. ? "did not start" : "did not run") : r->rms > 15. || r->worst > 60. ? "angle error" :
 					p->wrong ? "wrong torque" : NULL;
 		}
 	}

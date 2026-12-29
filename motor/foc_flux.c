@@ -15,7 +15,6 @@ HFI_COLD_OS static void fill_dt_terms(foc_flux_state_t *f, const motor_all_state
 	f->dt_24 = 24.f * dt;
 	f->dt_056 = .56f * dt;
 	f->dt_08 = .8f * dt;
-	f->half_dt = .5f * dt;
 	f->fs_quarter = .25f * motor->p_fs;
 	f->max_spd = 1.5f * motor->p_fs;
 }
@@ -72,7 +71,6 @@ HFI_COLD_OS static void publish(foc_flux_state_t *live, foc_flux_state_t *model,
 	live->dt_24 = model->dt_24;
 	live->dt_056 = model->dt_056;
 	live->dt_08 = model->dt_08;
-	live->half_dt = model->half_dt;
 	live->ipm = model->ipm;
 	live->lq_set = model->lq_set;
 	utils_sys_unlock_cnt();
@@ -175,14 +173,41 @@ static inline __attribute__((always_inline)) void saturation_reciprocals_u(float
 	*inv_1p_out = inv_1p;
 }
 
+// The d flux that turns with the rotor, without that of the incremental inductances, and the incremental Lq, from
+// the flux surface of foc_flux_step without the bend of its d axis. With the inductances of the configuration
+// where there is no model.
+HFI_COLD_OS void foc_flux_turning(const motor_all_state_t *motor, float *flux, float *lqq) {
+	const foc_flux_state_t *f = &motor->m_flux;
+	const float id = motor->m_motor_state.id_filter, iq = motor->m_motor_state.iq_filter;
+	const float pm = motor->m_conf->foc_motor_flux_linkage;
+	if (!(f->lq > 0.f)) {
+		*lqq = motor->p_lq;
+		*flux = pm + (motor->p_ld - motor->p_lq) * id;
+		return;
+	}
+	float iq2 = iq * iq, path = f->iron0 - f->cross_lq * id;
+	float t = 1.f / sqrtf(1.f + f->knee * iq2);
+	float k = f->coupling * id * f->knee * t * t * t, idk = id * k;
+	float lq = max_f(f->leak, f->leak + idk + (path * t - 1.5f * idk) * t * t);
+	float psi = (f->ld - f->coupling * (1.f - t)) * id - f->cross_lq * iq2 * t / (1.f + t);
+	*lqq = lq;
+	*flux = pm + psi - lq * id - (f->cross_lq * t + k) * iq2;
+}
+
 // The first update after another observer or a stop had the angle.
 HFI_COLD_OS static void start(motor_all_state_t *motor, observer_state *obs, float phase) {
 	foc_flux_state_t *f = &motor->m_flux;
 	f->angle = phase;
 	// The PLL can still have the old sign after an HFI reversal.
 	f->speed = motor->m_speed_est_fast;
-	f->z_alpha = f->z_beta = f->r_bias = 0.f;
-	obs->lambda_est = motor->m_conf->foc_motor_flux_linkage;
+	f->z_alpha = f->z_beta = 0.f;
+	const float pm = motor->m_conf->foc_motor_flux_linkage;
+	obs->lambda_est = pm;
+	// On a turning rotor the resistance that it has learned stays, as the winding is as warm as
+	// before. At speed it also holds eddy losses, which a rotor at rest does not have.
+	if (fabsf(f->speed) * pm < FOC_SLOW_PART * ONE_BY_SQRT3 * motor->m_motor_state.v_bus) {
+		f->r_bias = 0.f;
+	}
 }
 
 // The flux step of that first update, with the bridge off. It stays off
@@ -485,9 +510,7 @@ static inline __attribute__((always_inline)) void foc_flux_step(motor_all_state_
 	// Remove only the unexplained part of the flux drift.
 	obs->x1 = x_out - dr * za;
 	obs->x2 = y_out - dr * zb;
-	// This estimate already refers to the sample instant. Cancel the
-	// normal half-sample lag adjustment, preserving a user offset trim.
-	*phase = new_angle + f->half_dt * motor->m_pll_speed;
+	*phase = new_angle;
 }
 
 

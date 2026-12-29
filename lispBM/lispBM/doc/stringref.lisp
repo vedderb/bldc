@@ -168,6 +168,7 @@
                           "The form is `(str-replicate n char)` where `n` is the number"
                           "of characters and `char` is the character as a byte value."
                           "Returns a new string of length `n`."
+                          "A negative `n` gives an eval_error."
                           ))
               (code '((str-replicate 5 \#a)
                       (str-replicate 3 \#-)

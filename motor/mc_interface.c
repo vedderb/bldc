@@ -346,7 +346,7 @@ void mc_interface_sanitize_configuration(mc_configuration *conf) {
 	clamp_setting(&conf->foc_flux_lq, 35.0, 255.0);
 	clamp_setting(&conf->foc_flux_drop, 0.0, 0.95);
 	clamp_setting(&conf->foc_lc_hfi_load, 0.0, 3276.7);
-	clamp_setting(&conf->foc_lc_hfi_bias, 0.0, 100.0 * HFI_SAT_BIAS_MAX);
+	clamp_setting(&conf->foc_lc_hfi_bias, -100.0 * HFI_SAT_BIAS_MAX, 100.0 * HFI_SAT_BIAS_MAX);
 	// A floor of the whole load current leaves no q current
 	clamp_setting(&conf->foc_lc_hfi_floor, 0.0, 95.0);
 }
@@ -452,7 +452,8 @@ bool mc_interface_dccal_done(void) {
 /**
  * Set a function that should be called after each PWM cycle.
  *
- * Note: this function is called from an interrupt.
+ * Note: this function is called from an interrupt. The motor stops and the MCU resets when the
+ * interrupt runs for longer than IRQ_DEADLINE_US.
  *
  * @param p_func
  * The function to be called. 0 will not call any function.
@@ -2001,6 +2002,10 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 	case TEMP_SENSOR_DISABLED:
 		temp_motor = motor->m_temp_override;
 		break;
+
+	case TEMP_SENSOR_ESTIMATE:
+		temp_motor = mcpwm_foc_get_temp_est(!is_motor_1);
+		break;
 	}
 
 	// If the reading is messed up (by e.g. reading 0 on the ADC and dividing by 0) we avoid putting an
@@ -2047,11 +2052,14 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 	}
 
 	// Temperature MOTOR
+	// The estimate only lowers the current and never stops the motor. It needs the current that is left to measure.
+	const bool temp_est = conf->m_motor_temp_sens_type == TEMP_SENSOR_ESTIMATE;
+	const float temp_est_min = temp_est ? 0.1 : 0.0;
 	float lo_min_mot = l_current_min_tmp;
 	float lo_max_mot = l_current_max_tmp;
 	if (motor->m_temp_motor < (conf->l_temp_motor_start + 0.1)) {
 		// Keep values
-	} else if (motor->m_temp_motor > (conf->l_temp_motor_end - 0.1)) {
+	} else if (motor->m_temp_motor > (conf->l_temp_motor_end - 0.1) && !temp_est) {
 		lo_min_mot = 0.0;
 		lo_max_mot = 0.0;
 		mc_interface_fault_stop(FAULT_CODE_OVER_TEMP_MOTOR, !is_motor_1, false);
@@ -2061,7 +2069,8 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 			maxc = fabsf(l_current_min_tmp);
 		}
 
-		maxc = utils_map(motor->m_temp_motor, conf->l_temp_motor_start, conf->l_temp_motor_end, maxc, 0.0);
+		maxc = fmaxf(utils_map(motor->m_temp_motor, conf->l_temp_motor_start, conf->l_temp_motor_end, maxc, 0.0),
+				temp_est_min * maxc);
 
 		if (fabsf(l_current_min_tmp) > maxc) {
 			lo_min_mot = SIGN(l_current_min_tmp) * maxc;
@@ -2093,10 +2102,10 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 	if (motor->m_temp_motor < (temp_motor_accel_start + 0.1)) {
 		lo_motor_temp_accel = l_current_max_tmp;
 	} else if (motor->m_temp_motor > (temp_motor_accel_end - 0.1)) {
-		lo_motor_temp_accel = 0.0;
+		lo_motor_temp_accel = temp_est_min * l_current_max_tmp;
 	} else {
-		lo_motor_temp_accel = utils_map(motor->m_temp_motor, temp_motor_accel_start,
-				temp_motor_accel_end, l_current_max_tmp, 0.0);
+		lo_motor_temp_accel = fmaxf(utils_map(motor->m_temp_motor, temp_motor_accel_start,
+				temp_motor_accel_end, l_current_max_tmp, 0.0), temp_est_min * l_current_max_tmp);
 	}
 
 	// RPM max

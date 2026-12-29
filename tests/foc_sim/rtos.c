@@ -20,7 +20,7 @@ typedef struct {
 	ucontext_t context;
 	tfunc_t f;
 	void *arg;
-	systime_t wake;
+	double wake; // In ticks
 	eventmask_t pending, wait;
 	bool terminate, done;
 } task_t;
@@ -33,7 +33,7 @@ static bool ready(const task_t *t) {
 	if (t->done) {
 		return false;
 	}
-	return t->wait ? (t->pending & t->wait) != 0 : (int32_t)(chVTGetSystemTimeX() - t->wake) >= 0;
+	return t->wait ? (t->pending & t->wait) != 0 : sim_time() * CH_CFG_ST_FREQUENCY >= t->wake;
 }
 
 void rtos_poll(void) {
@@ -89,7 +89,9 @@ void chThdSleep(systime_t ticks) {
 	if (m_now == m_tasks) {
 		sim_run((double)ticks / CH_CFG_ST_FREQUENCY);
 	} else {
-		m_now->wake = chVTGetSystemTimeX() + ticks;
+		// The work of the thread takes no time in the simulator. With --sim work it sleeps longer instead.
+		const double work = sim_effects.work * 1e-3 * CH_CFG_ST_FREQUENCY;
+		m_now->wake = (work > 0. ? sim_time() * CH_CFG_ST_FREQUENCY : chVTGetSystemTimeX()) + work + ticks;
 		yield();
 	}
 }

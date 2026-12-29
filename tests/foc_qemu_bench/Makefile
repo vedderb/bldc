@@ -107,11 +107,11 @@ SRCS := \
 	$(ROOT_DIR)/motor/foc_math.c \
 	$(ROOT_DIR)/motor/foc_1dof.c \
 	$(ROOT_DIR)/motor/foc_flux.c \
+	$(ROOT_DIR)/motor/foc_temp.c \
 	$(ROOT_DIR)/motor/foc_raw.c \
 	$(ROOT_DIR)/motor/hfi_foc.c \
 	$(ROOT_DIR)/motor/hfi_saturation.c \
 	$(ROOT_DIR)/motor/mc_interface.c \
-	$(ROOT_DIR)/motor/virtual_motor.c \
 	$(ROOT_DIR)/util/utils_math.c \
 	$(ROOT_DIR)/util/utils_sys.c \
 	$(ROOT_DIR)/driver/ledpwm.c \
@@ -152,13 +152,13 @@ $(addprefix $(BOARD_OUT)/obj/,$(FOC_SIZE_OBJS)): CFLAGS += -Os -fno-align-functi
 	-fno-if-conversion -fno-move-loop-invariants -fno-tree-dominator-opts -fno-schedule-insns2
 $(BOARD_OUT)/obj/utils_math.o: CFLAGS += -fdata-sections
 $(addprefix $(BOARD_OUT)/obj/,mcpwm_foc.o foc_math.o foc_1dof.o mc_interface.o enc_sincos.o foc_flux.o hfi_saturation.o \
-	hfi_foc.o): CFLAGS += -ffp-contract=off
+	hfi_foc.o foc_temp.o): CFLAGS += -ffp-contract=off
 
 $(BOARD_OUT)/obj/%.o: %.c | $(BOARD_OUT)/obj
 	@$(CC) -c $(CFLAGS) $(INCS) $< -o $@
 
 $(ELF): $(OBJS) bench.ld
-	@$(CC) $(OBJS) $(LDFLAGS) -o $@
+	@$(CC) $(OBJS) $(LDFLAGS) -Wl,--wrap=hfi_sat_init -o $@
 	@$(SIZE) $@
 
 $(SYMS): $(ELF)

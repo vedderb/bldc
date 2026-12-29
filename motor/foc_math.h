@@ -234,8 +234,8 @@ typedef struct {
 
 typedef struct {
 	int sample_num;
-	float avg_current_tot;
-	float avg_voltage_tot;
+	// Sums of the vectors. A sum of magnitudes would add the voltage across the current.
+	float id_tot, iq_tot, vd_tot, vq_tot;
 } mc_sample_t;
 
 typedef struct {
@@ -290,7 +290,6 @@ typedef struct {
 	float dt_24; // 24 * dt
 	float dt_056; // 0.56 * dt
 	float dt_08; // 0.8 * dt
-	float half_dt; // 0.5 * dt
 	bool ipm;
 	bool lq_set; // foc_flux_lq is set
 	bool tracking;
@@ -306,6 +305,9 @@ typedef struct {
 // Overmodulation limit for the current controllers. Above it most of the request is clipped, so the
 // voltage angle follows vd and vq slowly and the integrators need long to leave saturation.
 #define FOC_OVERMOD_MAX_CURRENT_CTRL	1.08
+
+// Below this part of the speed at which the back-EMF takes the whole voltage the rotor counts as slow
+#define FOC_SLOW_PART					0.02f
 
 typedef enum {
 	MC_AUDIO_OFF = 0,
@@ -359,6 +361,29 @@ typedef struct {
 	float ldq; // d psi_q / d id, which by reciprocity is d psi_d / d iq
 } foc_sat_state_t;
 
+// See foc_temp.c
+#define FOC_TEMP_STATES	16
+typedef struct {
+	float x[FOC_TEMP_STATES], p[FOC_TEMP_STATES * (FOC_TEMP_STATES + 1) / 2]; // The covariance is an upper triangle
+	float work[2][FOC_TEMP_STATES]; // Not on the stack of the thread
+	float i_full, speed_full, iq_last, phase;
+	float low, board, board_t, board_c; // The lowest reading of the board, and what it is compared with
+	float wait;
+	uint32_t time; // Start of the period
+	int n; // Measurements since the terms got more certain
+	bool init;
+	struct {
+		// Of the period: all samples, those with the angle of the rotor, and those of them without HFI
+		float i2, id, iq, pd, tq, q, angle, a, ta, t, tt, y, wl;
+		int n, n_angle, n_run;
+		bool fast;
+	} sum;
+	float winding; // At least this hot, C
+	// What is kept, after what it belongs to. The check covers it from r on.
+	float r, flux;
+	backup_temp_t kept;
+} foc_temp_t;
+
 // Thread-only PID and resistance-estimator state (kept in SRAM1 .bss to free CCM).
 typedef struct {
 	float m_pos_i_term;
@@ -372,7 +397,7 @@ typedef struct {
 	float m_speed_prev_error;
 	float m_speed_d_filter;
 	float m_res_est;
-	float m_r_est_state;
+	foc_temp_t temp;
 	float m_pos_pid_set;
 	float m_speed_command_rpm;
 	float m_min_rpm_hyst_timer;
@@ -494,7 +519,6 @@ typedef struct motor_all_state_s {
 	float p_pf_warmup_rad; // Warm-up speed ceiling in rad/s, 0 when disabled
 	float p_pf_tol_sq; // (l_max_vin * 0.05)^2
 #endif
-	float p_obs_ofs_dt; // p_dt * (0.5 + foc_observer_offset)
 	float p_enc_scale; // Pre-scaled encoder deg->turns factor with inversion
 	float p_enc_ofs; // Pre-scaled encoder offset in turns
 	float p_1dof_radius; // Same without the limit for the current controllers
@@ -533,11 +557,16 @@ typedef struct motor_all_state_s {
 	float p_fw_duty_start; // Duty cycle where field weakening starts, 2.0 when foc_fw_duty_start turns it off
 	float p_fw_duty_span_inv; // 1.0 / (l_max_duty - p_fw_duty_start)
 	float p_hfi_voltage_slope; // Increase of the HFI voltage with the q-axis current in V/A
-	float p_sat_iq_inv; // 1.0 / foc_sat_iq, 0 when off
-	float p_sat_id_inv; // 1.0 / foc_sat_id, 0 when off
-	float p_sat_ix_inv; // 1.0 / foc_sat_ix, 0 when off
-	float p_sat_ixx_inv2; // 1.0 / foc_sat_ixx^2, 0 when off
-	float p_sat_cross; // 1.0 / (4 * p_lq), for the drop of psi_d with iq
+	// The saturation model, see foc_sat_update. Each term is 0 when its current is.
+	float p_sat_ll; // The part of Lq that does not saturate, Lq0 * foc_sat_lq_floor
+	float p_sat_l1; // The part of Lq that saturates, Lq0 - p_sat_ll
+	float p_sat_ld0; // Ld at zero current
+	float p_sat_q; // sqrt(3) / foc_sat_iq
+	float p_sat_qx; // p_sat_q / foc_sat_iqx
+	float p_sat_x; // 1.0 / foc_sat_ix
+	float p_sat_xx; // 1.0 / foc_sat_ixx^2 with the sign of foc_sat_ixx
+	float p_sat_d; // 1.0 / foc_sat_id
+	float p_sat_dd; // 1.0 / foc_sat_idd^2 with the sign of foc_sat_idd
 	float p_cc_l_inv; // 1.0 / foc_motor_l with SAT_COMP_CC_KP, else 0
 	float p_flux_linkage_inv; // 1.0 / foc_motor_flux_linkage
 	float p_flux_current_inv; // Inverse drive current for the flux pickup gain
@@ -567,12 +596,15 @@ bool foc_1dof_enter(motor_all_state_t *motor, float dt, float v_lin);
 void foc_precalc_live_values(motor_all_state_t *motor);
 void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
 void foc_flux_configure(motor_all_state_t *motor);
+void foc_temp_update(motor_all_state_t *motor, float dt);
 void foc_observer_update_legacy_call(float v_alpha, float v_beta, float i_alpha, float i_beta,
 		float dt, observer_state *state, float *phase, motor_all_state_t *motor);
 void foc_flux_update(motor_all_state_t *motor, observer_state *state, float *phase,
 		float i_alpha, float i_beta, float dt);
 void foc_flux_stop(motor_all_state_t *motor);
 void foc_flux_follow_pm(foc_flux_state_t *f, const motor_all_state_t *motor);
+
+void foc_flux_turning(const motor_all_state_t *motor, float *flux, float *lqq);
 
 static inline bool foc_flux_controls_angle(const motor_all_state_t *motor) {
 	return motor->m_flux.tracking && !motor->m_using_encoder &&
@@ -583,26 +615,15 @@ static inline bool foc_flux_controls_angle_fast(const motor_all_state_t *motor) 
 	return motor->m_flux_controls_angle && !motor->m_phase_override;
 }
 
-// The observer needs both voltage vectors even while a sensor supplies
-// the control angle. Save the first just before interpolation replaces it.
-static inline float foc_flux_interpolate(motor_all_state_t *motor, float dt) {
-	const motor_state_t *st = &motor->m_motor_state;
-	motor->m_flux.first_alpha = st->mod_alpha_raw;
-	motor->m_flux.first_beta = st->mod_beta_raw;
-	if (foc_flux_controls_angle(motor)) {
-		return st->phase + 1.25f * motor->m_flux.speed * motor->p_dt;
-	}
-	return st->phase + motor->m_speed_est_fast * dt * 0.5f;
-}
-
 // The ADC samples at a zero vector and the new compares latch at the
 // following zero vector. Lead only the voltage by the time to its centre.
 // The Park transform must keep the angle at which current was sampled.
 // In all three sample modes (V0, V0_V7, V0_V7_INTERPOL), the lead time equals p_out_delay.
-static inline __attribute__((always_inline)) float foc_flux_lead(const motor_all_state_t *motor) {
+// The flux observer has its own speed, which is closer to that of its angle.
+static inline __attribute__((always_inline)) float foc_out_lead(const motor_all_state_t *motor, bool use_flux) {
 	const foc_consts_t *fk = &g_foc_k;
 	const float lim = fk->flux_cop_k;
-	float lead = motor->m_flux.speed * motor->p_out_delay;
+	float lead = (use_flux ? motor->m_flux.speed : motor->m_speed_est_fast) * motor->p_out_delay;
 	if (UTILS_UNLIKELY(fabsf(lead) > lim)) {
 		lead = lead > 0.f ? lim : -lim;
 	}
@@ -886,23 +907,23 @@ static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_stat
  * of foc_sat_comp_mode is set from the saturation model of the configuration, and each bit selects
  * what uses it, see SAT_COMP_OBSERVER and the others:
  *
- * Lq    = Lq0 / (1 + (sqrt(iq^2 + Ik^2) - Ik) / foc_sat_iq + id / foc_sat_ix + (id / foc_sat_ixx)^2)
- * Ld    = Ld0 / (1 + id / foc_sat_id)
+ * Lq    = Lq0 * (f + (1 - f) / r), r = sqrt(a^2 + (c * iq)^2)
+ * a     = 1 + id / foc_sat_ix +- (id / foc_sat_ixx)^2
+ * c     = sqrt(3) / foc_sat_iq * (1 + id / foc_sat_iqx)
+ * Ld    = Ld0 / (1 + id / foc_sat_id +- (id / foc_sat_idd)^2)
  * psi_q = Lq * iq
- * psi_d = lambda + Ld * id - psi_q * (psi_q + Lq0 * iq) * (1 / foc_sat_ix + 2 * id / foc_sat_ixx^2) / (4 * Lq0)
+ * psi_d = lambda + Ld * id + d W / d id, W = Lq0 * (f / 2 + (1 - f) / (r + a)) * iq^2
  *
- * Lq0 and Ld0 are the inductances at zero current, from foc_motor_l and foc_motor_ld_lq_diff,
- * and each saturation current is 0 when off. Ik is the knee current foc_sat_ik: below it Lq
- * stays nearly flat, and above it 1 / Lq grows about linearly with |iq|, which many motors
- * follow better than saturation from zero current. With Ik = 0, 1 / Lq grows linearly with |iq|
- * from zero. Ik should be below foc_sat_iq, as otherwise d psi_q / d iq becomes negative at high
- * current. 1 / Lq grows linearly with id, and with id^2, as on motors where id of either sign
- * saturates the iron of the q axis. As the flux is reciprocal, d psi_d / d iq = d psi_q / d id,
- * the change of those cross terms of Lq with id sets the drop of psi_d with iq, which with the
- * id^2 term also makes Ld fall with iq. The exact integral of that has a log, which the last term
- * is within 4 % of until Lq has halved. The denominators are limited, as beyond the measured currents they can
- * reach zero, and where they are the inductance is constant. The Standstill Saturation package
- * measures the parameters.
+ * Lq0 and Ld0 are foc_sat_lq0 and foc_sat_ld0, or the inductances of foc_motor_l and
+ * foc_motor_ld_lq_diff where those are 0, f is foc_sat_lq_floor, the part of Lq that does not
+ * saturate, and a current of 0 turns its term off. The quadratic terms have the sign of their
+ * current. At id = 0 the saturating part of Lq halves at |iq| = foc_sat_iq. c makes it saturate
+ * faster or slower with id, and a moves it with id as cross saturation does. W is the q axis part
+ * of the co-energy, whose change with iq is psi_q, and its change with id is the drop of psi_d
+ * with iq that reciprocity, d psi_d / d iq = d psi_q / d id, requires. a and the denominator of
+ * Ld are limited to 0.3, as beyond the measured currents they can reach zero, and where they are
+ * those terms are constant. The Standstill Saturation and Saturation Detection packages fit the
+ * parameters, with the incremental inductances positive up to 1.5 times the measured current.
  *
  * With Lq as the inductance of the observer its angle is on the rotor d axis, also with saliency
  * and saturation, and the flux linkage that it sees is the active flux psi_d - Lq * id. That is
@@ -917,34 +938,52 @@ static inline __attribute__((always_inline)) void foc_sat_update(motor_all_state
 	foc_sat_state_t *sat = &motor->m_sat;
 
 	if (conf_now->foc_sat_comp_mode != 0) {
-		// Below 1 mA the knee is off, so that iq_knee stays well above zero with it
-		const float ik = conf_now->foc_sat_ik > 1e-3 ? conf_now->foc_sat_ik : 0.0;
-		const float iq_knee = ik > 0.0 ? sqrtf(SQ(iq) + SQ(ik)) : fabsf(iq);
-		// The id terms of den_q are id * x_id, and their change with id is cross
-		const float x_id = motor->p_sat_ix_inv + id * motor->p_sat_ixx_inv2;
-		const float cross = x_id + id * motor->p_sat_ixx_inv2;
-		const float den_q = 1.0 + (iq_knee - ik) * motor->p_sat_iq_inv + id * x_id;
-		const float den_d = 1.0 + id * motor->p_sat_id_inv;
-		// The limits are compared directly, as fmaxf is a function call that takes as long as several
-		// divisions. A NaN gives the limit, as with fmaxf.
-		const float den_q_lim = den_q > 0.5 ? den_q : 0.5;
-		const float den_d_lim = den_d > 0.5 ? den_d : 0.5;
+		const float u = SQ(iq);
 
-		// The reciprocals of den_q_lim, den_d_lim and iq_knee from one division, as each one takes as
-		// long as several multiplications. iq_knee is only needed with the knee, and is 1 in the
-		// product without it, as it can be zero then.
-		const float knee_div = ik > 0.0 ? iq_knee : 1.0;
-		const float den_qd = den_q_lim * den_d_lim;
-		const float inv_all = 1.0 / (den_qd * knee_div);
-		const float inv_den_qd = inv_all * knee_div;
-		const float den_q_inv = inv_den_qd * den_d_lim;
-		const float den_d_inv = inv_den_qd * den_q_lim;
-		const float iq_knee_inv = inv_all * den_qd;
+		// a and its first and second change with id. The limits are compared directly, as fmaxf is
+		// a function call that takes as long as several divisions. A NaN gives the limit, as with fmaxf.
+		float a = 1.0 + id * (motor->p_sat_x + id * motor->p_sat_xx);
+		float a_1 = motor->p_sat_x + 2.0 * id * motor->p_sat_xx;
+		float a_2 = 2.0 * motor->p_sat_xx;
+		if (!(a > 0.3)) {
+			a = 0.3;
+			a_1 = 0.0;
+			a_2 = 0.0;
+		}
+		const float c = motor->p_sat_q + id * motor->p_sat_qx;
+		const float r = sqrtf(SQ(a) + SQ(c) * u);
+		const float ra = r + a;
 
-		const float lq = motor->p_lq * den_q_inv;
-		const float ld = motor->p_ld * den_d_inv;
-		const float psi_x_unit = SQ(iq) * lq * (lq + motor->p_lq) * motor->p_sat_cross;
-		const float psi_x = psi_x_unit * cross;
+		// The denominator of Ld and its change with id
+		float den_d = 1.0 + id * (motor->p_sat_d + id * motor->p_sat_dd);
+		float den_d_1 = motor->p_sat_d + 2.0 * id * motor->p_sat_dd;
+		if (!(den_d > 0.3)) {
+			den_d = 0.3;
+			den_d_1 = 0.0;
+		}
+
+		// The reciprocals of r, r + a and den_d from one division, as each one takes as long as
+		// several multiplications. r >= a >= 0.3.
+		const float r_ra = r * ra;
+		const float inv_all = 1.0 / (r_ra * den_d);
+		const float inv_r_ra = inv_all * den_d;
+		const float inv_r = inv_r_ra * ra;
+		const float inv_ra = inv_r_ra * r;
+		const float inv_d = inv_all * r_ra;
+
+		// The first and second change of r with id, through a and through c^2, whose changes are
+		// 2 * c * p_sat_qx and 2 * p_sat_qx^2
+		const float r_1 = (a * a_1 + c * motor->p_sat_qx * u) * inv_r;
+		const float r_2 = (SQ(a_1) + a * a_2 + SQ(motor->p_sat_qx) * u - SQ(r_1)) * inv_r;
+		// The q part of the co-energy that saturates, l1 * iq^2 / (r + a), and the change of the
+		// log of its denominator with id. psi_x is minus its change with id.
+		const float l1 = motor->p_sat_l1;
+		const float w = l1 * u * inv_ra;
+		const float s1 = (r_1 + a_1) * inv_ra;
+
+		const float lq = motor->p_sat_ll + l1 * inv_r;
+		const float ld = motor->p_sat_ld0 * inv_d;
+		const float psi_x = w * s1;
 		const float lambda = conf_now->foc_motor_flux_linkage;
 		const float lambda_act = lambda + (ld - lq) * id - psi_x;
 		const float lambda_min = 0.1 * lambda;
@@ -954,17 +993,11 @@ static inline __attribute__((always_inline)) void foc_sat_update(motor_all_state
 		sat->psi_x = psi_x;
 		sat->lambda = lambda_act > lambda_min ? lambda_act : lambda_min;
 
-		// d psi_q / d iq = Lq * (1 + id * x_id - Ik * (iq_knee - Ik) / (iq_knee * foc_sat_iq)) / den_q,
-		// d (Ld * id) / d id = Ld / den_d, and psi_x changes with id through d Lq / d id =
-		// -Lq * cross / den_q and through d cross / d id = 2 * p_sat_ixx_inv2
-		const bool q_lin = den_q > 0.5;
-		const float knee = ik * (iq_knee - ik) * motor->p_sat_iq_inv * iq_knee_inv;
-		const float dlq_did = q_lin ? -lq * cross * den_q_inv : 0.0;
-		sat->lqq = q_lin ? lq * (1.0 + id * x_id - knee) * den_q_inv : lq;
-		sat->ldd = (den_d > 0.5 ? ld * den_d_inv : ld) -
-				SQ(iq) * (2.0 * lq + motor->p_lq) * motor->p_sat_cross * cross * dlq_did -
-				2.0 * motor->p_sat_ixx_inv2 * psi_x_unit;
-		sat->ldq = iq * dlq_did;
+		// d psi_q / d iq = ll + l1 * a^2 / r^3, d psi_q / d id = -l1 * iq * r_1 / r^2,
+		// d (Ld * id) / d id = Ld * (den_d - id * den_d_1) / den_d and d psi_x / d id from w and s1
+		sat->lqq = motor->p_sat_ll + l1 * SQ(a * inv_r) * inv_r;
+		sat->ldq = -l1 * iq * r_1 * SQ(inv_r);
+		sat->ldd = ld * (den_d - id * den_d_1) * inv_d + w * (2.0 * SQ(s1) - (r_2 + a_2) * inv_ra);
 	} else {
 		sat->lq = motor->p_lq;
 		sat->ld = motor->p_ld;

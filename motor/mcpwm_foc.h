@@ -103,6 +103,7 @@ float mcpwm_foc_get_v_alpha(void);
 float mcpwm_foc_get_v_beta(void);
 float mcpwm_foc_get_est_lambda(void);
 float mcpwm_foc_get_est_res(void);
+float mcpwm_foc_get_temp_est(bool is_second_motor);
 float mcpwm_foc_get_est_ind(void);
 volatile const hfi_state_t *mcpwm_foc_get_hfi_state(void);
 int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ratio, bool *inverted);
@@ -127,10 +128,6 @@ void mcpwm_foc_get_current_offsets(
 		volatile float *curr1_offset,
 		volatile float *curr2_offset,
 		bool is_second_motor);
-void mcpwm_foc_set_current_offsets(
-		volatile float curr0_offset,
-		volatile float curr1_offset,
-		volatile float curr2_offset);
 void mcpwm_foc_get_voltage_offsets(
 		float *v0_offset,
 		float *v1_offset,
@@ -146,7 +143,6 @@ void mcpwm_foc_get_currents_adc(
 		float *ph1,
 		float *ph2,
 		bool is_second_motor);
-float mcpwm_foc_get_ts(void);
 bool mcpwm_foc_is_using_encoder(void);
 void mcpwm_foc_get_observer_state(float *x1, float *x2);
 void mcpwm_foc_set_current_off_delay(float delay_sec);

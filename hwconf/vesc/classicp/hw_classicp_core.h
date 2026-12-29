@@ -217,9 +217,8 @@
 #define HW_ENC_TIM_ISR_CH		TIM3_IRQn
 #define HW_ENC_TIM_ISR_VEC		TIM3_IRQHandler
 
-// SPI pins
-#define HW_SPI_DEV				SPID1
-#define HW_SPI_GPIO_AF			GPIO_AF_SPI1
+// SPI pins, only for software SPI. PA5 is an ADC input, so there is no HW_SPI_DEV
+// and the clock is on the pin of Hall 1.
 #define HW_SPI_PORT_NSS			GPIOB
 #define HW_SPI_PIN_NSS			11
 //#define HW_SPI_PORT_SCK			GPIOA

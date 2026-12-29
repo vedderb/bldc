@@ -36,12 +36,12 @@
 #include "encoder/encoder_cfg.h"
 #include "commands.h"
 #include "timeout.h"
+#include "irq_handlers.h"
 #include "timer.h"
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
-#include "virtual_motor.h"
 #include "foc_math.h"
 #include "foc_raw.h"
 #include "hfi_foc.h"
@@ -78,6 +78,7 @@ static inline __attribute__((always_inline)) void update_valpha_vbeta(motor_all_
 		float mod_alpha, float mod_beta, float voltage_normalize, bool is_running);
 static __attribute__((noinline)) void control_loop(motor_all_state_t *motor_now,
 		bool is_second_motor, bool is_v7);
+FOC_ICODERAM static void adc_int_with_deadline(void *p, uint32_t flags);
 FOC_AUX static void stop_pwm_hw(motor_all_state_t *motor);
 
 // Parts of the control loop that are rarely used. They are not inlined, so that the
@@ -92,8 +93,7 @@ FOC_AUX static __attribute__((noinline)) float sensor_mode_other(motor_all_state
 		const mc_configuration *conf_now, float dt, float iq_set_tmp);
 static __attribute__((noinline)) float sensor_openloop_assist(motor_all_state_t *motor_now,
 		const mc_configuration *conf_now, float iq_set_tmp);
-FOC_AUX static __attribute__((noinline)) void read_encoder_phase_other(motor_all_state_t *motor_now,
-		const mc_configuration *conf_now, encoder_type_t type);
+FOC_AUX static __attribute__((noinline)) void read_encoder_phase_other(motor_all_state_t *motor_now);
 FOC_ICODERAM static __attribute__((noinline)) void update_pos_pid_div(motor_all_state_t *motor_now, float angle_now);
 FOC_ICODERAM static __attribute__((noinline)) void audio_inject(motor_all_state_t *motor, float dt,
 		float voltage_normalize, float s, float c);
@@ -246,7 +246,7 @@ motor_all_state_t *mcpwm_foc_raw_thread_motor(void) {
 }
 
 motor_all_state_t *mcpwm_foc_raw_idle(void) {
-	if (!m_init_done || !m_dccal_done || virtual_motor_is_connected() || !hfi_bridge_idle(&m_motor_1)) {
+	if (!m_init_done || !m_dccal_done || !hfi_bridge_idle(&m_motor_1)) {
 		return NULL;
 	}
 #ifdef HW_HAS_DUAL_MOTORS
@@ -634,8 +634,6 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	init_audio_state(&m_motor_2.m_audio);
 #endif
 
-	virtual_motor_init(conf_m1);
-
 	TIM_DeInit(TIM1);
 	TIM_DeInit(TIM2);
 	TIM_DeInit(TIM8);
@@ -653,7 +651,7 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 
 	dmaStreamAllocate(STM32_DMA_STREAM(STM32_DMA_STREAM_ID(2, 4)),
 					  5,
-					  (stm32_dmaisr_t)mcpwm_foc_adc_int_handler,
+					  (stm32_dmaisr_t)adc_int_with_deadline,
 					  (void *)0);
 
 	DMA_InitStructure.DMA_Channel = DMA_Channel_0;
@@ -939,8 +937,6 @@ void mcpwm_foc_set_configuration(mc_configuration *configuration) {
 		stop_pwm_hw((motor_all_state_t*)get_motor_now());
 		update_hfi_samples(get_motor_now()->m_conf->foc_hfi_samples, get_motor_now());
 	}
-
-	virtual_motor_set_configuration(configuration);
 }
 
 mc_state mcpwm_foc_get_state(void) {
@@ -1242,9 +1238,7 @@ void mcpwm_foc_update_openloop_phase(float current, float phase) {
 }
 
 /**
- * Get current offsets,
- * this is used by the virtual motor to save the current offsets,
- * when it is connected
+ * Get current offsets
  */
 void mcpwm_foc_get_current_offsets(
 		volatile float *curr0_offset,
@@ -1255,19 +1249,6 @@ void mcpwm_foc_get_current_offsets(
 	*curr0_offset = motor->m_conf->foc_offsets_current[0];
 	*curr1_offset = motor->m_conf->foc_offsets_current[1];
 	*curr2_offset = motor->m_conf->foc_offsets_current[2];
-}
-
-/**
- * Set current offsets values,
- * this is used by the virtual motor to set the previously saved offsets back,
- * when it is disconnected
- */
-void mcpwm_foc_set_current_offsets(volatile float curr0_offset,
-								   volatile float curr1_offset,
-								   volatile float curr2_offset) {
-	get_motor_now()->m_conf->foc_offsets_current[0] = curr0_offset;
-	get_motor_now()->m_conf->foc_offsets_current[1] = curr1_offset;
-	get_motor_now()->m_conf->foc_offsets_current[2] = curr2_offset;
 }
 
 void mcpwm_foc_get_voltage_offsets(
@@ -1406,21 +1387,6 @@ float mcpwm_foc_get_sampling_frequency_now(void) {
 	}
 #else
 	return get_motor_now()->m_conf->foc_f_zv * 0.5;
-#endif
-}
-
-/**
- * Returns Ts used for virtual motor sync
- */
-float mcpwm_foc_get_ts(void) {
-#ifdef HW_HAS_PHASE_SHUNTS
-	if (get_motor_now()->m_conf->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
-		return (1.0 / get_motor_now()->m_conf->foc_f_zv) ;
-	} else {
-		return (1.0 / (get_motor_now()->m_conf->foc_f_zv / 2.0));
-	}
-#else
-	return (1.0 / get_motor_now()->m_conf->foc_f_zv) ;
 #endif
 }
 
@@ -1841,6 +1807,12 @@ float mcpwm_foc_get_est_res(void) {
 	return pid ? pid->m_res_est : 0.0f;
 }
 
+// The winding is at least this hot, see foc_temp.c
+float mcpwm_foc_get_temp_est(bool is_second_motor) {
+	const motor_pid_state_t *pid = M_MOTOR(is_second_motor)->m_pid;
+	return pid ? pid->temp.winding : 0.0f;
+}
+
 // NOTE: Requires the regular HFI sensor mode to run
 float mcpwm_foc_get_est_ind(void) {
 	float real_bin0, imag_bin0;
@@ -1938,7 +1910,7 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 	}
 
 	if (print) {
-		commands_printf("Index found");
+		commands_printf(encoder_index_found() ? "Index found" : "Index not found");
 	}
 
 	// Rotate
@@ -2211,8 +2183,10 @@ int mcpwm_foc_measure_resistance(float current, int samples, bool stop_after, fl
 	chThdSleepMilliseconds(50);
 
 	// Sample
-	motor->m_samples.avg_current_tot = 0.0;
-	motor->m_samples.avg_voltage_tot = 0.0;
+	motor->m_samples.id_tot = 0.0;
+	motor->m_samples.iq_tot = 0.0;
+	motor->m_samples.vd_tot = 0.0;
+	motor->m_samples.vq_tot = 0.0;
 	motor->m_samples.sample_num = 0;
 
 	int cnt = 0;
@@ -2239,8 +2213,17 @@ int mcpwm_foc_measure_resistance(float current, int samples, bool stop_after, fl
 		}
 	}
 
-	const float current_avg = motor->m_samples.avg_current_tot / (float)motor->m_samples.sample_num;
-	const float voltage_avg = motor->m_samples.avg_voltage_tot / (float)motor->m_samples.sample_num;
+	// Only the voltage in phase with the current. The PWM steps and the dead time also make one across it,
+	// while the current controller holds the other axis at zero.
+	const float id_sum = motor->m_samples.id_tot, iq_sum = motor->m_samples.iq_tot;
+	const float i_sq = SQ(id_sum) + SQ(iq_sum);
+	const float current_avg = sqrtf(i_sq) / (float)motor->m_samples.sample_num;
+	float voltage_avg = (motor->m_samples.vd_tot * id_sum + motor->m_samples.vq_tot * iq_sum) /
+			(sqrtf(i_sq) * (float)motor->m_samples.sample_num);
+	if (!(current_avg > 0.1f * fabsf(current))) {
+		// An open phase. Only noise has a direction, and all of the voltage gives the large resistance.
+		voltage_avg = NORM2_f(motor->m_samples.vd_tot, motor->m_samples.vq_tot) / (float)motor->m_samples.sample_num;
+	}
 
 	// Stop
 	if (stop_after) {
@@ -2298,6 +2281,12 @@ int mcpwm_foc_measure_inductance(float duty, int samples, float *curr, float *ld
 	motor->m_control_mode = CONTROL_MODE_NONE;
 	motor->m_state = MC_STATE_OFF;
 	stop_pwm_hw((motor_all_state_t*)motor);
+
+	// The current that found the resistance can leave a rotor with much reluctance torque turning
+	for (int i = 0, still = 0;i < 100 && still < 3;i++) {
+		chThdSleepMilliseconds(5);
+		still = fabsf(RADPS2RPM_f(motor->m_speed_est_fast)) < 100.0 ? still + 1 : 0;
+	}
 
 	motor->m_conf->foc_sensor_mode = FOC_SENSOR_MODE_HFI;
 	motor->m_conf->foc_hfi_amb_mode = FOC_AMB_MODE_SIX_VECTOR;
@@ -3273,10 +3262,6 @@ void mcpwm_foc_tim_sample_int_handler(void) {
 		// Generate COM event here for synchronization
 		TIM_GenerateEvent(TIM1, TIM_EventSource_COM);
 		TIM_GenerateEvent(TIM8, TIM_EventSource_COM);
-
-		virtual_motor_int_handler(
-				m_motor_1.m_motor_state.v_alpha,
-				m_motor_1.m_motor_state.v_beta);
 	}
 }
 
@@ -3435,20 +3420,17 @@ static inline __attribute__((always_inline)) void adc_int_interpol_finish(
 #endif
 }
 
-static inline __attribute__((always_inline)) float adc_int_interpol_dphi(
-		motor_all_state_t *motor_now, motor_all_state_t *motor_other) {
+// The interpolated voltage is applied half a period after the one of the control loop. The observer needs
+// both voltage vectors even while a sensor supplies the control angle, so the first is saved before it is replaced.
+static inline __attribute__((always_inline)) float adc_int_interpol_dphi(motor_all_state_t *motor_other) {
 	motor_state_t *state_m = &(motor_other->m_motor_state);
 	motor_other->m_flux.first_alpha = state_m->mod_alpha_raw;
 	motor_other->m_flux.first_beta = state_m->mod_beta_raw;
-	return foc_flux_controls_angle_fast(motor_other) ?
-			(1.25f * motor_other->m_flux.speed * motor_other->p_dt) :
-			(motor_other->m_speed_est_fast * motor_now->p_dt * 0.5f +
-			motor_other->m_phase_out_advance);
+	return motor_other->m_speed_est_fast * motor_other->p_dt * 0.5f + motor_other->m_phase_out_advance;
 }
 
-static __attribute__((noinline)) void adc_int_interpol_step(
-		motor_all_state_t *motor_now, motor_all_state_t *motor_other, bool is_second_motor) {
-	const float dphi = adc_int_interpol_dphi(motor_now, motor_other);
+static __attribute__((noinline)) void adc_int_interpol_step(motor_all_state_t *motor_other, bool is_second_motor) {
+	const float dphi = adc_int_interpol_dphi(motor_other);
 	float s, c;
 	foc_sincos_fast(motor_other->m_motor_state.phase + dphi, &s, &c);
 	adc_int_interpol_finish(motor_other, is_second_motor, s, c);
@@ -3466,7 +3448,7 @@ FOC_AUX static __attribute__((noinline, cold)) void mcpwm_foc_adc_int_interpol_s
 FOC_ICODERAM static __attribute__((noinline)) void mcpwm_foc_adc_int_interpol(
 		motor_all_state_t *motor_now, motor_all_state_t *motor_other, bool is_second_motor) {
 	if (!motor_other->m_cc_was_hfi) {
-		const float dphi = adc_int_interpol_dphi(motor_now, motor_other);
+		const float dphi = adc_int_interpol_dphi(motor_other);
 		if (UTILS_UNLIKELY(fabsf(dphi) > 0.50f)) {
 			mcpwm_foc_adc_int_interpol_slow(motor_now, motor_other, is_second_motor, dphi);
 			return;
@@ -3520,8 +3502,7 @@ FOC_AUX static __attribute__((noinline)) void adc_int_duty_next(
 }
 
 // A queued duty takes priority over interpolation, including during handover.
-static inline void adc_int_modulation(motor_all_state_t *motor_now, motor_all_state_t *motor_other,
-		bool is_second_motor, bool skip_interpolation) {
+static inline void adc_int_modulation(motor_all_state_t *motor_other, bool is_second_motor, bool skip_interpolation) {
 	FOC_PROFILE_LINE_FINE();
 	if (UTILS_UNLIKELY(motor_other->m_duty_next_set)) {
 		adc_int_duty_next(motor_other, motor_other->m_conf, is_second_motor);
@@ -3530,7 +3511,7 @@ static inline void adc_int_modulation(motor_all_state_t *motor_now, motor_all_st
 	FOC_PROFILE_LINE_FINE();
 	if (!skip_interpolation && !motor_other->m_cc_was_hfi &&
 			motor_other->m_conf->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL) {
-		adc_int_interpol_step(motor_now, motor_other, is_second_motor);
+		adc_int_interpol_step(motor_other, is_second_motor);
 	}
 }
 
@@ -3558,7 +3539,7 @@ FOC_ICODERAM FOC_AUX static __attribute__((noinline)) void mcpwm_foc_adc_int_dua
 		hfi_sat_v7_write(sat_other, motor_other, !is_second_motor, curr);
 	}
 
-	adc_int_modulation(motor_now, motor_other, is_second_motor, injecting);
+	adc_int_modulation(motor_other, is_second_motor, injecting);
 #ifdef HW_HAS_DUAL_PARALLEL
 	m_isr_motor = 1;
 #endif
@@ -3572,7 +3553,7 @@ FOC_ICODERAM FOC_AUX static __attribute__((noinline)) void mcpwm_foc_adc_int_dua
 FOC_ICODERAM static __attribute__((noinline)) void mcpwm_foc_adc_int_slow(
 		motor_all_state_t *motor_now, motor_all_state_t *motor_other,
 		bool is_second_motor, bool is_v7) {
-	adc_int_modulation(motor_now, motor_other, is_second_motor, false);
+	adc_int_modulation(motor_other, is_second_motor, false);
 #ifdef HW_HAS_PHASE_SHUNTS
 	if (is_v7 && motor_now->m_conf->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0_V7) {
 #else
@@ -3637,6 +3618,12 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	}
 	mcpwm_foc_adc_int_slow(motor_now, motor_other, false, is_v7);
 #endif
+}
+
+FOC_ICODERAM static void adc_int_with_deadline(void *p, uint32_t flags) {
+	irq_deadline_start();
+	mcpwm_foc_adc_int_handler(p, flags);
+	irq_deadline_stop();
 }
 
 FOC_AUX static __attribute__((noinline)) void apply_phase_modes(
@@ -3714,13 +3701,23 @@ static __attribute__((noinline)) void control_loop_raw(
 #endif
 }
 
-// Outlined coasting BEMF field-weakening ramp when 1-DOF is configured but inactive.
+// Field weakening while 1-DOF is configured but not active, e.g. when braking, as foc_run_fw is off then.
+// The d current leaves room for the voltage of the q current as well, with 5 % margin:
+// (w Lq iq)^2 + (w (lambda + Ld id))^2 = (0.95 v_max)^2
 FOC_AUX static __attribute__((noinline)) void control_loop_fw_bemf_track(
 		motor_all_state_t *motor_now, const mc_configuration *conf_now,
-		float speed_abs, float bemf, float v_max, float dt) {
-	const float i_fw_need = bemf > v_max ? (bemf - v_max) / (motor_now->p_ld * speed_abs) : 0.0f;
+		float speed_abs, float v_max, float dt) {
+	const float psi_room = 0.95f * v_max / speed_abs;
+	const float lq_iq = motor_now->p_lq * motor_now->m_motor_state.iq_filter;
+	const float rest = SQ(psi_room) - SQ(lq_iq);
+	const float psi_d = rest > 0.0f ? sqrtf(rest) : 0.0f;
+	const float i_fw_need = MAX(conf_now->foc_motor_flux_linkage - psi_d, 0.0f) * motor_now->p_inv_ld;
 	const float i_fw_target = MIN(i_fw_need, conf_now->foc_fw_current_max);
-	utils_step_towards((float*)&motor_now->m_i_fw_set, i_fw_target, dt * 20.0f);
+	if (conf_now->foc_fw_ramp_time < dt) {
+		motor_now->m_i_fw_set = i_fw_target;
+	} else {
+		utils_step_towards((float*)&motor_now->m_i_fw_set, i_fw_target, dt * motor_now->p_fw_ramp_rate);
+	}
 	motor_now->m_i_fw_set = MIN(motor_now->m_i_fw_set, i_fw_need);
 }
 
@@ -3928,13 +3925,10 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	// Read the encoder first, so that the ABI counter is read as close to the current samples
 	// as possible. SinCos is sampled together with the currents by the ADC.
 	const encoder_type_t encoder_type = encoder_is_configured();
-	const bool virt_conn = virtual_motor_is_connected();
-	if (UTILS_LIKELY(!virt_conn && encoder_type == ENCODER_TYPE_SINCOS)) {
+	if (UTILS_LIKELY(encoder_type == ENCODER_TYPE_SINCOS)) {
 		enc_sincos_read_phase_fast(&encoder_cfg_sincos, motor_now);
-	} else if (virt_conn || encoder_type != ENCODER_TYPE_NONE) {
-		read_encoder_phase_other(motor_now, conf_now, encoder_type);
-	} else {
-		motor_now->m_phase_out_advance = 0.0;
+	} else if (encoder_type != ENCODER_TYPE_NONE) {
+		read_encoder_phase_other(motor_now);
 	}
 
 #ifdef AD2S1205_SAMPLE_GPIO
@@ -4241,10 +4235,6 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 				foc_observer_update(state_now->v_alpha, state_now->v_beta,
 						state_now->i_alpha, state_now->i_beta,
 						dt, &(motor_now->m_observer_state), &motor_now->m_phase_now_observer, motor_now);
-
-				// Compensate from the phase lag caused by the switching frequency. This is important for motors
-				// that run on high ERPM compared to the switching frequency.
-				motor_now->m_phase_now_observer += motor_now->m_pll_speed * motor_now->p_obs_ofs_dt;
 				foc_norm_rad_fast((float*)&motor_now->m_phase_now_observer);
 			} else {
 				// Reconstruct stator flux from the new angle after an HFI or forced-angle interval.
@@ -4275,7 +4265,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 			case FOC_SENSOR_MODE_ENCODER:
 				// The same as in sensor_mode_other, which rotates the motor until the index is found
-				if (UTILS_LIKELY(encoder_index_found_fast() || virtual_motor_is_connected())) {
+				if (UTILS_LIKELY(encoder_index_found_fast())) {
 					state_now->phase = foc_correct_encoder_sl(
 							motor_now->m_phase_now_observer,
 							motor_now->m_phase_now_encoder,
@@ -4433,7 +4423,7 @@ mtpa_run_fw:
 			const float bemf = conf_now->foc_motor_flux_linkage * speed_abs;
 			const float v_max = fk->one_by_sqrt3 * conf_now->l_max_duty * state_now->v_bus;
 			if (UTILS_UNLIKELY(bemf > v_max || motor_now->m_i_fw_set > 0.0f)) {
-				control_loop_fw_bemf_track(motor_now, conf_now, speed_abs, bemf, v_max, dt);
+				control_loop_fw_bemf_track(motor_now, conf_now, speed_abs, v_max, dt);
 			}
 		}
 
@@ -4521,7 +4511,15 @@ mtpa_control_current:
 		pll_speed += conf_now->foc_pll_ki * delta_theta * dt;
 
 		// pll wind-up protection
-		utils_truncate_number_abs(&pll_speed, fabsf(spd_fast) * 3.0f);
+		float spd_limit = fabsf(spd_fast);
+		if (UTILS_UNLIKELY(M_SAT(motor_now)->injecting)) {
+			// The noise takes the fast speed through zero while the motor turns
+			const float spd_sat = fabsf(M_SAT(motor_now)->sat.speed);
+			if (spd_sat > spd_limit) {
+				spd_limit = spd_sat;
+			}
+		}
+		utils_truncate_number_abs(&pll_speed, spd_limit * 3.0f);
 
 		motor_now->m_pll_phase = pll_phase;
 		motor_now->m_pll_speed = pll_speed;
@@ -4580,9 +4578,11 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 
 	// Follow parameters that were written directly to the configuration
 	foc_precalc_live_values(motor);
+	hfi_foc_slow(M_SAT(motor), motor, dt);
 
 	// Calculate temperature-compensated parameters here
-	if (mc_interface_temp_motor_filtered() > -30.0) {
+	// The estimate comes from the resistance itself and is only for the limit
+	if (mc_interface_temp_motor_filtered() > -30.0 && conf_now->m_motor_temp_sens_type != TEMP_SENSOR_ESTIMATE) {
 		float comp_fact = 1.0 + 0.00386 * (mc_interface_temp_motor_filtered() - conf_now->foc_temp_comp_base_temp);
 		motor->m_res_temp_comp = conf_now->foc_motor_r * comp_fact;
 		motor->m_current_ki_temp_comp = conf_now->foc_current_ki * comp_fact;
@@ -4699,6 +4699,17 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 			conf_now->foc_openloop_rpm);
 
 	utils_truncate_number_abs(&openloop_rpm_max, conf_now->foc_openloop_rpm);
+	// The observer follows a turning rotor from a few percent of the top speed on, also under full
+	// current. The open loop starts only below that, as it would take the angle away from it, and
+	// then still runs up to the open loop speed.
+	float start_rpm = openloop_rpm_max;
+	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS && conf_now->foc_motor_flux_linkage > 1e-6f) {
+		// The flux observer also starts a rotor from rest and follows it through a stall and through
+		// zero speed. There the open loop would take the angle away from it, and its ramp runs away
+		// from a heavy rotor, so it does not start.
+		start_rpm = conf_now->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX ? 0.0f : fminf(start_rpm,
+				RADPS2RPM_f(FOC_SLOW_PART * ONE_BY_SQRT3) * motor->m_motor_state.v_bus * motor->p_flux_linkage_inv);
+	}
 
 	motor_pid_state_t *pid_ol = motor->m_pid;
 	float openloop_rpm = openloop_rpm_max;
@@ -4727,7 +4738,7 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 	utils_norm_angle_rad((float*)&motor->m_phase_now_encoder_no_index);
 
 	if (pid_ol) {
-		if (fabsf(motor->m_pll_speed) < RPM2RADPS_f(openloop_rpm_max) &&
+		if (fabsf(motor->m_pll_speed) < RPM2RADPS_f(start_rpm) &&
 				pid_ol->m_min_rpm_hyst_timer < conf_now->foc_sl_openloop_hyst) {
 			pid_ol->m_min_rpm_hyst_timer += dt;
 		} else if (pid_ol->m_min_rpm_hyst_timer > 0.0) {
@@ -4789,8 +4800,10 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 		const volatile float id_tmp = motor->m_motor_state.id;
 		const volatile float iq_tmp = motor->m_motor_state.iq;
 
-		motor->m_samples.avg_current_tot += NORM2_f(id_tmp, iq_tmp);
-		motor->m_samples.avg_voltage_tot += NORM2_f(vd_tmp, vq_tmp);
+		motor->m_samples.id_tot += id_tmp;
+		motor->m_samples.iq_tot += iq_tmp;
+		motor->m_samples.vd_tot += vd_tmp;
+		motor->m_samples.vq_tot += vq_tmp;
 		motor->m_samples.sample_num++;
 	}
 
@@ -4805,20 +4818,9 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 	// 4.0 scaling is kind of arbitrary, but it should make configs from old VESC Tools more likely to work.
 	motor->m_gamma_now = gamma_tmp * 4.0;
 
-	// Run resistance observer
-	// See "An adaptive flux observer for the permanent magnet synchronous motor"
-	// https://doi.org/10.1002/acs.2587
+	// Resistance and temperature of the winding
 	if (motor->m_pid) {
-		motor_pid_state_t *pid = motor->m_pid;
-		float res_est_gain = 0.00002;
-		float i_abs_sq = SQ(motor->m_motor_state.i_abs);
-		pid->m_res_est = pid->m_r_est_state - 0.5 * res_est_gain * conf_now->foc_motor_l * i_abs_sq;
-		float res_dot = -res_est_gain * (pid->m_res_est * i_abs_sq + motor->m_speed_est_fast *
-				(motor->m_motor_state.i_beta * motor->m_observer_state.x1 - motor->m_motor_state.i_alpha * motor->m_observer_state.x2) -
-				(motor->m_motor_state.i_alpha * motor->m_motor_state.v_alpha + motor->m_motor_state.i_beta * motor->m_motor_state.v_beta));
-		pid->m_r_est_state += res_dot * dt;
-
-		utils_truncate_number(&pid->m_r_est_state, conf_now->foc_motor_r * 0.25, conf_now->foc_motor_r * 3.0);
+		foc_temp_update(motor, dt);
 	}
 
 	// Current offset calibration if motor is undriven
@@ -5209,7 +5211,6 @@ static __attribute__((noinline, cold)) void control_current_pf_fault_sq(
 
 static __attribute__((noinline)) void control_current_pwm_mode(
 		motor_all_state_t *motor, const mc_configuration *conf_now, bool do_hfi) {
-	if (virtual_motor_is_connected()) return;
 	const motor_state_t *state_m = &motor->m_motor_state;
 	if (conf_now->foc_short_ls_on_zero_duty && !do_hfi &&
 			foc_svm_is_zero(state_m->mod_alpha_raw, state_m->mod_beta_raw, motor)) {
@@ -5295,14 +5296,16 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 	// With SAT_COMP_CC_KP Kp of each axis follows its incremental inductance, see foc_sat_update,
 	// over the motor inductance that Kp is tuned for, and Ki stays, so that Ki / Kp follows R / L and
 	// the bandwidth stays. At most Kp at zero current, so that the saturation model beyond the
-	// measured currents cannot raise it, and at least a quarter of that. In the order of
-	// fminf(fmaxf(l, l_min), l_max), so that a NaN gives the lower limit.
+	// measured currents cannot raise it, and at least 5 % of that, as the incremental inductance of
+	// strongly saturated motors falls to 5 % at peak current, and a higher limit would raise the
+	// bandwidth there by that much. In the order of fminf(fmaxf(l, l_min), l_max), so that a NaN
+	// gives the lower limit.
 	float kp_d = kp;
 	float kp_q = kp;
 	if (UTILS_UNLIKELY(motor->p_cc_l_inv > 0.0f)) {
 		const float kp_per_l = kp * motor->p_cc_l_inv;
-		const float ld_min = 0.25f * motor->p_ld;
-		const float lq_min = 0.25f * motor->p_lq;
+		const float ld_min = 0.05f * motor->p_ld;
+		const float lq_min = 0.05f * motor->p_lq;
 		float ldd = motor->m_sat.ldd;
 		float lqq = motor->m_sat.lqq;
 		ldd = ldd > ld_min ? ldd : ld_min;
@@ -5325,6 +5328,10 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 	const mc_foc_cc_decoupling_mode dec = conf_now->foc_cc_decoupling;
 	if (motor->m_control_mode < CONTROL_MODE_HANDBRAKE && dec != FOC_CC_DECOUPLING_DISABLED) {
 		float w = motor->m_speed_est_fast; // Electrical speed in rad/s
+		if (UTILS_UNLIKELY(M_SAT(motor)->injecting)) {
+			// Without the noise of the angle steps, which would turn into torque
+			w = M_SAT(motor)->sat.speed;
+		}
 		float dec_vq = 0.0f;
 		bool add_bemf;
 		if (use_flux) {
@@ -5470,7 +5477,7 @@ FOC_ICODERAM static __attribute__((noinline)) bool control_current_hfi_sat_out(
 	foc_svm_apply(mod.x, mod.y, motor, TIM1);
 #endif
 	motor->m_cc_was_hfi = true;
-	if (motor->m_pwm_mode != FOC_PWM_ENABLED && !virtual_motor_is_connected()) {
+	if (motor->m_pwm_mode != FOC_PWM_ENABLED) {
 		start_pwm_hw(motor);
 	}
 	return true;
@@ -5547,6 +5554,10 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	float i_abs_f_val = NORM2_f(id_f, iq_f);
 	bool use_flux = foc_flux_controls_angle_fast(motor) && !do_hfi;
 	use_flux = use_flux && !sat_inj;
+	// The angle sources give the angle at the current sample, and the voltage is applied p_out_delay later.
+	// HFI injects at its own angle, and an override is the angle to apply.
+	motor->m_phase_out_advance = motor->m_cc_was_hfi || motor->m_phase_override ?
+			0.0f : foc_out_lead(motor, use_flux);
 	const bool was_1dof = motor->m_1dof.active;
 	state_m->i_abs_filter = i_abs_f_val;
 
@@ -5598,12 +5609,8 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	float mod_alpha = c * state_m->mod_d - s * state_m->mod_q;
 	float mod_beta = c * state_m->mod_q + s * state_m->mod_d;
 
-	// Ahead by what the rotor turns until the voltage is applied. An encoder that gives the angle
-	// has its lead from where it is read, and the flux observer has its own when it gives the angle.
-	float lead = motor->m_phase_out_advance;
-	if (use_flux) {
-		lead = foc_flux_lead(motor);
-	}
+	// Ahead by what the rotor turns until the voltage is applied
+	const float lead = motor->m_phase_out_advance;
 	if (lead != 0.0f) {
 		foc_rotate_lead(lead, &mod_alpha, &mod_beta);
 	}
@@ -5630,6 +5637,11 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 #endif
 		mod_alpha_out = clipped.a;
 		mod_beta_out = clipped.b;
+	} else if (UTILS_LIKELY(!do_hfi && !sat->injecting)) {
+		// Audio limits the output to its circle, so the observer gets the voltage after it
+		audio_inject(motor, dt, voltage_normalize, s, c);
+		mod_alpha_out = state_m->mod_alpha_raw;
+		mod_beta_out = state_m->mod_beta_raw;
 	} else if (UTILS_UNLIKELY(motor->p_overmod_radius > 1.0f &&
 			(motor->m_1dof.active ||
 			SQ(mod_alpha_out) + SQ(mod_beta_out) > SQ(fk->sqrt3_by_2 * conf_now->l_max_duty)))) {
@@ -5652,14 +5664,9 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 		return;
 	}
 
-	if (UTILS_UNLIKELY(motor->m_audio.mode != MC_AUDIO_OFF || do_hfi)) {
-		if (UTILS_LIKELY(!do_hfi)) {
-			audio_inject(motor, dt, voltage_normalize, s, c);
-		} else {
-			control_current_do_hfi_cold(motor, dt, voltage_normalize, s, c);
-		}
-	}
-	if (UTILS_LIKELY(!do_hfi)) {
+	if (UTILS_UNLIKELY(do_hfi)) {
+		control_current_do_hfi_cold(motor, dt, voltage_normalize, s, c);
+	} else {
 #ifdef HW_HAS_DUAL_MOTORS
 		if (motor == &m_motor_2) {
 			CURRENT_FILTER_ON_M2();
@@ -6140,51 +6147,10 @@ static __attribute__((noinline, cold)) float encoder_correction(float enc_ang) {
 /**
  * Read the encoder and calculate the electrical angle from it. In RAM with the read of the
  * sin/cos encoder, which is the encoder with the most work in this interrupt.
- *
- * @param type
- * The encoder that is configured, or ENCODER_TYPE_NONE if only the virtual motor is connected.
  */
-FOC_AUX static __attribute__((noinline, cold)) void read_encoder_phase_virtual(
-		motor_all_state_t *motor_now, const mc_configuration *conf_now, bool encoder_mode) {
-	(void)conf_now;
-	motor_now->m_phase_out_advance = 0.0f;
-	float enc_ang = 0.0f;
-	if (encoder_mode) {
-		enc_ang = virtual_motor_get_angle_deg();
-		float turns = enc_ang * motor_now->p_enc_scale + motor_now->p_enc_ofs;
-		if (UTILS_UNLIKELY(g_backup.enc_corr_en == 1)) {
-			turns -= encoder_correction(enc_ang) * (float)(1.0 / 360.0);
-		}
-		turns -= (float)(int)(turns + 0.5f);
-		if (UTILS_UNLIKELY(turns > 0.5f)) {
-			turns -= 1.0f;
-		}
-		motor_now->m_phase_now_encoder = turns * (float)(2.0 * M_PI);
-	}
-	motor_now->m_enc_ang_deg = enc_ang;
-}
-
-static void read_encoder_phase_other(motor_all_state_t *motor_now, const mc_configuration *conf_now,
-		encoder_type_t type) {
-	const bool encoder_mode = conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER ||
-			conf_now->foc_sensor_mode == FOC_SENSOR_MODE_ENCODER_AB;
-
-	if (UTILS_UNLIKELY(virtual_motor_is_connected())) {
-		read_encoder_phase_virtual(motor_now, conf_now, encoder_mode);
-		return;
-	}
-
+static void read_encoder_phase_other(motor_all_state_t *motor_now) {
 	// SinCos is read by enc_sincos_read_phase_fast
 	const float enc_ang = encoder_read_deg();
-
-	// ABI gives the angle at the current sample, but the voltage is applied p_out_delay later. The
-	// observer has its own offset and the other encoders are read asynchronously.
-	float phase_out_advance = 0.0f;
-	if (encoder_mode && motor_now->m_using_encoder &&
-			(type == ENCODER_TYPE_ABI || type == ENCODER_TYPE_PWM_ABI)) {
-		phase_out_advance = motor_now->m_speed_est_fast * motor_now->p_out_delay;
-	}
-	motor_now->m_phase_out_advance = phase_out_advance;
 
 	FOC_PROFILE_LINE_FINE();
 
@@ -6278,21 +6244,17 @@ static float control_loop_off(motor_all_state_t *motor_now, float dt, bool is_se
 					state_now->i_alpha, state_now->i_beta,
 					dt, &(motor_now->m_observer_state), shorted ? &phase_shorted : 0, motor_now);
 
-	// The observer phase offset has to be added here as well, with 0.5 switching cycles offset
-	// compared to when running. Otherwise going from undriven to driven causes a current
-	// spike.
-	float phase_offset = conf_now->foc_observer_offset;
 	if (shorted) {
 		// The state of Ortega is the stator flux, which only has the angle of the rotor without
 		// current. Its phase output subtracts the current, as when running. Without that the angle stopped
 		// during the short and the short was released at speed.
 		motor_now->m_phase_now_observer = phase_shorted;
-		phase_offset += 0.5;
 	} else {
+		// The current controllers start from the back-EMF in this frame. Half a period ahead of the mean of the last
+		// two flux vectors gave Ortega and MxLemming the smallest current spike when driven again in the FOC simulator.
 		motor_now->m_phase_now_observer = utils_fast_atan2(motor_now->m_x2_prev + motor_now->m_observer_state.x2,
-														   motor_now->m_x1_prev + motor_now->m_observer_state.x1);
+				motor_now->m_x1_prev + motor_now->m_observer_state.x1) + 0.5f * motor_now->m_pll_speed * dt;
 	}
-	motor_now->m_phase_now_observer += motor_now->m_pll_speed * dt * phase_offset;
 	utils_norm_angle_rad((float*)&motor_now->m_phase_now_observer);
 
 	motor_now->m_x1_prev = motor_now->m_observer_state.x1;
@@ -6718,6 +6680,11 @@ FOC_AUX static __attribute__((noinline)) FOC_NOIPA float control_mode_cold(motor
 
 	if (control_mode == CONTROL_MODE_CURRENT_BRAKE) {
 		float brake_current = MAX(state_now->i_abs_filter, state_now->i_abs);
+		if (M_SAT(motor_now)->injecting) {
+			// LC-HFI holds a d current beside the brake current. With it the total stays above the setting
+			// of a hard brake, and the wheel would shake at the stop instead of being held by the short.
+			brake_current = MAX(fabsf(state_now->iq_filter), fabsf(state_now->iq));
+		}
 		if ((SIGN(speed_fast_now) != SIGN(motor_now->m_br_speed_before) ||
 				SIGN(vq_now) != SIGN(motor_now->m_br_vq_before) ||
 				fabsf(motor_now->m_duty_filtered) < 0.001f || motor_now->m_br_no_duty_samples < 10) &&
@@ -6885,7 +6852,7 @@ static float sensor_mode_other(motor_all_state_t *motor_now, const mc_configurat
 
 	switch (conf_now->foc_sensor_mode) {
 	case FOC_SENSOR_MODE_ENCODER:
-		if (encoder_index_found() || virtual_motor_is_connected()) {
+		if (encoder_index_found()) {
 			state_now->phase = foc_correct_encoder(
 					motor_now->m_phase_now_observer,
 					motor_now->m_phase_now_encoder,
@@ -6910,7 +6877,7 @@ static float sensor_mode_other(motor_all_state_t *motor_now, const mc_configurat
 			encoder_set_deg(enc_deg);
 		}
 
-		if (encoder_index_found() || virtual_motor_is_connected()) {
+		if (encoder_index_found()) {
 			state_now->phase = foc_correct_encoder(
 					motor_now->m_phase_now_observer,
 					motor_now->m_phase_now_encoder,

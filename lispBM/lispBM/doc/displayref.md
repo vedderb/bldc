@@ -2448,7 +2448,7 @@ Get a pixel value from an image. The form of an `img-getpix` expression is `(img
 
 ### img-text
 
-Draw text into an image. The form of an `img-text` expression is `(img-text image x1 y1 fg bg font)`. 
+Draw text into an image. The form of an `img-text` expression is `(img-text image x1 y1 fg bg font text)`. 
 
 |Arg || 
  |----|----|
@@ -2456,6 +2456,7 @@ Draw text into an image. The form of an `img-text` expression is `(img-text imag
  `x1 y1` | Position  x,y.
  `fg bg` | Foreground and Background color.
  `font` | font to use. This should be a bin type font as created by for example VESC Tool. The font file can be `imported` or loaded depending on platform
+ `text` | The text to draw, as a string.
  
 
 <table>

@@ -556,6 +556,10 @@ FOC_ICODERAM foc_vec2_t foc_svm_apply_and_limit(float alpha, float beta,
 void foc_observer_update_legacy_call(float v_alpha, float v_beta, float i_alpha, float i_beta,
 		float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
 	foc_observer_update_legacy(v_alpha, v_beta, i_alpha, i_beta, dt, state, phase, motor);
+	// The voltage they integrate is centred on the current sample, which takes their angle half a period past it
+	if (phase) {
+		*phase -= 0.5f * dt * motor->m_pll_speed;
+	}
 }
 
 // In flash: mutually exclusive with 1-DOF control (p_fw_enabled is false when 1-DOF is active).
@@ -789,12 +793,23 @@ void foc_precalc_live_values(motor_all_state_t *motor) {
 	// The HFI voltage goes from foc_hfi_voltage_run at -0.01 A to foc_hfi_voltage_max at l_current_max
 	motor->p_hfi_voltage_slope = (conf_now->foc_hfi_voltage_max - conf_now->foc_hfi_voltage_run) /
 			(conf_now->l_current_max + 0.01);
-	// Saturation model, see foc_sat_update. 0 turns each term off.
-	motor->p_sat_iq_inv = fabsf(conf_now->foc_sat_iq) > 0.01 ? 1.0 / conf_now->foc_sat_iq : 0.0;
-	motor->p_sat_id_inv = fabsf(conf_now->foc_sat_id) > 0.01 ? 1.0 / conf_now->foc_sat_id : 0.0;
-	motor->p_sat_ix_inv = fabsf(conf_now->foc_sat_ix) > 0.01 ? 1.0 / conf_now->foc_sat_ix : 0.0;
-	motor->p_sat_ixx_inv2 = fabsf(conf_now->foc_sat_ixx) > 0.01 ? 1.0 / SQ(conf_now->foc_sat_ixx) : 0.0;
-	motor->p_sat_cross = motor->p_lq > 1e-12 ? 0.25 / motor->p_lq : 0.0;
+	// Saturation model, see foc_sat_update. A current of 0 turns its term off, and an inductance of 0
+	// takes that of foc_motor_l and foc_motor_ld_lq_diff.
+	const float sat_lq0 = conf_now->foc_sat_lq0 > 1e-9 ? conf_now->foc_sat_lq0 : motor->p_lq;
+	float sat_floor = conf_now->foc_sat_lq_floor;
+	utils_truncate_number(&sat_floor, 0.0, 1.0);
+	motor->p_sat_ll = sat_lq0 * sat_floor;
+	motor->p_sat_l1 = sat_lq0 - motor->p_sat_ll;
+	motor->p_sat_ld0 = conf_now->foc_sat_ld0 > 1e-9 ? conf_now->foc_sat_ld0 : motor->p_ld;
+	const float sat_q = fabsf(conf_now->foc_sat_iq) > 0.01 ? 1.7320508 / fabsf(conf_now->foc_sat_iq) : 0.0;
+	motor->p_sat_q = sat_q;
+	motor->p_sat_qx = fabsf(conf_now->foc_sat_iqx) > 0.01 ? sat_q / conf_now->foc_sat_iqx : 0.0;
+	motor->p_sat_x = fabsf(conf_now->foc_sat_ix) > 0.01 ? 1.0 / conf_now->foc_sat_ix : 0.0;
+	motor->p_sat_xx = fabsf(conf_now->foc_sat_ixx) > 0.01 ?
+			SIGN(conf_now->foc_sat_ixx) / SQ(conf_now->foc_sat_ixx) : 0.0;
+	motor->p_sat_d = fabsf(conf_now->foc_sat_id) > 0.01 ? 1.0 / conf_now->foc_sat_id : 0.0;
+	motor->p_sat_dd = fabsf(conf_now->foc_sat_idd) > 0.01 ?
+			SIGN(conf_now->foc_sat_idd) / SQ(conf_now->foc_sat_idd) : 0.0;
 	motor->p_cc_l_inv = (conf_now->foc_sat_comp_mode & SAT_COMP_CC_KP) && conf_now->foc_motor_l > 1e-9 &&
 			motor->p_ld > 1e-9 ? 1.0 / conf_now->foc_motor_l : 0.0;
 	motor->p_flux_linkage_inv = 1.0 / conf_now->foc_motor_flux_linkage;
@@ -825,7 +840,6 @@ void foc_precalc_live_values(motor_all_state_t *motor) {
 		s1->p_r_inv_ld_dt = conf_now->foc_motor_r * motor->p_inv_ld * dt;
 		s1->p_ld_minus_lq = motor->p_ld - motor->p_lq;
 	}
-	motor->p_obs_ofs_dt = motor->p_dt * (0.5f + conf_now->foc_observer_offset);
 	const float enc_inv = conf_now->foc_encoder_inverted ? -1.0f : 1.0f;
 	motor->p_enc_scale = enc_inv * conf_now->foc_encoder_ratio * (float)(1.0 / 360.0);
 	// Add 2 whole turns so turns stays >= 0 before rounding into [-0.5, 0.5).

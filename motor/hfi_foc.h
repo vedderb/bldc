@@ -24,6 +24,7 @@ typedef struct {
 	hfi_vec_t next; // V7 preload while injecting
 	hfi_vec_t lag, terminal[3]; // Terminal voltages while coasting
 	float coast_time, coast_turn;
+	float duty_max; // Duty cycle that leaves room for the carrier
 	float ceiling_s3, crossover, r_inv_pm, mod_mag;
 	float least; // d current that stays without q current
 	float slot; // From the configuration, where that in sat has a limit
@@ -40,13 +41,14 @@ bool hfi_foc_supported(const volatile mc_configuration *c, float rate);
 // A stored profile whose reference current resolves on the shunts
 // (amps per ADC count) and fits within the absolute phase limit.
 bool hfi_foc_has_profile(const volatile mc_configuration *c, float amps_per_count);
-// Refuse the sensor mode when it is written, not when the motor fails to start.
+// Checked when the sensor mode is written, not when the motor fails to start.
 // Other motor types keep the HFI settings unused.
 bool hfi_foc_config_ok(const volatile mc_configuration *c, float amps_per_count);
 
 // After foc_precalc_values. False means the running carrier must stop.
 bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m);
 void hfi_foc_reset(hfi_foc_t *h);
+void hfi_foc_slow(hfi_foc_t *h, const motor_all_state_t *m, float dt);
 void hfi_foc_stop(hfi_foc_t *h, motor_all_state_t *m);
 bool hfi_foc_catch_rotor(const hfi_foc_t *h, motor_all_state_t *m);
 void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m);

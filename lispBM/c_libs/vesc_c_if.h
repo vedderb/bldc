@@ -234,6 +234,10 @@ typedef enum {
 	VESC_PIN_HW_2,
 	VESC_PIN_NRF_SWDIO,
 	VESC_PIN_NRF_SWCLK,
+	VESC_PIN_ADC3,
+	// The inputs of the sin/cos encoder, for io_read_analog only
+	VESC_PIN_ENC_SIN,
+	VESC_PIN_ENC_COS,
 } VESC_PIN;
 
 typedef enum {
@@ -787,6 +791,9 @@ typedef struct {
 	// where it came from. There is one handler. NULL removes it.
 	bool (*set_command_handler)(void (*func)(unsigned char *data, unsigned int len,
 			void (*reply_func)(unsigned char *data, unsigned int len)));
+	// The input voltage of the last ADC sample, also from the PWM callback. mc_get_input_voltage_filtered
+	// is too slow for the ripple.
+	float (*mc_get_input_voltage)(void);
 } vesc_c_if;
 
 typedef struct {

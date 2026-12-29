@@ -308,7 +308,7 @@ include $(RULESPATH)/rules.mk
 # shared.
 # The LC-HFI estimator is tuned and tested without it.
 $(addprefix $(OBJDIR)/,mcpwm_foc.o foc_math.o foc_1dof.o mc_interface.o enc_sincos.o foc_flux.o hfi_saturation.o \
-	hfi_foc.o): COPT += -ffp-contract=off
+	hfi_foc.o foc_temp.o): COPT += -ffp-contract=off
 
 build/$(PROJECT)/$(PROJECT).bin: build/$(PROJECT)/$(PROJECT).elf
 	$(BIN) build/$(PROJECT)/$(PROJECT).elf build/$(PROJECT)/$(PROJECT).bin --gap-fill 0xFF

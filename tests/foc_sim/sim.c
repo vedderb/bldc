@@ -60,6 +60,7 @@ static const struct {
 		{"current_noise", &sim_effects.current_noise, 0., "Noise of the currents, ADC counts RMS"},
 		{"winding", &sim_effects.winding, 0., "Part that the resistance of a hot winding is higher"},
 		{"magnets", &sim_effects.magnets, 0., "Part of their strength that hot magnets lose"},
+		{"work", &sim_effects.work, 0., "Time in ms that a thread works before it sleeps again"},
 };
 #define EFFECTS			(sizeof(m_effects) / sizeof(m_effects[0]))
 

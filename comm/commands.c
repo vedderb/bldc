@@ -307,28 +307,24 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		break;
 
 	case COMM_ERASE_NEW_APP_ALL_CAN:
-		if (nrf_driver_ext_nrf_running()) {
-			nrf_driver_pause(6000);
-		}
-
-		data[-1] = COMM_ERASE_NEW_APP;
-		comm_can_send_buffer(255, data - 1, len + 1, 2);
-		chThdSleepMilliseconds(1500);
-		/* Falls through. */
-		/* no break */
 	case COMM_ERASE_NEW_APP: {
-		int32_t ind = 0;
+		uint8_t send_buffer[2] = {COMM_ERASE_NEW_APP, 0};
 
-		if (nrf_driver_ext_nrf_running()) {
-			nrf_driver_pause(6000);
+		if (len >= 4U) {
+			if (nrf_driver_ext_nrf_running()) {
+				nrf_driver_pause(packet_id == COMM_ERASE_NEW_APP_ALL_CAN ? 7500 : 6000);
+			}
+			if (packet_id == COMM_ERASE_NEW_APP_ALL_CAN) {
+				data[-1] = COMM_ERASE_NEW_APP;
+				comm_can_send_buffer(255, data - 1, 5, 2);
+				chThdSleepMilliseconds(1500);
+			}
+			int32_t ind = 0;
+			uint16_t flash_res = flash_helper_erase_new_app(buffer_get_uint32(data, &ind));
+			send_buffer[1] = flash_res == FLASH_COMPLETE ? 1 : 0;
 		}
-		uint16_t flash_res = flash_helper_erase_new_app(buffer_get_uint32(data, &ind));
 
-		ind = 0;
-		uint8_t send_buffer[50];
-		send_buffer[ind++] = COMM_ERASE_NEW_APP;
-		send_buffer[ind++] = flash_res == FLASH_COMPLETE ? 1 : 0;
-		reply_func(send_buffer, ind);
+		reply_func(send_buffer, 2);
 	} break;
 
 	case COMM_WRITE_NEW_APP_DATA_ALL_CAN_LZO:
@@ -561,15 +557,13 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 				mcconf->foc_offsets_voltage_undriven[2] = mcconf_old->foc_offsets_voltage_undriven[2];
 			}
 
-			commands_apply_mcconf_hw_limits(mcconf);
-			// An unusable HFI setup would leave a motor that does not start.
-			if (!hfi_foc_config_ok(mcconf, FAC_CURRENT)) {
-				commands_printf("Not written: LC-HFI needs FOC, V0 sampling at 20 to %d kHz, "
-						"detected motor parameters, a valid fit and enough drive current for the probe",
-						HFI_FOC_MAX_KHZ);
-				mempools_free_mcconf(mcconf);
-				break;
+			// Before the hardware limits, as they take priority.
+			if (mcconf->motor_type == MOTOR_TYPE_FOC && mcconf->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI) {
+				mcconf->foc_control_sample_mode = FOC_CONTROL_SAMPLE_MODE_V0;
+				utils_truncate_number(&mcconf->foc_f_zv, 20000.0, HFI_FOC_MAX_KHZ * 1000.0);
 			}
+
+			commands_apply_mcconf_hw_limits(mcconf);
 #ifdef HW_HAS_DUAL_MOTORS
 			// Both motors share the PWM timer, so the other motor gets this rate too.
 			int motor_this = mc_interface_get_motor_thread();
@@ -577,17 +571,18 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			const volatile mc_configuration *other = mc_interface_get_configuration();
 			mc_interface_select_motor_thread(motor_this);
 			if (other->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI &&
-					mcconf->foc_f_zv != other->foc_f_zv &&
 					!hfi_foc_supported(other, mcconf->foc_f_zv)) {
-				commands_printf("Not written: LC-HFI on the other motor cannot use this PWM frequency");
-				mempools_free_mcconf(mcconf);
-				break;
+				mcconf->foc_f_zv = other->foc_f_zv;
 			}
 #endif
+			// An unusable HFI setup would leave a motor that does not start.
+			if (!hfi_foc_config_ok(mcconf, FAC_CURRENT)) {
+				commands_printf("LC-HFI needs detected motor parameters, a valid fit and enough drive "
+						"current for the probe, using sensorless");
+				mcconf->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
+			}
 			if (!conf_general_store_mc_configuration(mcconf, mc_interface_get_motor_thread() == 2)) {
-				commands_printf("Not written: could not store the motor configuration");
-				mempools_free_mcconf(mcconf);
-				break;
+				commands_printf("Warning: Could not store mcconf, it is lost on reboot");
 			}
 			mc_interface_set_configuration(mcconf);
 			chThdSleepMilliseconds(200);
@@ -2218,8 +2213,16 @@ static THD_FUNCTION(blocking_thread, arg) {
 				float offset = 0.0;
 				float ratio = 0.0;
 				bool inverted = false;
-				mcpwm_foc_encoder_detect(current, false, &offset, &ratio, &inverted);
+				int fault = mcpwm_foc_encoder_detect(current, false, &offset, &ratio, &inverted);
 				mc_interface_set_configuration(mcconf_old);
+
+				// VESC Tool takes an offset above 1000 as a failed detection. 1001 is for no
+				// encoder, and a fault is 1100 plus the fault code.
+				if (fault != FAULT_CODE_NONE) {
+					offset = 1100.0 + (float)fault;
+					ratio = 0.0;
+					inverted = false;
+				}
 
 				ind = 0;
 				send_buffer[ind++] = COMM_DETECT_ENCODER;

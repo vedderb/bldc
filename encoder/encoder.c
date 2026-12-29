@@ -646,7 +646,10 @@ float encoder_get_error_rate(void) {
 		res = encoder_cfg_as504x.state.spi_error_rate;
 		break;
 	case ENCODER_TYPE_MT6816:
-		res = encoder_cfg_mt6816.state.encoder_no_magnet_error_rate;
+		res = encoder_cfg_mt6816.state.spi_error_rate;
+		if (encoder_cfg_mt6816.state.encoder_no_magnet_error_rate > res) {
+			res = encoder_cfg_mt6816.state.encoder_no_magnet_error_rate;
+		}
 		break;
 	case ENCODER_TYPE_MT6835:
 		res = encoder_cfg_mt6835.state.spi_error_rate;
@@ -702,6 +705,24 @@ void encoder_check_faults(volatile mc_configuration *m_conf, bool is_second_moto
 			mcpwm_foc_is_using_encoder();
 
 	if (is_foc_encoder) {
+#ifndef HW_SPI_DEV
+		// This hardware has no SPI for these encoders, so encoder_init did not start them and
+		// there is no angle.
+		switch (m_conf->m_sensor_port_mode) {
+		case SENSOR_PORT_MODE_MT6816_SPI_HW:
+		case SENSOR_PORT_MODE_MT6835_SPI_HW:
+		case SENSOR_PORT_MODE_TLE5012_SSC_HW:
+		case SENSOR_PORT_MODE_AS5x47U_SPI:
+		case SENSOR_PORT_MODE_BISSC:
+		case SENSOR_PORT_MODE_MA782:
+			mc_interface_fault_stop(FAULT_CODE_ENCODER_SPI, is_second_motor, false);
+			break;
+
+		default:
+			break;
+		}
+#endif
+
 		switch (m_conf->m_sensor_port_mode) {
 		case SENSOR_PORT_MODE_AS5047_SPI:
 			if (encoder_cfg_as504x.state.spi_error_rate > 0.05) {
@@ -723,6 +744,9 @@ void encoder_check_faults(volatile mc_configuration *m_conf, bool is_second_moto
 			break;
 
 		case SENSOR_PORT_MODE_MT6816_SPI_HW:
+			if (encoder_cfg_mt6816.state.spi_error_rate > 0.05) {
+				mc_interface_fault_stop(FAULT_CODE_ENCODER_SPI, is_second_motor, false);
+			}
 			if (encoder_cfg_mt6816.state.encoder_no_magnet_error_rate > 0.05) {
 				mc_interface_fault_stop(FAULT_CODE_ENCODER_NO_MAGNET, is_second_motor, false);
 			}
@@ -897,6 +921,10 @@ static void terminal_encoder(int argc, const char **argv) {
 		break;
 
 	case SENSOR_PORT_MODE_MT6816_SPI_HW:
+		commands_printf("SPI encoder value: %d, errors: %d, error rate: %.3f %%",
+				encoder_cfg_mt6816.state.spi_val,
+				encoder_cfg_mt6816.state.spi_error_cnt,
+				(double)(encoder_cfg_mt6816.state.spi_error_rate * 100.0));
 		commands_printf("Low flux error (no magnet): errors: %d, error rate: %.3f %%",
 				encoder_cfg_mt6816.state.encoder_no_magnet_error_cnt,
 				(double)(encoder_cfg_mt6816.state.encoder_no_magnet_error_rate * 100.0));
@@ -1056,8 +1084,14 @@ static void terminal_encoder(int argc, const char **argv) {
 
 static void terminal_encoder_clear_errors(int argc, const char **argv) {
 	(void)argc; (void)argv;
-	encoder_reset_errors();
-	commands_printf("Done!\n");
+
+	if (m_encoder_type_now == ENCODER_TYPE_TS5700N8501 ||
+			m_encoder_type_now == ENCODER_TYPE_AD2S1205_SPI) {
+		encoder_reset_errors();
+		commands_printf("Done!\n");
+	} else {
+		commands_printf("Only the TS5700N8501 and the AD2S1205 have errors that can be cleared.\n");
+	}
 }
 
 static void terminal_encoder_clear_multiturn(int argc, const char **argv) {

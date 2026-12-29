@@ -56,6 +56,7 @@ bool enc_mt6816_init(MT6816_config_t *cfg) {
 
 	cfg->state.spi_error_rate = 0.0;
 	cfg->state.encoder_no_magnet_error_rate = 0.0;
+	cfg->state.last_update_time = timer_time_now(); // So that the first read has a small weight in the error rates
 
 	return true;
 }
@@ -107,13 +108,14 @@ void enc_mt6816_routine(MT6816_config_t *cfg) {
 	cfg->state.spi_val = pos;
 
 	if (spi_bb_check_parity(pos)) {
+		ema_step(&cfg->state.spi_error_rate, 0.0, alpha);
+
 		if (pos & MT6816_NO_MAGNET_ERROR_MASK) {
 			++cfg->state.encoder_no_magnet_error_cnt;
 			ema_step(&cfg->state.encoder_no_magnet_error_rate, 1.0, alpha);
 		} else {
 			pos = pos >> 2;
 			cfg->state.last_enc_angle = ((float) pos * 360.0) / 16384.0;
-			ema_step(&cfg->state.spi_error_rate, 0.0, alpha);
 			ema_step(&cfg->state.encoder_no_magnet_error_rate, 0.0, alpha);
 		}
 	} else {

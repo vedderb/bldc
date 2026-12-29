@@ -77,7 +77,6 @@ typedef enum ssc_direction {
 	SSC_WRITE = false
 } ssc_direction; 
 
-bool enc_tle5012_setup(TLE5012_config_t *cfg);
 tle5012_errortypes enc_tle5012_transfer(TLE5012_config_t *cfg, uint8_t address, uint16_t *data, ssc_direction read, bool safe);
 
 uint8_t crc8(uint8_t *data, uint8_t length);
@@ -94,7 +93,8 @@ bool enc_tle5012_init_sw_ssc(TLE5012_config_t *cfg) {
 	cfg->state.spi_error_rate = 0.0;
 	cfg->state.encoder_no_magnet_error_rate = 0.0;
 
-	return enc_tle5012_setup(cfg);
+	// The encoder is used with its own default settings
+	return true;
 }
 
 void enc_tle5012_deinit(TLE5012_config_t *cfg) {
@@ -104,106 +104,6 @@ void enc_tle5012_deinit(TLE5012_config_t *cfg) {
 	cfg->state.last_enc_angle = 0.0;
 	cfg->state.spi_error_rate = 0.0;
 
-}
-
-// set writable registers to known state and check communication.
-bool enc_tle5012_setup(TLE5012_config_t *cfg) {
-	/*
-	// TLE5012B E1000 (IIF) configuration:
-	IIF-type: E1000
-	The TLE5012B E1000 is preconfigured for Incremental Interface and fast angle update rate (42.7 μs). 
-	It is most suitable for BLDC motor commutation.
-	• Incremental Interface A/B mode.
-	• 12bit mode, one count per 0.088° angle step.
-	• Absolute count enabled.
-	• Autocalibration mode 1 enabled.
-	• Prediction disabled.
-	• Hysteresis set to 0.703°.
-	• IFA/IFB/IFC pins set to push-pull output.
-	• SSC interface’s DATA pin set to push-pull output.
-	• IFA/IFB/IFC pins set to strong driver, DATA pin set to strong driver, fast edge.
-	• Voltage spike filter on input pads disabled.
-
-	- Interface Mode1 Register
-		fir_md = 0b01  // Update Rate Setting (Filter Decimation), 42.7 μs (minimum)
-		clk_sel = 0    // Clock Source Select, internal
-		dspu_hold = 0  // DSPU in normal schedule operation, no watchdog reset
-		iif_mod = 0b01 // Incremental Interface Mode, A/B operation with Index on IFC pin
-		Offset = 0x06
-		mask = 0b11 00000000 1 0 1 11 // reserved unset only
-		word = 0b01 00000000 0 0 0 01
-	- Interface Mode2 Register
-		predict: 0     // prediction disabled
-		autocal = 0b01 //auto-cal. mode 1: update every angle update cycle
-			           // change autocal to 0b00? (no auto-calibration)
-		Offset = 0x08
-		mask = 0b0 1111111111 1 1 11
-		word = 0b0 1111111111 0 0 01
-	- Interface Mode3 Register
-		spikef = 0   // Analog Spike Filter of Input Pads, disabled
-		ssc_od = 0   // SSC-Interface Data Pin Output Mode, Push-Pull
-		PAD_drv = 00 // Configuration of Pad-Driver, 
-					 // IFA/IFB/IFC: strong driver, DATA: strong driver, fast edge
-		Offset = 0x09
-		mask = 0b00000000000 1 1 11 // can overwrite ang base to 0?
-		word = 0b00000000000 0 0 00
-	- TCO_Y // nothing derivate-specific
-		sbist = 1// built in self test on startup
-		crc = crc of parameters if autocalibrate not set.
-	- IFAB Register
-		fir_udr = 1 // FIR Update Rate, FIR_MD = ‘01’ (42.7 μs)
-		ifab_od = 0 // IFA,IFB,IFC Output Mode, Push-Pull
-		ifab_hyst = 0b11 // HSM and IIF Mode: Hysteresis, 0.70° (max)
-		mask = 0b00000000000 1 1 11
-		word = 0b00000000000 1 0 11
-	- Interface Mode4 Register
-		hsm_plp = 0b0001 // Incremental Interface Mode: Absolute Count, absolute count enabled
-		ifab_res = 0b00  // Incremental Interface Mode: IIF resolution, 12bit, 0.088° step
-		if_md = 0b00     // Interface Mode on IFA,IFB,IFC, IIF
-		mask = 0b0000000 1111 11 11
-		word = 0b0000000 0001 00 00
-	*/
-
-	// set up control registers to be identical across tle5012 variants using above settings
-	tle5012_errortypes errorCheck = 0;
-	uint16_t tleregister = 0;
-	// Interface Mode1
-	errorCheck = errorCheck && enc_tle5012_transfer(cfg, 0x06, &tleregister, SSC_READ, true);
-	tleregister = tleregister & ~0b110000000010111; // mask (1 = cleared)
-	tleregister = tleregister |  0b010000000000001; // set bits
-	errorCheck = errorCheck && enc_tle5012_transfer(cfg, 0x06, &tleregister, SSC_WRITE, true);
-
-	// Interface Mode2
-	errorCheck = errorCheck && enc_tle5012_transfer(cfg, 0x08, &tleregister, SSC_READ, true);
-	tleregister = tleregister & ~0b011111111111111;
-	tleregister = tleregister |  0b011111111110001;
-	errorCheck = errorCheck && enc_tle5012_transfer(cfg, 0x08, &tleregister, SSC_WRITE, true);
-
-	// Interface Mode3
-	errorCheck = errorCheck && enc_tle5012_transfer(cfg, 0x09, &tleregister, SSC_READ, true);
-	tleregister = tleregister & ~0b000000000001111;
-	tleregister = tleregister |  0b000000000000000;
-	errorCheck = errorCheck && enc_tle5012_transfer(cfg, 0x09, &tleregister, SSC_WRITE, true);
-
-	// IFAB Register
-	errorCheck = errorCheck && enc_tle5012_transfer(cfg, 0x0D, &tleregister, SSC_READ, true);
-	tleregister = tleregister & ~0b000000000001111;
-	tleregister = tleregister |  0b000000000001011;
-	errorCheck = errorCheck && enc_tle5012_transfer(cfg, 0x0D, &tleregister, SSC_WRITE, true);
-
-	// Interface Mode4
-	errorCheck = errorCheck && enc_tle5012_transfer(cfg, 0x0E, &tleregister, SSC_READ, true);
-	tleregister = tleregister & ~0b000000011111111;
-	tleregister = tleregister |  0b000000000010000;
-	errorCheck = errorCheck && enc_tle5012_transfer(cfg, 0x0E, &tleregister, SSC_WRITE, true);
-
-	cfg->state.last_status_error = errorCheck;
-
-	// setup will not succeed unless we can talk to sensor and magnet detected
-	if (errorCheck != NO_ERROR){
-		return false;
-	}
-	return true;
 }
 
 void enc_tle5012_routine(TLE5012_config_t *cfg) {

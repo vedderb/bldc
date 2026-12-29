@@ -92,7 +92,8 @@ typedef enum {
 	TEMP_SENSOR_NTCX,
 	TEMP_SENSOR_PTCX,
 	TEMP_SENSOR_PT1000,
-	TEMP_SENSOR_DISABLED
+	TEMP_SENSOR_DISABLED,
+	TEMP_SENSOR_ESTIMATE // See foc_temp.c
 } temp_sensor_type;
 
 // mc_interface runs any number but DC as FOC, which includes FOC from older firmware, 2.
@@ -364,8 +365,8 @@ typedef enum {
 	S_PID_SPEED_SRC_FASTER,
 } S_PID_SPEED_SRC;
 
-// Bits of foc_sat_comp_mode, what uses the saturation model of foc_sat_iq, foc_sat_ik, foc_sat_id,
-// foc_sat_ix and foc_sat_ixx, see foc_sat_update. 0 is no saturation compensation.
+// Bits of foc_sat_comp_mode, what uses the saturation model of the foc_sat_* parameters, see
+// foc_sat_update. 0 is no saturation compensation.
 #define SAT_COMP_OBSERVER			(1 << 0) // The observer uses Lq and the active flux of the model
 #define SAT_COMP_MTPA				(1 << 1) // MTPA at the maximum torque of the model
 #define SAT_COMP_DECOUPLING			(1 << 2) // The current controller decoupling uses the flux of the model
@@ -425,7 +426,6 @@ typedef struct {
 	float foc_motor_flux_linkage;
 	float foc_observer_gain;
 	float foc_observer_gain_slow;
-	float foc_observer_offset;
 	float foc_pll_kp;
 	float foc_pll_ki;
 	float foc_duty_dowmramp_kp;
@@ -450,12 +450,16 @@ typedef struct {
 	mc_foc_current_sample_mode foc_current_sample_mode;
 	uint8_t foc_sat_comp_mode; // Bits SAT_COMP_*
 	bool foc_temp_comp;
-	// Saturation model, see foc_sat_update. 0 turns each term off.
-	float foc_sat_iq; // q axis saturation current in A, Lq halves at |iq| = foc_sat_iq
-	float foc_sat_id; // d axis saturation current in A, Ld halves at id = foc_sat_id
-	float foc_sat_ix; // Cross saturation current in A, Lq halves at id = foc_sat_ix
-	float foc_sat_ixx; // Quadratic cross saturation current in A, Lq halves at |id| = foc_sat_ixx
-	float foc_sat_ik; // Knee current in A, below which Lq stays nearly flat with iq
+	// Saturation model, see foc_sat_update. A current of 0 turns its term off.
+	float foc_sat_lq0; // Lq of the model at zero current in H, 0 for that of foc_motor_l and foc_motor_ld_lq_diff
+	float foc_sat_ld0; // Ld of the model at zero current in H, 0 for that of foc_motor_l and foc_motor_ld_lq_diff
+	float foc_sat_lq_floor; // Part of Lq that does not saturate
+	float foc_sat_iq; // q axis saturation current in A, where the saturating part of Lq halves with iq
+	float foc_sat_iqx; // id in A where foc_sat_iq has halved, as it is divided by 1 + id / foc_sat_iqx
+	float foc_sat_ix; // Cross saturation current in A, the id where the saturating part of Lq halves
+	float foc_sat_ixx; // Quadratic cross saturation current in A, the |id| of its term, negative to subtract it
+	float foc_sat_id; // d axis saturation current in A, the id where Ld halves
+	float foc_sat_idd; // Quadratic d axis saturation current in A, the |id| of its term, negative to subtract it
 	float foc_flux_lq; // Unsaturated Lq in percent of the detected Lq, for the saturated flux observer
 	// Fall of the secant Lq of the saturated flux observer where the unsaturated Lq times iq equals
 	// the flux linkage. 0 turns it off.
@@ -1437,6 +1441,16 @@ typedef struct {
 
 #define BACKUP_VAR_INIT_CODE				92891934
 
+// What the temperature estimate has learned, see foc_temp.c. It is only valid when the check fits it, the detected
+// resistance and the detected flux linkage.
+#define FOC_TEMP_KEPT	11
+typedef struct __attribute__((packed)) {
+	uint8_t i_full, speed_full; // Logarithms of the full current and speed. 0 is empty.
+	uint8_t learned; // How often the terms got more certain
+	int8_t values[FOC_TEMP_KEPT]; // Off the first ones
+	uint16_t check;
+} backup_temp_t;
+
 typedef struct __attribute__((packed)) {
 	uint32_t odometer_init_flag;
 	uint64_t odometer; // Meters
@@ -1457,6 +1471,9 @@ typedef struct __attribute__((packed)) {
 	uint32_t can_init_flag;
 	uint8_t can_baud;
 	uint8_t can_id;
+
+	// Temperature estimate of each motor
+	backup_temp_t temp_est[2]; // The second one is only stored with two motors
 
 	uint8_t dummy;
 } backup_data;

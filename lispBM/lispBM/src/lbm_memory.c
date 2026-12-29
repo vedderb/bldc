@@ -254,6 +254,14 @@ static lbm_uint *lbm_memory_allocate_internal(lbm_uint num_words, bool use_reser
     return NULL;
   }
 
+  // Start where the free memory around the last freed block starts. This is not done when
+  // freeing, as the GC can free thousands of blocks in a row.
+  if (status(alloc_offset) == FREE_OR_USED) {
+    while (alloc_offset > 0 && status(alloc_offset - 1) == FREE_OR_USED) {
+      alloc_offset--;
+    }
+  }
+
   lbm_uint start_ix = 0;
   lbm_uint end_ix = 0;
   lbm_uint free_length = 0;
@@ -353,11 +361,6 @@ int lbm_memory_free(lbm_uint *ptr) {
     default:
       break;
     }
-    if (r) {
-      while (alloc_offset > 0 && status(alloc_offset - 1) == FREE_OR_USED) {
-        alloc_offset--;
-      }
-    }
     memory_num_free += count_freed;
     lbm_mutex_unlock(&lbm_mem_mutex);
   }
@@ -445,6 +448,43 @@ bool lbm_memory_shrink(lbm_uint *ptr, lbm_uint n) {
   memory_num_free += count;
   lbm_mutex_unlock(&lbm_mem_mutex);
   return true;
+}
+
+// Index of the first word from ix up to end that starts or ends a block, or end if there is none.
+static lbm_uint next_marked(lbm_uint ix, lbm_uint end) {
+  while (ix < end && status(ix) == FREE_OR_USED) ix ++;
+  return ix;
+}
+
+lbm_uint lbm_memory_expand(lbm_uint *ptr, lbm_uint n) {
+  if (!lbm_memory_ptr_inside(ptr)) return 0;
+
+  lbm_uint ix = address_to_bitmap_ix(ptr);
+
+  lbm_mutex_lock(&lbm_mem_mutex);
+  lbm_uint s = status(ix);
+  if (s != START && s != START_END) {
+    lbm_mutex_unlock(&lbm_mem_mutex);
+    return 0; // ptr does not point to the start of an allocated range.
+  }
+
+  lbm_uint end = s == START ? next_marked(ix + 1, memory_size) : ix;
+  lbm_uint size = end - ix + 1;
+  if (n > size && memory_num_free > memory_reserve_level) {
+    lbm_uint more = n - size;
+    if (more > memory_num_free - memory_reserve_level) more = memory_num_free - memory_reserve_level;
+    if (more > memory_size - end - 1) more = memory_size - end - 1;
+    more = next_marked(end + 1, end + 1 + more) - (end + 1);
+    if (more > 0) {
+      set_status(end, s == START ? FREE_OR_USED : START);
+      set_status(end + more, END);
+      alloc_offset = end + more;
+      memory_num_free -= more;
+      size += more;
+    }
+  }
+  lbm_mutex_unlock(&lbm_mem_mutex);
+  return size;
 }
 
 int lbm_memory_ptr_inside(lbm_uint *ptr) {

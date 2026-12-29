@@ -258,7 +258,11 @@ static node_t *parse(parser_t *p) {
     const char *s = p->text + start;
     size_t len = p->pos - start;
     lbmc_number_t num;
-    if (lbmc_parse_number(s, len, &num)) {
+    size_t num_len = lbmc_parse_number(s, len, &num);
+    if (num_len) {
+      /* The reader reads the rest of the token as a token of its own */
+      p->col -= (unsigned int)(len - num_len);
+      p->pos = start + num_len;
       n = new_node(LBMC_NODE_NUMBER);
       n->num = num;
     } else if ((s[0] >= '0' && s[0] <= '9') ||

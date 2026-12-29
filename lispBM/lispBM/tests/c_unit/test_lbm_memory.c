@@ -244,6 +244,220 @@ int test_memory_shrink_invalid() {
   return 1;
 }
 
+int test_memory_expand() {
+  if (!setup_memory()) return 0;
+
+  lbm_uint *ptr = lbm_memory_allocate(10);
+  if (!ptr) return 0;
+  for (lbm_uint i = 0; i < 10; i++) ptr[i] = i;
+
+  if (lbm_memory_expand(ptr, 20) != 20) return 0;
+  if (lbm_memory_num_free() != TEST_MEMORY_SIZE - 20) return 0;
+  for (lbm_uint i = 0; i < 10; i++) {
+    if (ptr[i] != i) return 0;
+  }
+
+  // The next block comes after the expanded one
+  if (lbm_memory_allocate(5) != ptr + 20) return 0;
+
+  if (!lbm_memory_free(ptr)) return 0;
+  if (lbm_memory_num_free() != TEST_MEMORY_SIZE - 5) return 0;
+
+  return 1;
+}
+
+int test_memory_expand_not_larger() {
+  if (!setup_memory()) return 0;
+
+  lbm_uint *ptr = lbm_memory_allocate(10);
+  if (!ptr) return 0;
+
+  if (lbm_memory_expand(ptr, 10) != 10) return 0;
+  if (lbm_memory_expand(ptr, 5) != 10) return 0;
+  if (lbm_memory_expand(ptr, 0) != 10) return 0;
+  if (lbm_memory_num_free() != TEST_MEMORY_SIZE - 10) return 0;
+
+  return 1;
+}
+
+int test_memory_expand_partly() {
+  if (!setup_memory()) return 0;
+
+  lbm_uint *ptr1 = lbm_memory_allocate(10);
+  lbm_uint *ptr2 = lbm_memory_allocate(5);
+  lbm_uint *ptr3 = lbm_memory_allocate(10);
+  if (!ptr1 || !ptr2 || !ptr3) return 0;
+
+  // No room at all
+  if (lbm_memory_expand(ptr1, 20) != 10) return 0;
+  if (lbm_memory_num_free() != TEST_MEMORY_SIZE - 25) return 0;
+
+  // Room for 5 of the 10 words
+  if (!lbm_memory_free(ptr2)) return 0;
+  if (lbm_memory_expand(ptr1, 20) != 15) return 0;
+  if (lbm_memory_num_free() != TEST_MEMORY_SIZE - 25) return 0;
+  if (lbm_memory_expand(ptr1, 20) != 15) return 0;
+
+  // ptr2 was the last block that was freed and is now a part of ptr1
+  if (lbm_memory_free(ptr2)) return 0;
+  if (lbm_memory_free(ptr1 + 14)) return 0;
+
+  if (!lbm_memory_free(ptr3)) return 0;
+  if (!lbm_memory_free(ptr1)) return 0;
+  if (lbm_memory_num_free() != TEST_MEMORY_SIZE) return 0;
+
+  return 1;
+}
+
+int test_memory_expand_over_last_freed() {
+  if (!setup_memory()) return 0;
+
+  lbm_uint *ptr1 = lbm_memory_allocate(10);
+  lbm_uint *ptr2 = lbm_memory_allocate(5);
+  lbm_uint *ptr3 = lbm_memory_allocate(10);
+  if (!ptr1 || !ptr2 || !ptr3) return 0;
+
+  // The search for free memory starts at the last freed block, which
+  // must not be used again when another block has expanded over it.
+  if (!lbm_memory_free(ptr2)) return 0;
+  if (lbm_memory_expand(ptr1, 15) != 15) return 0;
+  if (lbm_memory_allocate(2) != ptr3 + 10) return 0;
+
+  return 1;
+}
+
+int test_memory_expand_single_word() {
+  if (!setup_memory()) return 0;
+
+  lbm_uint *ptr1 = lbm_memory_allocate(1);
+  if (!ptr1) return 0;
+
+  if (lbm_memory_expand(ptr1, 1) != 1) return 0;
+  if (lbm_memory_expand(ptr1, 2) != 2) return 0;
+  if (lbm_memory_expand(ptr1, 4) != 4) return 0;
+
+  lbm_uint *ptr2 = lbm_memory_allocate(1);
+  lbm_uint *ptr3 = lbm_memory_allocate(1);
+  if (ptr2 != ptr1 + 4 || ptr3 != ptr2 + 1) return 0;
+
+  if (lbm_memory_expand(ptr2, 2) != 1) return 0;
+  if (lbm_memory_num_free() != TEST_MEMORY_SIZE - 6) return 0;
+
+  // Back to one word and up again
+  if (!lbm_memory_shrink(ptr1, 1)) return 0;
+  if (lbm_memory_num_free() != TEST_MEMORY_SIZE - 3) return 0;
+  if (lbm_memory_expand(ptr1, 10) != 4) return 0;
+
+  if (!lbm_memory_free(ptr1)) return 0;
+  if (!lbm_memory_free(ptr2)) return 0;
+  if (!lbm_memory_free(ptr3)) return 0;
+  if (lbm_memory_num_free() != TEST_MEMORY_SIZE) return 0;
+
+  return 1;
+}
+
+int test_memory_expand_reserve() {
+  if (!setup_memory()) return 0;
+
+  lbm_memory_set_reserve(100);
+
+  lbm_uint *ptr = lbm_memory_allocate(10);
+  if (!ptr) return 0;
+
+  // The reserve is not used
+  if (lbm_memory_expand(ptr, TEST_MEMORY_SIZE) != TEST_MEMORY_SIZE - 100) return 0;
+  if (lbm_memory_num_free() != 100) return 0;
+  if (lbm_memory_expand(ptr, TEST_MEMORY_SIZE) != TEST_MEMORY_SIZE - 100) return 0;
+
+  // Less than the reserve is free
+  lbm_uint *reserved = lbm_malloc_reserve(10 * sizeof(lbm_uint));
+  if (!reserved || !lbm_memory_free(reserved)) return 0;
+  lbm_memory_set_reserve(200);
+  if (lbm_memory_expand(ptr, TEST_MEMORY_SIZE) != TEST_MEMORY_SIZE - 100) return 0;
+  if (lbm_memory_num_free() != 100) return 0;
+
+  // Up to the last word, and not further
+  lbm_memory_set_reserve(0);
+  if (lbm_memory_expand(ptr, TEST_MEMORY_SIZE + 10) != TEST_MEMORY_SIZE) return 0;
+  if (lbm_memory_num_free() != 0) return 0;
+  if (lbm_memory_expand(ptr, TEST_MEMORY_SIZE + 10) != TEST_MEMORY_SIZE) return 0;
+
+  if (!lbm_memory_free(ptr)) return 0;
+  if (lbm_memory_num_free() != TEST_MEMORY_SIZE) return 0;
+
+  return 1;
+}
+
+int test_memory_expand_at_end_of_memory() {
+  if (!setup_memory()) return 0;
+  lbm_memory_set_reserve(0);
+
+  lbm_uint *ptr1 = lbm_memory_allocate(TEST_MEMORY_SIZE - 10);
+  lbm_uint *ptr2 = lbm_memory_allocate(8);
+  if (!ptr1 || ptr2 != ptr1 + TEST_MEMORY_SIZE - 10) return 0;
+
+  // There is enough free memory, but only 2 words of it are after ptr2
+  if (!lbm_memory_free(ptr1)) return 0;
+  if (lbm_memory_expand(ptr2, 20) != 10) return 0;
+  if (lbm_memory_expand(ptr2, 20) != 10) return 0;
+  if (lbm_memory_num_free() != TEST_MEMORY_SIZE - 10) return 0;
+
+  if (!lbm_memory_free(ptr2)) return 0;
+  if (lbm_memory_num_free() != TEST_MEMORY_SIZE) return 0;
+
+  return 1;
+}
+
+int test_memory_expand_invalid() {
+  if (!setup_memory()) return 0;
+
+  lbm_uint *ptr = lbm_memory_allocate(10);
+  if (!ptr) return 0;
+
+  lbm_uint external_memory[10];
+  if (lbm_memory_expand(external_memory, 20) != 0) return 0;
+  if (lbm_memory_expand(NULL, 20) != 0) return 0;
+
+  if (lbm_memory_expand(ptr + 5, 20) != 0) return 0;  // In the block
+  if (lbm_memory_expand(ptr + 9, 20) != 0) return 0;  // The end of it
+  if (lbm_memory_expand(ptr + 10, 20) != 0) return 0; // Free
+
+  if (lbm_memory_num_free() != TEST_MEMORY_SIZE - 10) return 0;
+  if (!lbm_memory_free(ptr)) return 0;
+
+  return 1;
+}
+
+// The free memory around the last freed block has to be found from its
+// start, in whatever order the blocks in it are freed.
+int test_memory_allocate_after_many_frees() {
+  static lbm_uint *ptrs[TEST_MEMORY_SIZE];
+
+  for (int order = 0; order < 3; order++) {
+    if (!setup_memory()) return 0;
+    lbm_memory_set_reserve(0);
+
+    for (lbm_uint i = 0; i < TEST_MEMORY_SIZE; i++) {
+      ptrs[i] = lbm_memory_allocate(1);
+      if (!ptrs[i]) return 0;
+    }
+
+    for (lbm_uint i = 0; i < 100; i++) {
+      lbm_uint ix = i;                  // Upwards, as the GC does it
+      if (order == 1) ix = 99 - i;
+      if (order == 2) ix = (i * 37) % 100;
+      if (!lbm_memory_free(ptrs[200 + ix])) return 0;
+    }
+
+    if (lbm_memory_num_free() != 100) return 0;
+    if (lbm_memory_longest_free() != 100) return 0;
+    if (lbm_memory_allocate(100) != ptrs[200]) return 0;
+    if (lbm_memory_num_free() != 0) return 0;
+  }
+
+  return 1;
+}
+
 int test_memory_longest_free() {
   if (!setup_memory()) return 0;
 
@@ -969,6 +1183,15 @@ int main(void) {
   total_tests++; if (test_memory_shrink()) tests_passed++;
   total_tests++; if (test_memory_shrink_single_word()) tests_passed++;
   total_tests++; if (test_memory_shrink_invalid()) tests_passed++;
+  total_tests++; if (test_memory_expand()) tests_passed++;
+  total_tests++; if (test_memory_expand_not_larger()) tests_passed++;
+  total_tests++; if (test_memory_expand_partly()) tests_passed++;
+  total_tests++; if (test_memory_expand_over_last_freed()) tests_passed++;
+  total_tests++; if (test_memory_expand_single_word()) tests_passed++;
+  total_tests++; if (test_memory_expand_reserve()) tests_passed++;
+  total_tests++; if (test_memory_expand_at_end_of_memory()) tests_passed++;
+  total_tests++; if (test_memory_expand_invalid()) tests_passed++;
+  total_tests++; if (test_memory_allocate_after_many_frees()) tests_passed++;
   total_tests++; if (test_memory_longest_free()) tests_passed++;
   total_tests++; if (test_memory_longest_free_uninitialized()) tests_passed++;
   total_tests++; if (test_memory_maximum_used()) tests_passed++;

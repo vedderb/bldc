@@ -133,6 +133,11 @@ void enc_as504x_routine(AS504x_config_t *cfg) {
 			AS504x_determinate_if_connected(cfg, false);
 			cfg->state.data_last_invalid_counter = AS504x_DATA_INVALID_THRESHOLD;
 		}
+
+		// All zeros and all ones pass the parity check, and each can be a valid angle. So they
+		// only count as errors when nothing else has been read for a long time.
+		cfg->state.spi_data_err_raised =
+				cfg->state.data_last_invalid_counter >= AS504x_DATA_INVALID_THRESHOLD;
 	}
 
 	if (spi_bb_check_parity(pos) && !cfg->state.spi_data_err_raised) {

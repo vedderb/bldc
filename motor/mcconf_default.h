@@ -240,9 +240,6 @@
 #ifndef MCCONF_FOC_OBSERVER_GAIN_SLOW
 #define MCCONF_FOC_OBSERVER_GAIN_SLOW	0.05	// Observer gain scale at minimum duty cycle
 #endif
-#ifndef MCCONF_FOC_OBSERVER_OFFSET
-#define MCCONF_FOC_OBSERVER_OFFSET		-1.0	// Observer offset in timer update cycles
-#endif
 #ifndef MCCONF_FOC_DUTY_DOWNRAMP_KP
 #define MCCONF_FOC_DUTY_DOWNRAMP_KP		20.0	// PI controller for duty control when decreasing the duty
 #endif
@@ -321,11 +318,20 @@
 #ifndef MCCONF_FOC_SAT_COMP_MODE
 #define MCCONF_FOC_SAT_COMP_MODE		0		// Stator saturation compensation, bits SAT_COMP_*
 #endif
+#ifndef MCCONF_FOC_SAT_LQ0
+#define MCCONF_FOC_SAT_LQ0				0.0		// Saturation model Lq at zero current, 0 is that of the motor inductance
+#endif
+#ifndef MCCONF_FOC_SAT_LD0
+#define MCCONF_FOC_SAT_LD0				0.0		// Saturation model Ld at zero current, 0 is that of the motor inductance
+#endif
+#ifndef MCCONF_FOC_SAT_LQ_FLOOR
+#define MCCONF_FOC_SAT_LQ_FLOOR			0.0		// Saturation model part of Lq that does not saturate
+#endif
 #ifndef MCCONF_FOC_SAT_IQ
 #define MCCONF_FOC_SAT_IQ				0.0		// Saturation model q axis current, 0 is off
 #endif
-#ifndef MCCONF_FOC_SAT_ID
-#define MCCONF_FOC_SAT_ID				0.0		// Saturation model d axis current, 0 is off
+#ifndef MCCONF_FOC_SAT_IQX
+#define MCCONF_FOC_SAT_IQX				0.0		// Saturation model change of the q axis current with id, 0 is off
 #endif
 #ifndef MCCONF_FOC_SAT_IX
 #define MCCONF_FOC_SAT_IX				0.0		// Saturation model cross saturation current, 0 is off
@@ -333,8 +339,11 @@
 #ifndef MCCONF_FOC_SAT_IXX
 #define MCCONF_FOC_SAT_IXX				0.0		// Saturation model quadratic cross saturation current, 0 is off
 #endif
-#ifndef MCCONF_FOC_SAT_IK
-#define MCCONF_FOC_SAT_IK				0.0		// Saturation model knee current, 0 is off
+#ifndef MCCONF_FOC_SAT_ID
+#define MCCONF_FOC_SAT_ID				0.0		// Saturation model d axis current, 0 is off
+#endif
+#ifndef MCCONF_FOC_SAT_IDD
+#define MCCONF_FOC_SAT_IDD				0.0		// Saturation model quadratic d axis current, 0 is off
 #endif
 #ifndef MCCONF_FOC_TEMP_COMP
 #define MCCONF_FOC_TEMP_COMP			false	// Motor temperature compensation

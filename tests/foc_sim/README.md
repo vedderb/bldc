@@ -46,8 +46,10 @@ The other boards of VESC Labs are in `boards.csv`, and [Boards](#boards) has how
 | `hfi` | LC-HFI from standstill to the handover to the observer |
 | `fast/hot`, `slow/hot`, `hfi/hot` | A hot motor, with the calibration of the cold one |
 | `fast/mtpa`, `hfi/mtpa`, `hfi/duty` | MTPA and duty control |
+| `hfi/idle` | Little current while the rotor turns back and forth, and then all of it at once |
 | `hfi/limit`, `hfi/slot` | A new configuration while the motor runs. A current limit must not switch it off, and a calibration value has to be used |
 | `hfi/scan` | A current above the absolute limit, which has to stop the motor |
+| `start` | Observer from standstill, on a slowly turning rotor, after a stall and through zero speed, with a flywheel. Scored above 4 % of the speed of the fast tests |
 | `ride` | A flywheel from standstill to full speed, in both directions |
 
 Each line has the RMS and the largest error of the angle that the current controller used, in electrical degrees
@@ -141,6 +143,7 @@ A new board is a new row in `boards.csv`.
 | `volt_noise`, `current_noise` | Noise in ADC counts RMS |
 | `winding` | Part that the resistance of a hot winding is higher |
 | `magnets` | Part of their strength that hot magnets lose. They stay cooler than the winding |
+| `work` | Time in ms that a thread works before it sleeps again, 0 by default. The timer thread of the Duet has a period of 1.126 ms with both motors at 30 kHz, which is `work=.126` |
 
 `capacitors` and `esr` do nothing with `--real`, as the board has its own.
 

@@ -405,7 +405,7 @@ static THD_FUNCTION(switch_color_thread, arg) {
 		ledpwm_set_intensity(LED_HW3,switch_bright*switch_red);
 		chThdSleepMilliseconds(4);
 	}
-	float switch_red_old = switch_red_old;
+	float switch_red_old = switch_red;
 	float switch_green_old = switch_green;
 	float switch_blue_old = switch_blue;
 	float wh_left;

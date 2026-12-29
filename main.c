@@ -75,6 +75,7 @@
  * TIM1: mcpwm_dc
  * TIM2: mcpwm_foc
  * TIM5: timer
+ * TIM7: motor control interrupt deadline
  * TIM8: mcpwm_dc
  * TIM3: servo_dec/Encoder (HW_R2)/pwm_servo
  * TIM4: WS2811/WS2812 LEDs/Encoder (other HW)
@@ -516,7 +517,7 @@ int main(void) {
 	}
 }
 
-static void stop_motor_and_reset(void) {
+static void stop_motor(void) {
 	TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_ForcedAction_InActive);
 	TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
 	TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Disable);
@@ -535,7 +536,7 @@ static void stop_motor_and_reset(void) {
 		DISABLE_BR();
 #endif
 
-#ifdef HW_HAS_DUAL_MOTORS
+#if defined HW_HAS_DUAL_MOTORS || defined HW_HAS_DUAL_PARALLEL
 	TIM_SelectOCxM(TIM8, TIM_Channel_1, TIM_ForcedAction_InActive);
 	TIM_CCxCmd(TIM8, TIM_Channel_1, TIM_CCx_Enable);
 	TIM_CCxNCmd(TIM8, TIM_Channel_1, TIM_CCxN_Disable);
@@ -551,11 +552,9 @@ static void stop_motor_and_reset(void) {
 	TIM_GenerateEvent(TIM8, TIM_EventSource_COM);
 
 #ifdef HW_HAS_DRV8313_2
-		ENABLE_BR_2();
+		DISABLE_BR_2();
 #endif
 #endif
-
-	NVIC_SystemReset();
 }
 
 void main_system_halt(const char *reason) {
@@ -563,8 +562,12 @@ void main_system_halt(const char *reason) {
 	crash_info.type = CRASH_HALT;
 	crash_info.crash_boot = crash_info.boot_count;
 
-	stop_motor_and_reset();
+	stop_motor();
+	NVIC_SystemReset();
 }
+
+// The stack that was in use when the fault happened can be full or its pointer invalid
+static __attribute__((used, aligned(8))) uint8_t fault_stack[256];
 
 void main_fault_handler(void) __attribute__((naked));
 void main_fault_handler(void) {
@@ -575,11 +578,17 @@ void main_fault_handler(void) {
 		"ITE EQ\n"
 		"MRSEQ R0, MSP\n"
 		"MRSNE R0, PSP\n"
+		"MOVW R1, #:lower16:fault_stack + 256\n"
+		"MOVT R1, #:upper16:fault_stack + 256\n"
+		"MSR MSP, R1\n"
 		"B fault_handler_c\n"
 	);
 }
 
 void fault_handler_c(uint32_t *hardfault_args) {
+	// First, as reading the arguments faults again if the stack pointer was invalid
+	stop_motor();
+
 	// Store the registers dumped on the stack after a crash
 	crash_info.registers.r0 = hardfault_args[0];
 	crash_info.registers.r1 = hardfault_args[1];
@@ -598,10 +607,10 @@ void fault_handler_c(uint32_t *hardfault_args) {
 	crash_info.registers.afsr = SCB->AFSR;
 	crash_info.registers.shcsr = SCB->SHCSR;
 
-	crash_info.type = CRASH_REGISTERS;
+	crash_info.type = __get_IPSR() == TIM7_IRQn + 16 ? CRASH_IRQ_DEADLINE : CRASH_REGISTERS;
 	crash_info.crash_boot = crash_info.boot_count;
 
-	stop_motor_and_reset();
+	NVIC_SystemReset();
 }
 
 // newlib's setjmp carries EHABI unwind annotations whose personality routine
