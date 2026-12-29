@@ -922,7 +922,7 @@ static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_stat
  * of the co-energy, whose change with iq is psi_q, and its change with id is the drop of psi_d
  * with iq that reciprocity, d psi_d / d iq = d psi_q / d id, requires. a and the denominator of
  * Ld are limited to 0.3, as beyond the measured currents they can reach zero, and where they are
- * those terms are constant. The Standstill Saturation and Saturation Detection packages fit the
+ * those terms are constant. The Standstill Saturation and Sensorless Setup packages fit the
  * parameters, with the incremental inductances positive up to 1.5 times the measured current.
  *
  * With Lq as the inductance of the observer its angle is on the rotor d axis, also with saliency

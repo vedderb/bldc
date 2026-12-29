@@ -7,7 +7,7 @@
 // What was detected on the motor, next to its real values
 void detect_header(void);
 void detect_run(const motor_t *m, const options_t *o, char *text, size_t size);
-// The same and the calibrations of the Saturation Detection package, as a row of the calibration
+// The same and the calibrations of the Sensorless Setup package, as a row of the calibration
 // file. The package is a shared library, see the Makefile.
 void calibrate_header(void);
 void calibrate_run(const motor_t *m, const options_t *o, char *text, size_t size);

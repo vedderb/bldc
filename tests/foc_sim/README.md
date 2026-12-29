@@ -160,7 +160,7 @@ motors with much saturation, and makes the poles harder to tell apart than they 
 
 ## Calibration
 
-`calibration/` has what the motor detection and the two calibrations of the Saturation Detection package have found
+`calibration/` has what the motor detection and the two calibrations of the Sensorless Setup package have found
 on each motor with each board. The tests use it as VESC Tool would have stored it. It is only needed again after a
 change of the detection, the package or the motors:
 

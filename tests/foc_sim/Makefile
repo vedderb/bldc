@@ -2,7 +2,7 @@
 # make maxim_150    builds it for this board of boards.csv, and make boards for all of them
 # make test         runs all tests on all motors, and stops when one fails that is not in failures/
 # make failures     writes these files again
-# make calibration  measures the motors again with the Saturation Detection package, see README.md
+# make calibration  measures the motors again with the Sensorless Setup package, see README.md
 BOARDS := pronto duet_xs60
 
 # Boards of boards.csv as <name>=<header>

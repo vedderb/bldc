@@ -1,4 +1,4 @@
-// The native library of the Saturation Detection package, as a shared library of this machine.
+// The native library of the Sensorless Setup package, as a shared library of this machine.
 #ifndef PACKAGE_H_
 #define PACKAGE_H_
 
