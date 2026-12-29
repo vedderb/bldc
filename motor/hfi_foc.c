@@ -132,8 +132,10 @@ HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m
 	float iron = drive_limit(c) * (1.f + max_f(.01f * c->foc_lc_hfi_bias, 0.f));
 	cfg->trust = clip_f(2.f * (EMF_FLUX_MAX - m->p_lq * iron * m->p_flux_linkage_inv), 0.f, 1.f);
 	float part = 1.f - (1.f - EMF_CARRIER) * cfg->trust;
-	cfg->run = clip_f(part * max_f(dead, 2.f * step / max_f(salient, .05f)),
-			.0075f * part * cfg->current, .12f * cfg->current);
+	// The scan takes as little current as it can. The carrier has to stand out under load as well, and goes with
+	// the most that the scan could have.
+	float most = max_f(cfg->current, hfi_sat_reference(cfg, c->foc_lc_hfi_load, .44f * bus));
+	cfg->run = clip_f(part * max_f(dead, 2.f * step / max_f(salient, .05f)), .0075f * part * most, .12f * most);
 	cfg->idle = 1.f;
 	if (hfi_sat_low_side(cfg)) {
 		cfg->idle -= (1.f - IDLE_CARRIER) * clip_f(16.f * (salient - IDLE_SALIENCY), 0.f, 1.f);
