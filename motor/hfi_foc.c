@@ -295,6 +295,11 @@ HFI_COLD_OS void hfi_foc_stop(hfi_foc_t *h, motor_all_state_t *m) {
 		utils_fast_sincos_call(m->m_motor_state.phase, &sn, &cs);
 		set_obs_flux(m, cs * lam, sn * lam, 0.f, 0.f);
 	}
+	h->scanned = h->injecting ? h->locked : h->observer;
+	if (h->observer) {
+		h->sat.angle = m->m_motor_state.phase;
+		h->sat.speed = m->m_speed_est_fast;
+	}
 	if (h->injecting || h->observer) {
 		m->m_x1_prev = obs->x1;
 		m->m_x2_prev = obs->x2;
@@ -317,7 +322,7 @@ HFI_COLD_OS void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m) {
 	ema_step(&h->coast_turn, h->lag.x * y - h->lag.y * x, alpha);
 	ema_step(&h->lag.x, x, alpha);
 	ema_step(&h->lag.y, y, alpha);
-	if (h->coast_time < HFI_COAST_TIME) {
+	if (h->coast_time < HFI_COAST_SLOW) {
 		h->coast_time += m->p_dt;
 	}
 }
@@ -372,9 +377,12 @@ HFI_COLD_OS bool hfi_foc_catch_rotor(const hfi_foc_t *h, motor_all_state_t *m) {
 	}
 	float rotation = h->coast_turn;
 	// A well-resolved EMF rotating against its own lag gives both
-	// polarity and direction below the normal pickup threshold.
-	if (speed * m->p_dt < step && (!flux_active(m) || speed < 45.f || emf < .0025f * st->v_bus ||
-			fabsf(rotation) < .035f * emf * emf)) {
+	// polarity and direction below the normal pickup threshold. The
+	// scan is for a rotor at rest, and one that rolls turns away from
+	// the angle that it finds.
+	bool slow = h->coast_time >= HFI_COAST_SLOW;
+	if (speed * m->p_dt < step && (!(slow || flux_active(m)) || speed < (slow ? 12.f : 45.f) ||
+			emf < .0025f * st->v_bus || fabsf(rotation) < (slow ? .01f : .035f) * emf * emf)) {
 		return false;
 	}
 	if (rotation < 0.f) {
@@ -470,6 +478,16 @@ HFI_COLD_OS static __attribute__((noinline)) bool sample_cold(hfi_foc_t *h, moto
 		return true;
 	}
 	if (!h->injecting) {
+		// The inertia keeps the speed during a short release, and the
+		// tracker only needs an angle that is less than 90 degrees off.
+		float turn = h->sat.speed * h->coast_time;
+		if (h->scanned && h->coast_time < HFI_COAST_SLOW && fabsf(turn) < 2.f) {
+			float phase = h->sat.angle + turn;
+			utils_norm_angle_rad_call(&phase);
+			m->m_phase_now_observer = phase;
+			set_pll(m, phase, h->sat.speed);
+			return start(h, m, true);
+		}
 		h->observer = h->coast_time > 0.f ? hfi_foc_catch_rotor(h, m) : fabsf(m->m_speed_est_fast) > 75.f;
 		update_crossover(h, m);
 		if (h->observer) {

@@ -1,32 +1,37 @@
 motor          test            side rms deg   worst   peak  torque
 short          hfi/duty           1    3.47     6.5   1.03   0.665  wrong torque
-gl35           slow/flip          1   42.88    96.2   1.00   0.379  angle lost
-gl35           slow/flip          2   93.51    99.8   0.45       -  angle lost
-gl35           slow/sine          1   72.03    93.1   0.72       -  angle lost
-gl35           slow/sine          2   59.19    95.5   0.78       -  angle lost
-gl35           slow_ip/flip       1   42.90    96.3   1.00   0.379  angle lost
-gl35           slow_ip/flip       2   93.51    99.8   0.45       -  angle lost
-gl35           slow_ip/sine       1   72.03    93.1   0.72       -  angle lost
-gl35           slow_ip/sine       2   59.20    95.5   0.78       -  angle lost
+gl35           slow/flip          1   51.44   102.6   1.02       -  angle lost
+gl35           slow/flip          2   53.63   107.6   1.03       -  angle lost
+gl35           slow/sine          1   40.27    90.7   0.79       -  angle lost
+gl35           slow/sine          2   43.09    96.9   0.80       -  angle lost
+gl35           slow_ip/flip       1   51.45   102.6   1.02       -  angle lost
+gl35           slow_ip/flip       2   53.64   107.7   1.03       -  angle lost
+gl35           slow_ip/sine       1   40.28    90.7   0.79       -  angle lost
+gl35           slow_ip/sine       2   43.10    96.9   0.80       -  angle lost
 gl35           hfi/hot            1   32.42    92.5   1.01   0.642  angle lost
 gl35           hfi/hot            2   28.22    94.6   1.00   0.749  angle lost
 gl35           hfi/idle           1       -       -      -       -  angle not found
 gl35           hfi/idle           2       -       -      -       -  angle not found
 gl35           start/still        1  135.28   135.6   1.00       -  angle lost
-gl35           start/coast        1   36.92    65.4   1.00   0.845  angle error
-gl35           start/coast        2   48.95    75.3   1.02   0.707  angle error
-gl35           start/catch        1   39.20    91.6   1.00   0.812  angle lost
-gl35           start/catch        2   81.94    90.7   0.96       -  angle lost
-gl35           start/stall        1   37.96    92.6   1.00   0.961  angle lost
-gl35           start/stall        2  127.08   129.7   0.45       -  angle lost
-gl35           start/reverse      2  129.75   133.6   0.46       -  angle lost
-gl35           start/release      1   90.03    95.6   1.02       -  angle lost
-gl35           start/release      2   53.77    97.8   1.04       -  angle lost
+gl35           start/coast        1   15.75    23.2   1.00   0.955  angle error
+gl35           start/coast        2   19.74    31.5   1.00   0.942  angle error
+gl35           start/catch        1   40.79    92.8   1.00   0.694  angle lost
+gl35           start/catch        2   40.07    90.8   1.01   0.674  angle lost
+gl35           start/reverse      2   36.51   168.0   1.00   0.876  angle lost
+gl35           start/release      1   70.23    91.9   1.02       -  angle lost
+gl35           start/release      2   72.61    95.1   1.03       -  angle lost
 rc             hfi/creep          2   22.03    90.4   1.05   0.950  angle lost
 rc             hfi/idle           2   19.13    95.6   1.07   0.843  angle lost
+rc             hfi/roll           2  158.99   159.8   0.85       -  angle lost
+rc             hfi/crawl          1   19.08    49.4   0.89   0.965  angle error
+rc             hfi/crawl          2   15.42    29.1   0.89   0.898  angle error
 rc_6s          hfi/creep          1   17.05    51.1   1.06   0.844  angle error
 rc_6s          hfi/creep          2   23.01    90.9   1.08   0.929  angle lost
 rc_6s          hfi/idle           1   18.12    93.1   1.05   0.821  angle lost
+rc_6s          hfi/roll           1   15.04    31.6   0.92   0.880  angle error
+rc_6s          hfi/roll           2   15.04    29.5   0.93   0.854  angle error
+rc_6s          hfi/crawl          1   20.13    51.4   0.93   0.993  angle error
+rc_6s          hfi/crawl          2   15.87    30.4   0.93   0.885  angle error
 rc_r           hfi/creep          1   32.79    93.4   1.04   0.848  angle lost
 rc_r           hfi/creep          2   21.93   107.4   1.07   0.579  angle lost
 rc_r           hfi/turn           1   17.03    92.3   1.05   0.802  angle lost
@@ -38,6 +43,12 @@ rc_r           hfi/mtpa           2   18.15    96.7   1.06   0.904  angle lost
 rc_r           hfi/hot            2   16.66    92.1   1.05   0.727  angle lost
 rc_r           hfi/idle           1   20.02    99.2   1.03   0.752  angle lost
 rc_r           hfi/idle           2   27.21    93.5   1.05   0.720  angle lost
+rc_r           hfi/roll           1   15.71    41.6   0.89   0.780  angle error
+rc_r           hfi/roll           2  167.22   167.3   0.87       -  angle lost
+rc_r           hfi/blip           1   17.32    48.1   0.91   0.857  angle error
+rc_r           hfi/blip           2   21.54    55.8   0.93   0.707  angle error
+rc_r           hfi/crawl          1   20.30    46.3   0.90   0.885  angle error
+rc_r           hfi/crawl          2   20.96    39.5   0.90   0.757  angle error
 rc_r           ride               2    8.54    71.4   1.07   0.937  angle error
 ec4_30         hfi/steps          1       -       -      -       -  not calibrated
 ec4_30         hfi/steps          2       -       -      -       -  not calibrated
@@ -67,6 +78,12 @@ ec4_30         hfi/cruise         1       -       -      -       -  not calibrat
 ec4_30         hfi/cruise         2       -       -      -       -  not calibrated
 ec4_30         hfi/regen          1       -       -      -       -  not calibrated
 ec4_30         hfi/regen          2       -       -      -       -  not calibrated
+ec4_30         hfi/roll           1       -       -      -       -  not calibrated
+ec4_30         hfi/roll           2       -       -      -       -  not calibrated
+ec4_30         hfi/blip           1       -       -      -       -  not calibrated
+ec4_30         hfi/blip           2       -       -      -       -  not calibrated
+ec4_30         hfi/crawl          1       -       -      -       -  not calibrated
+ec4_30         hfi/crawl          2       -       -      -       -  not calibrated
 ec4_30         ride               1       -       -      -       -  not calibrated
 ec4_30         ride               2       -       -      -       -  not calibrated
 superflux      start/still        1   94.54    94.9   1.00       -  angle lost
@@ -78,12 +95,8 @@ qs205_5t       start/still        1  126.48   126.9   1.00       -  angle lost
 qs205_wide     start/still        1  106.35   107.0   1.00       -  angle lost
 qs205_thin     start/still        1  115.98   117.3   1.00       -  angle lost
 g30            start/still        1  153.53   154.1   1.00       -  angle lost
-g30            start/coast        2  122.27   125.5   0.43       -  angle lost
-g30            start/catch        2  120.75   124.9   0.47       -  angle lost
 g30_wide       hfi/duty           1    7.79    22.9   1.05   0.631  wrong torque
 g30_wide       start/still        1  134.21   134.6   1.00       -  angle lost
-g30_wide       start/coast        2  149.06   153.3   0.44       -  angle lost
-g30_wide       start/catch        2  150.23   154.7   0.47       -  angle lost
 g30_fast       start/still        1  134.41   135.7   1.00       -  angle lost
 mxus_5t        start/still        1  124.09   124.6   1.00       -  angle lost
 bbshd          fast/no_drop       1   41.10    94.7   1.14       -  angle lost
@@ -185,9 +198,6 @@ prius04        hfi/duty           2    6.42    21.9   0.70   0.438  wrong torque
 prius04        start/still        1  163.95   164.6   0.99       -  angle lost
 prius04        start/still        2  177.88   178.1   1.01       -  angle lost
 prius04        start/heavy        2       -       -      -       -  did not start
-prius04        start/coast        2  141.46   143.8   0.44       -  angle lost
-prius04        start/catch        1   86.79    90.0   0.72       -  angle lost
-prius04        start/catch        2   59.80    90.5   1.01   0.592  angle lost
 prius04        start/release      1   19.57   179.1   0.99   0.882  angle lost
 prius04        start/release      2   20.27   178.6   1.00   0.898  angle lost
 peic_v12       hfi/duty           1    2.23     6.7   0.72   0.325  wrong torque
@@ -204,17 +214,12 @@ thor           hfi/duty           2    0.63     3.4   0.75   0.219  wrong torque
 thor           start/still        1  161.07   162.0   1.00       -  angle lost
 thor           start/still        2  138.50   138.6   1.03       -  angle lost
 thor           start/heavy        1       -       -      -       -  did not start
-thor           start/coast        2  127.66   130.0   0.37       -  angle lost
-thor           start/catch        1  118.18   119.9   0.37       -  angle lost
-thor           start/catch        2   18.61    29.0   1.03   0.813  angle error
-thor           start/stall        1    6.52   135.1   1.03   0.951  angle lost
-thor           start/stall        2  149.53   151.3   0.38       -  angle lost
-thor           start/reverse      1   14.13    75.1   1.07   0.900  angle error
+thor           start/stall        1    7.59   178.0   1.03   1.019  angle lost
+thor           start/stall        2   21.23   179.8   1.04   1.027  angle lost
 thor           start/release      1   19.09   178.0   0.99   1.014  angle lost
 thor           start/release      2   20.10   179.3   0.99   1.024  angle lost
 brusa          fast/no_drop       1   12.84    31.3   1.55       -  ABS_OVER_CURRENT
 brusa          fast/no_drop       2   12.60    31.7   1.60       -  ABS_OVER_CURRENT
-brusa          hfi/creep          1    7.47   155.5   1.05   1.541  angle lost
 brusa          hfi/duty           1    1.09     3.4   0.99   0.872  wrong torque
 brusa          hfi/duty           2    1.28     4.2   0.99   0.872  wrong torque
 brusa          hfi/hot            1  158.90   162.0   0.97       -  angle lost
@@ -223,14 +228,8 @@ brusa          start/still        2       -       -      -       -  did not star
 brusa          start/heavy        2       -       -      -       -  did not start
 brusa          start/stall        1    6.26   154.6   1.07   1.013  angle lost
 brusa          start/stall        2   21.38   163.4   1.08   1.027  angle lost
-baldor         slow/flip          1  117.14   120.5   0.40       -  angle lost
-baldor         slow/flip          2   24.83    70.6   1.02   1.503  angle error
-baldor         slow_ip/flip       1  117.15   120.5   0.40       -  angle lost
-baldor         slow_ip/flip       2   24.82    70.7   1.02   1.503  angle error
 baldor         fast/no_drop       1   48.31   105.1   0.87       -  angle lost
 baldor         fast/no_drop       2   47.97   104.9   0.88       -  angle lost
-baldor         hfi/creep          1    4.46    23.7   1.29   2.106  outside the motor map
-baldor         hfi/creep          2    3.78     9.6   1.29   2.130  outside the motor map
 baldor         hfi/handover       1    4.12    15.1   1.50   1.484  ABS_OVER_CURRENT
 baldor         hfi/handover       2    3.72    13.3   1.54   1.501  ABS_OVER_CURRENT
 baldor         hfi/duty           1    3.36     5.6   0.35   0.093  wrong torque
@@ -239,13 +238,8 @@ baldor         start/still        1  175.97   176.1   1.00       -  angle lost
 baldor         start/still        2  143.38   143.4   1.02       -  angle lost
 baldor         start/heavy        1       -       -      -       -  did not start
 baldor         start/heavy        2  125.91   125.9   0.50       -  angle lost
-baldor         start/coast        2  133.08   136.5   0.41       -  angle lost
-baldor         start/catch        1  140.90   143.2   0.42       -  angle lost
-baldor         start/catch        2   29.53    35.2   1.02   1.898  angle error
-baldor         start/stall        2  138.71   141.9   0.42       -  angle lost
-baldor         start/reverse      1  124.69   127.7   0.40       -  angle lost
-baldor         start/release      1   12.03   109.1   0.99   0.809  angle lost
-baldor         start/release      2  161.63   161.7   0.98       -  angle lost
+baldor         start/release      1   11.13   111.4   0.99   0.879  angle lost
+baldor         start/release      2   10.40   104.1   1.00   0.892  angle lost
 ipm750         start/still        1  135.93   136.2   1.00       -  angle lost
 ipm750         start/release      1   19.71   178.6   1.01   1.001  angle lost
 ipm750         start/release      2   20.60   178.4   1.02   1.009  angle lost
@@ -280,6 +274,12 @@ linear         hfi/cruise         1       -       -      -       -  not calibrat
 linear         hfi/cruise         2       -       -      -       -  not calibrated
 linear         hfi/regen          1       -       -      -       -  not calibrated
 linear         hfi/regen          2       -       -      -       -  not calibrated
+linear         hfi/roll           1       -       -      -       -  not calibrated
+linear         hfi/roll           2       -       -      -       -  not calibrated
+linear         hfi/blip           1       -       -      -       -  not calibrated
+linear         hfi/blip           2       -       -      -       -  not calibrated
+linear         hfi/crawl          1       -       -      -       -  not calibrated
+linear         hfi/crawl          2       -       -      -       -  not calibrated
 linear         ride               1       -       -      -       -  not calibrated
 linear         ride               2       -       -      -       -  not calibrated
 round          hfi/steps          1       -       -      -       -  not calibrated
@@ -310,6 +310,12 @@ round          hfi/cruise         1       -       -      -       -  not calibrat
 round          hfi/cruise         2       -       -      -       -  not calibrated
 round          hfi/regen          1       -       -      -       -  not calibrated
 round          hfi/regen          2       -       -      -       -  not calibrated
+round          hfi/roll           1       -       -      -       -  not calibrated
+round          hfi/roll           2       -       -      -       -  not calibrated
+round          hfi/blip           1       -       -      -       -  not calibrated
+round          hfi/blip           2       -       -      -       -  not calibrated
+round          hfi/crawl          1       -       -      -       -  not calibrated
+round          hfi/crawl          2       -       -      -       -  not calibrated
 round          ride               1       -       -      -       -  not calibrated
 round          ride               2       -       -      -       -  not calibrated
 magnet_linear  hfi/steps          1       -       -      -       -  not calibrated
@@ -340,6 +346,12 @@ magnet_linear  hfi/cruise         1       -       -      -       -  not calibrat
 magnet_linear  hfi/cruise         2       -       -      -       -  not calibrated
 magnet_linear  hfi/regen          1       -       -      -       -  not calibrated
 magnet_linear  hfi/regen          2       -       -      -       -  not calibrated
+magnet_linear  hfi/roll           1       -       -      -       -  not calibrated
+magnet_linear  hfi/roll           2       -       -      -       -  not calibrated
+magnet_linear  hfi/blip           1       -       -      -       -  not calibrated
+magnet_linear  hfi/blip           2       -       -      -       -  not calibrated
+magnet_linear  hfi/crawl          1       -       -      -       -  not calibrated
+magnet_linear  hfi/crawl          2       -       -      -       -  not calibrated
 magnet_linear  ride               1       -       -      -       -  not calibrated
 magnet_linear  ride               2       -       -      -       -  not calibrated
 smooth         hfi/steps          1   19.06    97.0   1.03   0.865  angle lost
@@ -350,7 +362,8 @@ smooth         hfi/turn           1   27.30   119.2   1.12   0.856  angle lost
 smooth         hfi/turn           2   20.47    94.1   1.08   0.794  angle lost
 smooth         hfi/handover       1   19.43   101.9   1.00   0.793  angle lost
 smooth         hfi/handover       2   22.11    99.8   0.97   0.678  angle lost
-smooth         hfi/restart        1   42.80    66.3   0.88   0.300  angle error
+smooth         hfi/restart        1   45.57    66.4   0.88   0.238  angle error
+smooth         hfi/restart        2   33.56    72.5   0.88   0.437  angle error
 smooth         hfi/duty           1   20.32   107.8   1.02   0.727  angle lost
 smooth         hfi/duty           2   20.97   104.9   1.03   0.423  angle lost
 smooth         hfi/mtpa           1   27.30   119.2   1.12   1.004  angle lost
@@ -363,5 +376,11 @@ smooth         hfi/cruise         1   34.41   127.5   1.10   0.698  angle lost
 smooth         hfi/cruise         2   32.37   126.3   1.11   0.573  angle lost
 smooth         hfi/regen          1   31.41    96.3   1.04   0.858  angle lost
 smooth         hfi/regen          2   33.11    97.4   1.05   0.876  angle lost
+smooth         hfi/roll           1   36.13    93.7   0.89   0.497  angle lost
+smooth         hfi/roll           2   54.57    93.2   0.90  -0.173  angle lost
+smooth         hfi/blip           1   68.96    91.7   0.91       -  angle lost
+smooth         hfi/blip           2   72.45    92.2   0.93       -  angle lost
+smooth         hfi/crawl          1   44.03    93.0   0.88   0.590  angle lost
+smooth         hfi/crawl          2   78.08    90.1   0.89       -  angle lost
 smooth         ride               1   40.67   147.8   1.19   0.235  angle lost
 smooth         ride               2   53.52   130.4   1.11       -  angle lost

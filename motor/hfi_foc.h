@@ -9,6 +9,10 @@
 // Only an immediate PWM restart can need extra undriven samples.
 #define HFI_COAST_TIME .005f
 
+// Undriven time after which the filtered terminal voltage also tells how a slow rotor turns.
+// Until then a restart goes on from the last angle and speed.
+#define HFI_COAST_SLOW .02f
+
 // Electrical rad/s above which HFI always hands over to the observer.
 #define HFI_FOC_HANDOVER_LIMIT 400.f
 

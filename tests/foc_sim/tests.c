@@ -52,6 +52,7 @@ struct test {
 	mc_fault_code fault; // Has to stop the motor
 	double flywheel; // Free shaft from the time 0 on, with this times the inertia of the ride test
 	bool (*locked)(double t); // Something blocks the free shaft
+	bool rolling; // LC-HFI starts on a shaft that turns already
 };
 
 static double ramp(double t, double from, double time) {
@@ -124,6 +125,13 @@ static bool restart(double t, double *id, double *iq) {
 	(void)id;
 	*iq *= t < .100 ? 1. : -1.;
 	return fmod(t, .100) < .090;
+}
+
+static bool blip(double t, double *id, double *iq) {
+	static const double off[] = {.003, .008, .015, .019};
+	(void)id;
+	(void)iq;
+	return fmod(t, .060) < .060 - off[(int)(t / .060) & 3];
 }
 
 static double stand(double t) {
@@ -255,6 +263,9 @@ static const test_t m_tests[] = {
 		{"hfi/idle", "Through zero speed without load, and full current at once", HFI, V0, .54, 1., .8, COLD, idle, wander},
 		{"hfi/cruise", "Constant speed under load", HFI, V0, .30, 1., .6, COLD, load, cruise},
 		{"hfi/regen", "Constant speed against the load", HFI, V0, .30, 1., .6, COLD, load, regen},
+		{"hfi/roll", "Start on a rotor that rolls slowly", HFI, V0, .16, .6, .13, COLD, load, constant, .rolling = true},
+		{"hfi/blip", "Released for 3 to 19 ms on a rotor that rolls", HFI, V0, .25, .6, .20, COLD, blip, constant, .rolling = true},
+		{"hfi/crawl", "Start on a rotor that rolls slower than that", HFI, V0, .16, .6, .07, COLD, load, constant, .rolling = true},
 
 		{"start/still", "Start of a flywheel at rest", START, V0, .40, 1., 0., COLD, steady, stand, .flywheel = 1.},
 		{"start/heavy", "Start of a heavy flywheel at half current", START, V0, .50, .5, 0., COLD, steady, stand,
@@ -472,7 +483,7 @@ void test_run(const test_t *t, const motor_t *m, const options_t *o, result_t *r
 	}
 	sim_monitor = monitor;
 
-	double now = hfi ? 0. : -TRACK_TIME, find = sim_time() + FIND_TIME;
+	double now = hfi && !t->rolling ? 0. : -TRACK_TIME, find = sim_time() - now + FIND_TIME;
 	bool running = true;
 	while (now < t->seconds && running) {
 		bool found = true;
