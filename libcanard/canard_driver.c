@@ -1263,7 +1263,9 @@ static void handle_begin_firmware_update(CanardInstance* ins, CanardRxTransfer* 
 		return;
 	}
 
-	if (fw_update.node_id == 0 && !jump_to_bootloader) {
+	const bool in_progress = fw_update.node_id != 0 || jump_to_bootloader;
+
+	if (!in_progress) {
 		uint32_t offset = 0;
 		canardDecodeScalar(transfer, 0, 8, false, (void*)&fw_update.node_id);
 		offset += 8;
@@ -1285,7 +1287,9 @@ static void handle_begin_firmware_update(CanardInstance* ins, CanardRxTransfer* 
 	uavcan_protocol_file_BeginFirmwareUpdateResponse reply;
 	memset(&reply, 0, sizeof(reply));
 
-	reply.error = UAVCAN_PROTOCOL_FILE_BEGINFIRMWAREUPDATE_RESPONSE_ERROR_OK;
+	reply.error = in_progress ?
+			UAVCAN_PROTOCOL_FILE_BEGINFIRMWAREUPDATE_RESPONSE_ERROR_IN_PROGRESS :
+			UAVCAN_PROTOCOL_FILE_BEGINFIRMWAREUPDATE_RESPONSE_ERROR_OK;
 
 	uint32_t total_size = uavcan_protocol_file_BeginFirmwareUpdateResponse_encode(&reply, msg_buffer);
 	canardRequestOrRespond(ins,
@@ -1297,6 +1301,11 @@ static void handle_begin_firmware_update(CanardInstance* ins, CanardRxTransfer* 
 						   CanardResponse,
 						   &msg_buffer[0],
 						   total_size);
+
+	// Erasing now would remove what was received already
+	if (in_progress) {
+		return;
+	}
 
 	// Erase the reserved flash for new app
 	uint16_t flash_res = flash_helper_erase_new_app(RESERVED_FLASH_SPACE_SIZE);

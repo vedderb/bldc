@@ -268,6 +268,36 @@ static void test_begin_firmware_update(void) {
 	CHECK(!tx_queue_empty());
 }
 
+// A repeated request must not erase what was received, neither during the transfer nor while
+// the jump to the bootloader is pending.
+static void test_repeated_begin_firmware_update(void) {
+	for (int jump_pending = 0;jump_pending < 2;jump_pending++) {
+		reset_state();
+		fw_update.node_id = jump_pending ? 0 : REMOTE_NODE_ID;
+		fw_update.ofs = 1024;
+		jump_to_bootloader = jump_pending;
+
+		CanardRxTransfer transfer;
+		memset(&transfer, 0, sizeof(transfer));
+		uint8_t payload[2] = {0, 'a'};
+		transfer.payload_head = payload;
+		transfer.payload_len = sizeof(payload);
+		transfer.source_node_id = REMOTE_NODE_ID;
+
+		handle_begin_firmware_update(&canard_ins, &transfer);
+		CHECK(flash_erase_count == 0);
+		CHECK(fw_update.node_id == (jump_pending ? 0 : REMOTE_NODE_ID));
+		CHECK(fw_update.ofs == 1024);
+		CHECK(jump_to_bootloader == jump_pending);
+
+		// Only the reply is sent, and no request for data
+		CHECK(!tx_queue_empty());
+		CHECK(canardPeekTxQueue(&canard_ins)->data[0] == UAVCAN_PROTOCOL_FILE_BEGINFIRMWAREUPDATE_RESPONSE_ERROR_IN_PROGRESS);
+		canardPopTxQueue(&canard_ins);
+		CHECK(tx_queue_empty());
+	}
+}
+
 static void test_esc_raw_command(void) {
 	reset_state();
 	appconf.uavcan_esc_index = 0;
@@ -357,6 +387,7 @@ int main(void) {
 	test_restart_node();
 	test_get_node_info();
 	test_begin_firmware_update();
+	test_repeated_begin_firmware_update();
 	test_esc_raw_command();
 	test_fw_read_abort_on_flash_error();
 
