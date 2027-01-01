@@ -3461,6 +3461,7 @@ static lbm_value ext_uart_stop(lbm_value *args, lbm_uint argn) {
 
 	if (uart_started) {
 		sdStop(&HW_UART_DEV);
+		uart_started = false;
 	}
 
 	return ENC_SYM_TRUE;
@@ -3476,7 +3477,8 @@ static void wait_uart_tx_task(void *arg) {
 }
 
 static lbm_value ext_uart_write(lbm_value *args, lbm_uint argn) {
-	if (argn != 1 || (!lbm_is_cons(args[0]) && !lbm_is_array_r(args[0]))) {
+	LBM_CHECK_ARGN_RANGE(1, 3);
+	if (!lbm_is_array_r(args[0]) && !(argn == 1 && lbm_is_cons(args[0]))) {
 		return ENC_SYM_EERROR;
 	}
 
@@ -3484,15 +3486,28 @@ static lbm_value ext_uart_write(lbm_value *args, lbm_uint argn) {
 		return ENC_SYM_EERROR;
 	}
 
-	const int max_len = 50;
+	const uint32_t max_len = 50;
 	uint8_t to_send[max_len];
 	uint8_t *to_send_ptr = to_send;
-	int ind = 0;
+	uint32_t ind = 0;
 
 	if (lbm_is_array_r(args[0])) {
+		if ((argn >= 2 && !lbm_is_number(args[1])) || (argn >= 3 && !lbm_is_number(args[2]))) {
+			return ENC_SYM_TERROR;
+		}
+
 		lbm_array_header_t *array = (lbm_array_header_t *)lbm_car(args[0]);
-		to_send_ptr = (uint8_t*)array->data;
-		ind = array->size;
+		uint32_t offset = argn >= 2 ? lbm_dec_as_u32(args[1]) : 0;
+		if (offset > array->size) {
+			return ENC_SYM_EERROR;
+		}
+
+		ind = argn >= 3 ? lbm_dec_as_u32(args[2]) : array->size - offset;
+		if (ind > array->size - offset) {
+			return ENC_SYM_EERROR;
+		}
+
+		to_send_ptr = (uint8_t*)array->data + offset;
 	} else {
 		lbm_value curr = args[0];
 		while (lbm_is_cons(curr)) {
@@ -5981,6 +5996,7 @@ static lbm_value ext_import(lbm_value *args, lbm_uint argn) {
 	lbm_uint sym_id = lbm_dec_sym(args[1]);
 	const char *sym_name = lbm_get_name_by_symbol(sym_id);
 	if (!sym_name) {
+		lbm_set_error_reason("import: could not look up the name of the destination symbol");
 		return ENC_SYM_EERROR;
 	}
 
@@ -5988,17 +6004,20 @@ static lbm_value ext_import(lbm_value *args, lbm_uint argn) {
 	int32_t code_len = flash_helper_code_size(CODE_IND_LISP);
 
 	if (!code_data || code_len <= 8) {
+		lbm_set_error_reason("No program stored to import from");
 		return ENC_SYM_EERROR;
 	}
 
 	int32_t code_chars = (int32_t)strnlen(code_data, (size_t)code_len);
 	if (code_len <= code_chars + 3) {
+		lbm_set_error_reason("No bundled imports found");
 		return ENC_SYM_EERROR;
 	}
 
 	int32_t ind = code_chars + 1;
 	uint16_t num_imports = buffer_get_uint16((uint8_t*)code_data, &ind);
 	if (num_imports == 0 || num_imports >= 500) {
+		lbm_set_error_reason("No bundled imports found");
 		return ENC_SYM_EERROR;
 	}
 
@@ -6013,6 +6032,7 @@ static lbm_value ext_import(lbm_value *args, lbm_uint argn) {
 		}
 
 		if (offset < 0 || len < 0 || (int64_t)offset + len > (int64_t)code_len) {
+			lbm_set_error_reason("Bundled import has an invalid offset/length");
 			return ENC_SYM_EERROR;
 		}
 
@@ -6030,6 +6050,7 @@ static lbm_value ext_import(lbm_value *args, lbm_uint argn) {
 		}
 
 		if (lbm_is_symbol(new_env_entry)) {
+			lbm_set_error_reason("import: could not bind the destination symbol");
 			return ENC_SYM_EERROR;
 		}
 

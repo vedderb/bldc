@@ -9,6 +9,7 @@
 * LispBM:
 	* Improve stability when not using the image system
 	* Many new extensions and access to more configuration parameters.
+	* uart-write can write a part of an array, with an offset and a length.
 	* Showing the variables in VESC Tool pauses scripts for a shorter time.
 * Added PWM + ABI Inverted encoder mode.
 * App ADC coasting brake support.
