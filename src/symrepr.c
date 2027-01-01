@@ -309,6 +309,7 @@ const char *lookup_symrepr_name_memory(lbm_uint id) {
   while (curr) {
     if (id == curr[ID]) {
       res = (const char *)curr[NAME];
+      break;
     }
     curr = (lbm_uint*)curr[NEXT];
   }

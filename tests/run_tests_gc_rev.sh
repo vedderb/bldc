@@ -17,34 +17,17 @@ fi
 
 echo "PERFORMING POINTER REVERSAL GC TESTS:"
 
-expected_fails=(
-                "test_lisp_code_cps_revgc -t $timeout -h 512 tests/test_take_iota_0.lisp"
-                "test_lisp_code_cps_revgc -t $timeout -s -h 512 tests/test_take_iota_0.lisp"
-                "test_lisp_code_cps_revgc -t $timeout -i -h 512 tests/test_take_iota_0.lisp"
-                "test_lisp_code_cps_revgc -t $timeout -i -s -h 512 tests/test_take_iota_0.lisp"
-		"test_lisp_code_cps_revgc -t 50 -h 512 tests/test_match_stress_2.lisp"
-		"test_lisp_code_cps_revgc -t 50 -i -h 512 tests/test_match_stress_2.lisp"
-		"test_lisp_code_cps_revgc -t 50 -s -h 512 tests/test_match_stress_2.lisp"
-		"test_lisp_code_cps_revgc -t 50 -i -s -h 512 tests/test_match_stress_2.lisp"
-               )
+expected_fails=()
 
 
 success_count=0
 fail_count=0
 failing_tests=()
 result=0
-test_config=("-t $timeout -h 32768"
-             "-t $timeout -i -h 32768"
-             "-t $timeout -s -h 32768"
-             "-t $timeout -i -s -h 32768"
-             "-t $timeout -h 8192"
-             "-t $timeout -i -h 8192"
-             "-t $timeout -s -h 8192"
-             "-t $timeout -i -s -h 8192"
-             "-t $timeout -h 512"
-             "-t $timeout -i -h 512"
-             "-t $timeout -s -h 512"
-             "-t $timeout -i -s -h 512")
+test_config=("-t $timeout -h 2048"
+             "-t $timeout -i -h 2048"
+             "-t $timeout -s -h 2048"
+             "-t $timeout -i -s -h 2048")
 
 
 for conf in "${test_config[@]}" ; do

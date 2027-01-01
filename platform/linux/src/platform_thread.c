@@ -103,6 +103,8 @@ void lbm_thread_yield(void) {
 }
 
 void lbm_thread_destroy(lbm_thread_t *thread) {
-  if (!thread) return;
+  // handle is 0 if never created or already destroyed.
+  if (!thread || !thread->handle) return;
   pthread_join(thread->handle, NULL);
+  thread->handle = 0;
 }
