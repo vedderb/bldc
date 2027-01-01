@@ -9,6 +9,7 @@
 * LispBM:
 	* Improve stability when not using the image system
 	* Many new extensions and access to more configuration parameters.
+	* Showing the variables in VESC Tool pauses scripts for a shorter time.
 * Added PWM + ABI Inverted encoder mode.
 * App ADC coasting brake support.
 * App ADC reduntant dual throttle support.

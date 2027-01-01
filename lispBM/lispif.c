@@ -133,6 +133,25 @@ static void print_ctx_info(eval_context_t *ctx, void *arg1, void *arg2) {
 	commands_printf_lisp("Result%s: %s", print_ret ? "" : " (trunc)", output);
 }
 
+static uint8_t *stats_buffer;
+static int32_t stats_ind;
+
+// Looking up the name of a symbol is slow, so go through the names instead of the variables.
+static void stats_vt_it(const char *name) {
+	lbm_uint id;
+	lbm_value value;
+
+	if (stats_ind > 300 || (name[0] != 'v' && name[0] != 'V') || (name[1] != 't' && name[1] != 'T')) {
+		return;
+	}
+
+	if (lbm_get_symbol_by_name(name, &id) && lbm_global_env_lookup(&value, lbm_enc_sym(id)) && lbm_is_number(value)) {
+		strcpy((char*)(stats_buffer + stats_ind), name);
+		stats_ind += strlen(name) + 1;
+		buffer_append_float32_auto(stats_buffer, lbm_dec_as_float(value), &stats_ind);
+	}
+}
+
 static void sym_it(const char *str) {
 	bool sym_name_flash = lbm_symbol_in_flash((char *)str);
 	bool sym_entry_flash = lbm_symbol_list_entry_in_flash((char *)str);
@@ -243,8 +262,15 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 
 		bool was_paused = lbm_get_eval_state_requested() == EVAL_CPS_STATE_PAUSED;
 		if (pause_eval(0, 2000)) {
+			if (!print_all) {
+				stats_buffer = send_buffer_global;
+				stats_ind = ind;
+				lbm_symrepr_name_iterator(stats_vt_it);
+				ind = stats_ind;
+			}
+
 			lbm_value *glob_env = lbm_get_global_env();
-			for (int i = 0; i < GLOBAL_ENV_ROOTS; i ++) {
+			for (int i = 0; print_all && i < GLOBAL_ENV_ROOTS; i ++) {
 				if (ind > 300) {
 					break;
 				}
@@ -255,13 +281,9 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 					if (lbm_type_of(lbm_car(key_val)) == LBM_TYPE_SYMBOL && lbm_is_number(lbm_cdr(key_val))) {
 						const char *name = lbm_get_name_by_symbol(lbm_dec_sym(lbm_car(key_val)));
 
-						if (print_all ||
-								((name[0] == 'v' || name[0] == 'V') &&
-										(name[1] == 't' || name[1] == 'T'))) {
-							strcpy((char*)(send_buffer_global + ind), name);
-							ind += strlen(name) + 1;
-							buffer_append_float32_auto(send_buffer_global, lbm_dec_as_float(lbm_cdr(key_val)), &ind);
-						}
+						strcpy((char*)(send_buffer_global + ind), name);
+						ind += strlen(name) + 1;
+						buffer_append_float32_auto(send_buffer_global, lbm_dec_as_float(lbm_cdr(key_val)), &ind);
 					}
 
 					if (ind > 300) {
