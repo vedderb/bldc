@@ -75,7 +75,8 @@ __attribute__((section(".libif"))) static volatile union {
 	char pad[2048];
 } cif;
 
-static thread_t* lib_running_threads[20];
+#define LIB_THREADS_MAX	20
+static thread_t* lib_running_threads[LIB_THREADS_MAX];
 static size_t lib_running_threads_cnt = 0;
 
 static void lib_sleep_ms(uint32_t ms) {
@@ -129,14 +130,41 @@ lib_thread lispif_spawn(void (*func)(void*), size_t stack_size, const char *name
 			info->name = name;
 			info->w_mem = mem;
 
-			thread_t *thd = chThdCreateStatic(mem, stack_size, NORMALPRIO, lib_thd, info);
+			// The threads command uses this pattern to see how much of the stack was used
+			memset(mem, CH_DBG_STACK_FILL_VALUE, stack_size);
 
-			if (lib_running_threads_cnt < (sizeof(lib_running_threads) / sizeof(lib_running_threads[0]))) {
-				lib_running_threads[lib_running_threads_cnt++] = thd;
+			thread_t *thd = NULL;
+
+			// Create the thread and store it in the same lock, as it can run and end
+			// before chThdCreateStatic returns.
+			chSysLock();
+			size_t slot = lib_running_threads_cnt;
+			if (slot < LIB_THREADS_MAX) {
+				lib_running_threads_cnt++;
+			} else {
+				// Use the slot of a thread that has ended
+				slot = 0;
+				while (slot < LIB_THREADS_MAX && lib_running_threads[slot] != NULL) {
+					slot++;
+				}
 			}
 
-			return (lib_thread)thd;
+			if (slot < LIB_THREADS_MAX) {
+				thd = chThdCreateI(mem, stack_size, NORMALPRIO, lib_thd, info);
+				lib_running_threads[slot] = thd;
+				chSchWakeupS(thd, MSG_OK);
+			}
+			chSysUnlock();
+
+			if (thd) {
+				return (lib_thread)thd;
+			}
+
+			commands_printf_lisp("Could not start %s, %d threads are running already", name, LIB_THREADS_MAX);
+			lbm_free(info);
 		}
+
+		lbm_free(mem);
 	}
 
 	return 0;
@@ -701,7 +729,9 @@ static bool lib_eval_is_paused(void) {
 
 static lib_mutex lib_mutex_create(void) {
 	mutex_t *m = lbm_malloc_reserve(sizeof(mutex_t));
-	chMtxObjectInit(m);
+	if (m) {
+		chMtxObjectInit(m);
+	}
 	return (lib_mutex)m;
 }
 
@@ -715,7 +745,9 @@ static void lib_mutex_unlock(lib_mutex m) {
 
 static lib_semaphore lib_sem_create(void) {
 	semaphore_t *s = lbm_malloc_reserve(sizeof(semaphore_t));
-	chSemObjectInit(s, 0);
+	if (s) {
+		chSemObjectInit(s, 0);
+	}
 	return (lib_semaphore)s;
 }
 
