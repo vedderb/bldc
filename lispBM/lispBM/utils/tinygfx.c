@@ -429,6 +429,7 @@ static void h_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
     break;
   }
   case indexed4: {
+    c &= 0x3;
     uint32_t pos0 = (uint32_t)y * w + (uint32_t)x0;
     for (uint32_t i = 0; i < n; i++) {
       uint32_t pos = pos0 + i;
@@ -438,6 +439,7 @@ static void h_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
     break;
   }
   case indexed16: {
+    c &= 0xF;
     uint32_t pos0 = (uint32_t)y * w + (uint32_t)x0;
     for (uint32_t i = 0; i < n; i++) {
       uint32_t pos = pos0 + i;
@@ -505,6 +507,7 @@ static void v_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
     break;
   }
   case indexed4: {
+    c &= 0x3;
     uint32_t pos = (uint32_t)y0 * w + (uint32_t)x;
     for (uint32_t i = 0; i < n; i++) {
       uint32_t byte = pos >> 2, ix = 3 - (pos & 0x3);
@@ -514,6 +517,7 @@ static void v_line(image_buffer_t* img, int x, int y, int len, uint32_t c) {
     break;
   }
   case indexed16: {
+    c &= 0xF;
     uint32_t pos = (uint32_t)y0 * w + (uint32_t)x;
     for (uint32_t i = 0; i < n; i++) {
       uint32_t byte = pos >> 1, ix = 1 - (pos & 0x1);
