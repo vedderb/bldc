@@ -55,6 +55,7 @@ static int flash_write_count = 0;
 static int flash_write_fail_on_call = 0;
 static int set_current_rel_count = 0;
 static float set_current_rel_last = 0.0;
+static float set_pid_speed_last = 0.0;
 
 const app_configuration *app_get_configuration(void) { return &appconf; }
 void app_set_configuration(app_configuration *conf) { (void)conf; }
@@ -65,7 +66,7 @@ int mc_interface_get_motor_thread(void) { return 1; }
 void mc_interface_set_current_rel(float val) { set_current_rel_count++; set_current_rel_last = val; }
 void mc_interface_set_brake_current_rel(float val) { (void)val; }
 void mc_interface_set_duty(float val) { (void)val; }
-void mc_interface_set_pid_speed(float val) { (void)val; }
+void mc_interface_set_pid_speed(float val) { set_pid_speed_last = val; }
 float mc_interface_get_tot_current(void) { return 0.0; }
 float mc_interface_get_tot_current_filtered(void) { return 0.0; }
 float mc_interface_get_tot_current_in_filtered(void) { return 0.0; }
@@ -317,6 +318,27 @@ static void test_esc_raw_command(void) {
 	CHECK(set_current_rel_last == 0.5f);
 }
 
+// The command has the speed of the motor, and the speed controller takes ERPM
+static void test_esc_rpm_command(void) {
+	reset_state();
+	appconf.uavcan_esc_index = 0;
+	mcconf.si_motor_poles = 14;
+
+	const int32_t rpms[] = {1000, -1000};
+	for (int i = 0;i < 2;i++) {
+		CANRxFrame f;
+		memset(&f, 0, sizeof(f));
+		f.IDE = CAN_IDE_EXT;
+		f.EID = (16U << 24) | ((uint32_t)UAVCAN_EQUIPMENT_ESC_RPMCOMMAND_ID << 8) | REMOTE_NODE_ID;
+		canardEncodeScalar(f.data8, 0, 18, &rpms[i]);
+		f.data8[3] = 0xC0 | i;
+		f.DLC = 4;
+
+		CHECK(canard_process_frame(&f, 1) == 0);
+		CHECK(set_pid_speed_last == rpms[i] * 7.0f);
+	}
+}
+
 static void test_fw_read_abort_on_flash_error(void) {
 	// First chunk flash write error (valid 0xCC header, len >= 6) aborts before advancing offset or scheduling jump
 	reset_state();
@@ -389,6 +411,7 @@ int main(void) {
 	test_begin_firmware_update();
 	test_repeated_begin_firmware_update();
 	test_esc_raw_command();
+	test_esc_rpm_command();
 	test_fw_read_abort_on_flash_error();
 
 	CHECK(canard_mtx.locked == 0);

@@ -843,6 +843,14 @@ static void handle_esc_raw_command(CanardInstance* ins, CanardRxTransfer* transf
 }
 
 /*
+ * Apply ESC RPM command to the currently selected motor. The command has the speed of the
+ * motor and not ERPM, as the status message.
+ */
+static void set_esc_rpm_command(float rpm) {
+	mc_interface_set_pid_speed(rpm * (float)mc_interface_get_configuration()->si_motor_poles / 2.0);
+}
+
+/*
  * Handle ESC RPM command. On dual motor hardware motor 2 uses uavcan_esc_index + 1.
  */
 static void handle_esc_rpm_command(CanardInstance* ins, CanardRxTransfer* transfer) {
@@ -874,16 +882,16 @@ static void handle_esc_rpm_command(CanardInstance* ins, CanardRxTransfer* transf
 #ifdef HW_HAS_DUAL_MOTORS
 			int motor_last = mc_interface_get_motor_thread();
 			mc_interface_select_motor_thread(1);
-			mc_interface_set_pid_speed(rpm_val);
+			set_esc_rpm_command(rpm_val);
 
 			if (cmd.rpm.len > (esc_index + 1)) {
 				mc_interface_select_motor_thread(2);
-				mc_interface_set_pid_speed(cmd.rpm.data[esc_index + 1]);
+				set_esc_rpm_command(cmd.rpm.data[esc_index + 1]);
 			}
 
 			mc_interface_select_motor_thread(motor_last);
 #else
-			mc_interface_set_pid_speed(rpm_val);
+			set_esc_rpm_command(rpm_val);
 #endif
 
 			timeout_reset();
