@@ -726,6 +726,18 @@ static void comm_can_transmit_eid_wrapper(uint32_t id, const uint8_t *data, uint
 	comm_can_transmit_eid(id, data, len);
 }
 
+static void lib_imu_get_calibration(float yaw, float *imu_cal) {
+	(void)yaw;
+
+	const imu_config *conf = &app_get_configuration()->imu_conf;
+
+	imu_cal[0] = conf->rot_roll;
+	imu_cal[1] = conf->rot_pitch;
+	imu_cal[2] = conf->rot_yaw;
+	memcpy(imu_cal + 3, conf->accel_offsets, sizeof(conf->accel_offsets));
+	memcpy(imu_cal + 6, conf->gyro_offsets, sizeof(conf->gyro_offsets));
+}
+
 static void lib_thread_set_priority(int priority) {
 	utils_truncate_number_int(&priority, -5, 5);
 	chThdSetPriority((tprio_t)((int)NORMALPRIO + priority));
@@ -942,7 +954,7 @@ lbm_value ext_load_native_lib(lbm_value *args, lbm_uint argn) {
 		cif.cif.imu_get_accel_derotated = imu_get_accel_derotated;
 		cif.cif.imu_get_gyro_derotated = imu_get_gyro_derotated;
 		cif.cif.imu_get_quaternions = imu_get_quaternions;
-		cif.cif.imu_get_calibration = imu_get_calibration;
+		cif.cif.imu_get_calibration = lib_imu_get_calibration;
 		cif.cif.imu_set_yaw = imu_set_yaw;
 
 		// Terminal
