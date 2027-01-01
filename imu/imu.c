@@ -364,135 +364,6 @@ void imu_get_quaternions(float *q) {
 	q[3] = m_att.q3;
 }
 
-void imu_get_calibration(float yaw, float *imu_cal) {
-	// Backup current settings
-	float backup_sample_rate = m_settings.sample_rate_hz;
-	AHRS_MODE backup_ahrs_mode = m_settings.mode;
-	float backup_roll = m_settings.rot_roll;
-	float backup_pitch = m_settings.rot_pitch;
-	float backup_yaw = m_settings.rot_yaw;
-	float backup_accel_offset_x = m_settings.accel_offsets[0];
-	float backup_accel_offset_y = m_settings.accel_offsets[1];
-	float backup_accel_offset_z = m_settings.accel_offsets[2];
-	float backup_gyro_offset_x = m_settings.gyro_offsets[0];
-	float backup_gyro_offset_y = m_settings.gyro_offsets[1];
-	float backup_gyro_offset_z = m_settings.gyro_offsets[2];
-
-	// Override settings
-	m_settings.sample_rate_hz = 1000;
-	m_settings.mode = AHRS_MODE_MADGWICK;
-	ahrs_update_all_parameters(&m_att, 1.0, 10.0, 0.0, 2.0);
-	m_settings.rot_roll = 0;
-	m_settings.rot_pitch = 0;
-	m_settings.rot_yaw = 0;
-	m_settings.accel_offsets[0] = 0;
-	m_settings.accel_offsets[1] = 0;
-	m_settings.accel_offsets[2] = 0;
-	m_settings.gyro_offsets[0] = 0;
-	m_settings.gyro_offsets[1] = 0;
-	m_settings.gyro_offsets[2] = 0;
-
-	// Sample gyro for offsets
-	float original_gyro_offsets[3] = {0, 0, 0};
-	for (int i = 0; i < 1000; i++) {
-		original_gyro_offsets[0] += m_gyro[0];
-		original_gyro_offsets[1] += m_gyro[1];
-		original_gyro_offsets[2] += m_gyro[2];
-		chThdSleepMilliseconds(1);
-	}
-	original_gyro_offsets[0] /= 1000;
-	original_gyro_offsets[1] /= 1000;
-	original_gyro_offsets[2] /= 1000;
-
-	// Set gyro offsets
-	m_settings.gyro_offsets[0] = original_gyro_offsets[0];
-	m_settings.gyro_offsets[1] = original_gyro_offsets[1];
-	m_settings.gyro_offsets[2] = original_gyro_offsets[2];
-
-	// Reset AHRS and wait 1.5 seconds (for AHRS to settle now that gyro is calibrated)
-	ahrs_init_attitude_info(&m_att);
-	chThdSleepMilliseconds(1500);
-
-	// Sample roll
-	float roll_sample = 0;
-	for (int i = 0; i < 250; i++) {
-		roll_sample += imu_get_roll();
-		chThdSleepMilliseconds(1);
-	}
-	roll_sample = roll_sample / 250;
-
-	// Set roll rotations to level out roll axis
-	m_settings.rot_roll = -RAD2DEG_f(roll_sample);
-
-	// Rotate gyro offsets to match new IMU orientation
-	float rotation1[3] = {DEG2RAD_f(m_settings.rot_roll), DEG2RAD_f(m_settings.rot_pitch), DEG2RAD_f(m_settings.rot_yaw)};
-	utils_rotate_vector3(original_gyro_offsets, rotation1, m_settings.gyro_offsets, false);
-
-	// Reset AHRS and wait 1.5 seconds (for AHRS to settle now that pitch is calibrated)
-	ahrs_init_attitude_info(&m_att);
-	chThdSleepMilliseconds(1500);
-
-	// Sample pitch
-	float pitch_sample = 0;
-	for (int i = 0; i < 250; i++) {
-		pitch_sample += imu_get_pitch();
-		chThdSleepMilliseconds(1);
-	}
-	pitch_sample = pitch_sample / 250;
-
-	// Set pitch rotation to level out pitch axis
-	m_settings.rot_pitch = RAD2DEG_f(pitch_sample);
-
-	// Rotate imu offsets to match
-	float rotation2[3] = {DEG2RAD_f(m_settings.rot_roll), DEG2RAD_f(m_settings.rot_pitch), DEG2RAD_f(m_settings.rot_yaw)};
-	utils_rotate_vector3(original_gyro_offsets, rotation2, m_settings.gyro_offsets, false);
-
-	// Set yaw rotations to match user input
-	m_settings.rot_yaw = yaw;
-
-	// Rotate gyro offsets to match new IMU orientation
-	float rotation3[3] = {DEG2RAD_f(m_settings.rot_roll), DEG2RAD_f(m_settings.rot_pitch), DEG2RAD_f(m_settings.rot_yaw)};
-	utils_rotate_vector3(original_gyro_offsets, rotation3, m_settings.gyro_offsets, false);
-
-	// Note to future person interested in calibration:
-	// This is where accel calibration should go, because at this point the values should be 0,0,1
-	// All the IMU units I've tested haven't needed significant accel correction, so I've skipped it.
-	// I'm worried that blindly setting them to 0,0,1 may do more harm that good (need more testing).
-
-	// Return calibration
-	imu_cal[0] = m_settings.rot_roll;
-	imu_cal[1] = m_settings.rot_pitch;
-	imu_cal[2] = m_settings.rot_yaw;
-	imu_cal[3] = m_settings.accel_offsets[0];
-	imu_cal[4] = m_settings.accel_offsets[1];
-	imu_cal[5] = m_settings.accel_offsets[2];
-	imu_cal[6] = m_settings.gyro_offsets[0];
-	imu_cal[7] = m_settings.gyro_offsets[1];
-	imu_cal[8] = m_settings.gyro_offsets[2];
-
-	// Restore settings
-	m_settings.sample_rate_hz = backup_sample_rate;
-	m_settings.mode = backup_ahrs_mode;
-	ahrs_update_all_parameters(
-			&m_att,
-			m_settings.accel_confidence_decay,
-			m_settings.mahony_kp,
-			m_settings.mahony_ki,
-			m_settings.madgwick_beta);
-	m_settings.rot_roll = backup_roll;
-	m_settings.rot_pitch = backup_pitch;
-	m_settings.rot_yaw = backup_yaw;
-	m_settings.accel_offsets[0] = backup_accel_offset_x;
-	m_settings.accel_offsets[1] = backup_accel_offset_y;
-	m_settings.accel_offsets[2] = backup_accel_offset_z;
-	m_settings.gyro_offsets[0] = backup_gyro_offset_x;
-	m_settings.gyro_offsets[1] = backup_gyro_offset_y;
-	m_settings.gyro_offsets[2] = backup_gyro_offset_z;
-
-	ahrs_init_attitude_info(&m_att);
-	FusionAhrsReinitialise(&m_fusionAhrs);
-}
-
 /*
  * Set the yaw-component of the IMU state. Currently only works for the fusion filter.
  */
@@ -580,8 +451,8 @@ static void imu_read_callback(float *accel, float *gyro, float *mag, float dt) {
 	mag[1] = m0_old;
 #endif
 
-	// Rotate axes (ZYX). The mounting angles only change with the configuration and during
-	// calibration, so the matrix is kept until one of them does. Starts as identity (all angles 0).
+	// Rotate axes (ZYX). The mounting angles only change with the configuration, so the
+	// matrix is kept until one of them does. Starts as identity (all angles 0).
 	static float yaw = 0.0, pitch = 0.0, roll = 0.0;
 	static float m11 = 1.0, m12 = 0.0, m13 = 0.0;
 	static float m21 = 0.0, m22 = 1.0, m23 = 0.0;
