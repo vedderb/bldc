@@ -6133,6 +6133,8 @@ static THD_FUNCTION(event_thread, arg) {
 		}
 		chMtxUnlock(&rmsg_mutex);
 
+		lispif_reap_lib_threads();
+
 		chThdSleepMilliseconds(1);
 	}
 }
