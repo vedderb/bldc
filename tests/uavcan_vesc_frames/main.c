@@ -56,9 +56,10 @@ static int flash_write_fail_on_call = 0;
 static int set_current_rel_count = 0;
 static float set_current_rel_last = 0.0;
 static float set_pid_speed_last = 0.0;
+static int conf_store_count = 0;
 
 const app_configuration *app_get_configuration(void) { return &appconf; }
-void app_set_configuration(app_configuration *conf) { (void)conf; }
+void app_set_configuration(app_configuration *conf) { appconf = *conf; }
 void app_disable_output(int time_ms) { (void)time_ms; }
 const volatile mc_configuration *mc_interface_get_configuration(void) { return &mcconf; }
 void mc_interface_set_configuration(mc_configuration *conf) { (void)conf; }
@@ -93,7 +94,7 @@ app_configuration *mempools_alloc_appconf(void) { static app_configuration c; re
 mc_configuration *mempools_alloc_mcconf(void) { static mc_configuration c; return &c; }
 void mempools_free_appconf(app_configuration *conf) { (void)conf; }
 void mempools_free_mcconf(mc_configuration *conf) { (void)conf; }
-bool conf_general_store_app_configuration(app_configuration *conf) { (void)conf; return true; }
+bool conf_general_store_app_configuration(app_configuration *conf) { (void)conf; conf_store_count++; return true; }
 bool conf_general_store_mc_configuration(mc_configuration *conf, bool is_motor_2) { (void)conf; (void)is_motor_2; return true; }
 bool conf_general_store_backup_data(void) { return true; }
 void commands_printf(const char* format, ...) { (void)format; }
@@ -339,6 +340,78 @@ static void test_esc_rpm_command(void) {
 	}
 }
 
+static void set_param(const char *name, uavcan_protocol_param_Value value) {
+	uavcan_protocol_param_GetSetRequest req;
+	memset(&req, 0, sizeof(req));
+	req.value = value;
+	req.name.len = strlen(name);
+	req.name.data = (uint8_t*)name;
+
+	uint8_t payload[UAVCAN_PROTOCOL_PARAM_GETSET_REQUEST_MAX_SIZE];
+	CanardRxTransfer transfer;
+	memset(&transfer, 0, sizeof(transfer));
+	transfer.payload_len = uavcan_protocol_param_GetSetRequest_encode(&req, payload);
+	transfer.payload_head = payload;
+	transfer.source_node_id = REMOTE_NODE_ID;
+
+	reset_state();
+	conf_store_count = 0;
+	handle_param_getset(&canard_ins, &transfer);
+	CHECK(!tx_queue_empty());
+}
+
+// Values outside the limits and of other types are not stored
+static void test_param_limits(void) {
+	const struct {
+		const char *name;
+		int64_t val;
+		bool ok;
+	} t[] = {
+			{"can_baud_rate", CAN_BAUD_1M, true},
+			{"can_baud_rate", CAN_BAUD_100K, true},
+			{"can_baud_rate", CAN_BAUD_100K + 1, false},
+			{"can_baud_rate", 256 + CAN_BAUD_1M, false}, // Valid when only the lowest byte is used
+			{"can_baud_rate", -1, false},
+			{"can_status_rate_1", 1000, true},
+			{"can_status_rate_1", 1001, false},
+			{"controller_id", 0, false},
+			{"controller_id", 127, true},
+			{"controller_id", 128, false},
+	};
+
+	for (unsigned int i = 0;i < sizeof(t) / sizeof(t[0]);i++) {
+		app_configuration before = appconf;
+		uavcan_protocol_param_Value value;
+		memset(&value, 0, sizeof(value));
+		value.union_tag = UAVCAN_PROTOCOL_PARAM_VALUE_INTEGER_VALUE;
+		value.integer_value = t[i].val;
+		set_param(t[i].name, value);
+
+		if (conf_store_count != t[i].ok) {
+			printf("  %s = %d\n", t[i].name, (int)t[i].val);
+		}
+		CHECK(conf_store_count == t[i].ok);
+
+		if (t[i].ok) {
+			CHECK(getParamByName((char*)t[i].name)->val == t[i].val);
+		} else {
+			CHECK(memcmp(&before, &appconf, sizeof(appconf)) == 0);
+		}
+	}
+
+	CHECK(appconf.can_baud_rate == CAN_BAUD_100K);
+	CHECK(appconf.can_status_rate_1 == 1000);
+	CHECK(appconf.controller_id == 127);
+
+	uavcan_protocol_param_Value value;
+	memset(&value, 0, sizeof(value));
+	value.union_tag = UAVCAN_PROTOCOL_PARAM_VALUE_REAL_VALUE;
+	value.real_value = 1.0;
+	set_param("can_baud_rate", value);
+	CHECK(conf_store_count == 0);
+	CHECK(appconf.can_baud_rate == CAN_BAUD_100K);
+}
+
 static void test_fw_read_abort_on_flash_error(void) {
 	// First chunk flash write error (valid 0xCC header, len >= 6) aborts before advancing offset or scheduling jump
 	reset_state();
@@ -412,6 +485,7 @@ int main(void) {
 	test_repeated_begin_firmware_update();
 	test_esc_raw_command();
 	test_esc_rpm_command();
+	test_param_limits();
 	test_fw_read_abort_on_flash_error();
 
 	CHECK(canard_mtx.locked == 0);

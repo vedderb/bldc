@@ -231,7 +231,7 @@ static param_t parameters[] =
 	{"can_status_msgs_r1",	AP_PARAM_INT16,  0,   0,   255,   0},
 	{"can_status_msgs_r2",	AP_PARAM_INT16,  0,   0,   255,   0},
 	{"can_esc_index",   	AP_PARAM_INT16,  0,   0, 255,   0},
-	{"controller_id",   	AP_PARAM_INT16,  0,   0, 253,   0},
+	{"controller_id",   	AP_PARAM_INT16,  0,   CANARD_MIN_NODE_ID, CANARD_MAX_NODE_ID,   0},
 	{"ctl_dir",         	AP_PARAM_INT8,   0,   0, 1,     0}
 };
 
@@ -981,43 +981,13 @@ static void handle_param_getset(CanardInstance* ins, CanardRxTransfer* transfer)
 		commands_printf("UAVCAN param_getset got\nname: %s\nsize: %d\ntype: %d\nvalue: %d", (char *)p->name, arrSize, p->type, p->val);
 	}
 
-	// If a valid parameter was retrived and this is a set parameter request...
-	if (p != NULL && req.name.len != 0 && req.value.union_tag != UAVCAN_PROTOCOL_PARAM_VALUE_EMPTY) {
-		// Set request and valid parameter found
+	// Values that can't be used are ignored. The response has the value that is used, which tells
+	// the sender about it.
+	if (p != NULL && req.name.len != 0 && req.value.union_tag == UAVCAN_PROTOCOL_PARAM_VALUE_INTEGER_VALUE &&
+			req.value.integer_value >= p->min && req.value.integer_value <= p->max) {
 		// Prevent overwrite of local parameter copy before its written to eeprom
 		refresh_parameters_enabled = false;
-
-		switch (req.value.union_tag) {
-			case UAVCAN_PROTOCOL_PARAM_VALUE_EMPTY:
-				return;
-			break;
-
-			case UAVCAN_PROTOCOL_PARAM_VALUE_INTEGER_VALUE:
-				switch(p->type) {
-					case AP_PARAM_INT8:
-						p->val = (uint8_t)req.value.integer_value;
-					break;
-
-					case AP_PARAM_INT16:
-						p->val = (uint16_t)req.value.integer_value;
-					break;
-
-					case AP_PARAM_INT32:
-						p->val = (uint32_t)req.value.integer_value;
-					break;
-
-					case AP_PARAM_FLOAT:
-						p->val = (float)req.value.integer_value;
-					break;
-
-					default:
-					break;
-				}
-			break;
-
-			default:
-			break;
-		}
+		p->val = req.value.integer_value;
 		write_app_config();
 	}
 
