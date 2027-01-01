@@ -1696,7 +1696,6 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	case COMM_BM_MAP_PINS_DEFAULT:
 	case COMM_BM_MAP_PINS_NRF5X:
 	case COMM_BM_MEM_READ:
-	case COMM_GET_IMU_CALIBRATION:
 	case COMM_BM_MEM_WRITE:
 	case COMM_CAN_UPDATE_BAUD_ALL: {
 		if (len >= PACKET_MAX_PL_LEN) {
@@ -2378,29 +2377,6 @@ static THD_FUNCTION(blocking_thread, arg) {
 					send_buffer[ind++] = i;
 				}
 			}
-
-			if (send_func_blocking) {
-				send_func_blocking(send_buffer, ind);
-			}
-		} break;
-
-		case COMM_GET_IMU_CALIBRATION: {
-			int32_t ind = 0;
-			float yaw = buffer_get_float32(data, 1e3, &ind);
-			float imu_cal[9];
-			imu_get_calibration(yaw, imu_cal);
-
-			ind = 0;
-			send_buffer[ind++] = COMM_GET_IMU_CALIBRATION;
-			buffer_append_float32(send_buffer, imu_cal[0], 1e6, &ind);
-			buffer_append_float32(send_buffer, imu_cal[1], 1e6, &ind);
-			buffer_append_float32(send_buffer, imu_cal[2], 1e6, &ind);
-			buffer_append_float32(send_buffer, imu_cal[3], 1e6, &ind);
-			buffer_append_float32(send_buffer, imu_cal[4], 1e6, &ind);
-			buffer_append_float32(send_buffer, imu_cal[5], 1e6, &ind);
-			buffer_append_float32(send_buffer, imu_cal[6], 1e6, &ind);
-			buffer_append_float32(send_buffer, imu_cal[7], 1e6, &ind);
-			buffer_append_float32(send_buffer, imu_cal[8], 1e6, &ind);
 
 			if (send_func_blocking) {
 				send_func_blocking(send_buffer, ind);

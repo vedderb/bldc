@@ -1044,7 +1044,7 @@ typedef enum {
 	COMM_SET_BLE_NAME						= 87,
 	COMM_SET_BLE_PIN						= 88,
 	COMM_SET_CAN_MODE						= 89,
-	COMM_GET_IMU_CALIBRATION				= 90,
+	COMM_GET_IMU_CALIBRATION				= 90, // Removed in 8.00, the ID stays reserved
 	COMM_GET_MCCONF_TEMP					= 91,
 
 	// Custom configuration for hardware

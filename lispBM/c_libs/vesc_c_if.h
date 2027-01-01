@@ -578,6 +578,8 @@ typedef struct {
 	void (*imu_get_accel_derotated)(float *accel);
 	void (*imu_get_gyro_derotated)(float *gyro);
 	void (*imu_get_quaternions)(float *q);
+	// Deprecated, doesn't measure anything since firmware 8.00. Returns the configured
+	// rotation, accelerometer offsets and gyro offsets (3 values each) and ignores yaw.
 	void (*imu_get_calibration)(float yaw, float * imu_cal);
 	void (*imu_set_yaw)(float yaw_deg);
 
