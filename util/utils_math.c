@@ -415,16 +415,6 @@ UTILS_COLD float utils_fft_bin(const volatile float *input, unsigned int n, unsi
 	return re;
 }
 
-void utils_fft32_bin0(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 32, 0, imag); }
-void utils_fft32_bin1(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 32, 1, imag); }
-void utils_fft32_bin2(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 32, 2, imag); }
-void utils_fft16_bin0(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 16, 0, imag); }
-void utils_fft16_bin1(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 16, 2, imag); }
-void utils_fft16_bin2(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 16, 4, imag); }
-void utils_fft8_bin0(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 8, 0, imag); }
-void utils_fft8_bin1(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 8, 4, imag); }
-void utils_fft8_bin2(float *real_in, float *real, float *imag) { *real = utils_fft_bin(real_in, 8, 8, imag); }
-
 // A mapping of a samsung 30q cell for % remaining capacity vs. voltage from
 // 4.2 to 3.2, note that the you lose 15% of the 3Ah rated capacity in this range
 float utils_batt_liion_norm_v_to_capacity(float norm_v) {
