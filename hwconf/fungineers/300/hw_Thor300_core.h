@@ -127,10 +127,10 @@
 // I2C Peripheral
 #define HW_I2C_DEV			    I2CD2
 #define HW_I2C_GPIO_AF			GPIO_AF_I2C2
-#define HW_I2C_SCL_PORT			GPIOB
-#define HW_I2C_SCL_PIN			12
+#define HW_I2C_SCL_PORT			GPIOC
+#define HW_I2C_SCL_PIN			10
 #define HW_I2C_SDA_PORT			GPIOC
-#define HW_I2C_SDA_PIN			5
+#define HW_I2C_SDA_PIN			11
 
 // Hall/encoder pins
 #define HW_HALL_ENC_GPIO1		GPIOC

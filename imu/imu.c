@@ -163,7 +163,7 @@ static void configure_biquads(float rate_hz) {
 	}
 }
 
-static void apply_filter_gains(void) {
+static void configure_ahrs(void) {
 	ahrs_update_all_parameters(
 			&m_att,
 			m_settings.accel_confidence_decay,
@@ -183,12 +183,12 @@ void imu_init(imu_config *set) {
 	m_settings = *set;
 
 	if (!imu_changed) {
-		// The device is unchanged, only the biquad cutoffs and filter gains may have changed.
+		// The device is unchanged, only the filter parameters may have changed.
 		configure_biquads(m_dev.sample_rate_hz);
-
-		// Before imu_ready the start-up gains are in use and the new ones are applied when it ends
+		// If IMU isn't ready yet, don't overwrite the temporary startup gains.
+		// The configured ones will be applied when the startup is done.
 		if (imu_ready) {
-			apply_filter_gains();
+			configure_ahrs();
 		}
 		return;
 	}
@@ -397,7 +397,7 @@ static void imu_read_callback(float *accel, float *gyro, float *mag, float dt) {
 	// and sensor turn-on; 1000 ms is the fallback if no plausible accel arrives.
 	systime_t window_ms = m_att_seeded ? 200 : 1000;
 	if (!imu_ready && ST2MS(chVTGetSystemTimeX() - init_time) > window_ms) {
-		apply_filter_gains();
+		configure_ahrs();
 		imu_ready = true;
 	}
 
