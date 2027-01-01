@@ -1,0 +1,57 @@
+Checking if cov files exist:
+  File tests_cov_32.json exists
+  File tests_cov_64.json exists
+  File ../repl/repl_tests_cov.json exists
+  File ../repl/image_tests_cov.json exists
+  File ../repl/persist_tests_cov.json exists
+  File ./c_unit/c_unit_tests_cov.json exists
+  File ../repl/sdl_tests_cov.json exists
+  File ../repl/compiled_tests_inline_cov.json exists
+  File ../repl/compiled_tests_split_cov.json exists
+  File ../repl/compiled_tests_const_cov.json exists
+  File ../repl/compiled_image_tests_inline_cov.json exists
+  File ../repl/compiled_image_tests_split_cov.json exists
+  File ../repl/compiled_image_tests_const_cov.json exists
+
+Collect cov file meta data:
+ tests_cov_32.json
+    Modified: 2026-12-18 10:54:51.661064116 +0100
+    Changed:  2026-12-18 10:54:51.661064116 +0100
+ tests_cov_64.json
+    Modified: 2026-12-18 10:57:29.316475951 +0100
+    Changed:  2026-12-18 10:57:29.316475951 +0100
+ ../repl/repl_tests_cov.json
+    Modified: 2026-12-18 11:05:41.561493190 +0100
+    Changed:  2026-12-18 11:05:41.561493190 +0100
+ ../repl/image_tests_cov.json
+    Modified: 2026-12-18 11:05:47.287606052 +0100
+    Changed:  2026-12-18 11:05:47.287606052 +0100
+ ../repl/persist_tests_cov.json
+    Modified: 2026-12-18 11:06:56.755970756 +0100
+    Changed:  2026-12-18 11:06:56.755970756 +0100
+ ./c_unit/c_unit_tests_cov.json
+    Modified: 2026-12-18 11:08:57.183319096 +0100
+    Changed:  2026-12-18 11:08:57.183319096 +0100
+ ../repl/sdl_tests_cov.json
+    Modified: 2026-12-18 11:07:51.622043174 +0100
+    Changed:  2026-12-18 11:07:51.622043174 +0100
+ ../repl/compiled_tests_inline_cov.json
+    Modified: 2026-12-18 11:05:59.215840968 +0100
+    Changed:  2026-12-18 11:05:59.215840968 +0100
+ ../repl/compiled_tests_split_cov.json
+    Modified: 2026-12-18 11:06:09.646046177 +0100
+    Changed:  2026-12-18 11:06:09.646046177 +0100
+ ../repl/compiled_tests_const_cov.json
+    Modified: 2026-12-18 11:06:20.292255442 +0100
+    Changed:  2026-12-18 11:06:20.292255442 +0100
+ ../repl/compiled_image_tests_inline_cov.json
+    Modified: 2026-12-18 11:06:26.668380680 +0100
+    Changed:  2026-12-18 11:06:26.668380680 +0100
+ ../repl/compiled_image_tests_split_cov.json
+    Modified: 2026-12-18 11:06:33.084506637 +0100
+    Changed:  2026-12-18 11:06:33.084506637 +0100
+ ../repl/compiled_image_tests_const_cov.json
+    Modified: 2026-12-18 11:06:39.568633859 +0100
+    Changed:  2026-12-18 11:06:39.568633859 +0100
+
+Running gcovr

@@ -170,7 +170,7 @@
 #define ENCODER_COS_VOLTS		ADC_VOLTS(ADC_IND_EXT4)
 
 // Input voltage
-#define GET_INPUT_VOLTAGE()		((V_REG / 4095.0) * (float)ADC_Value[ADC_IND_VIN_SENS] * ((VIN_R1 + VIN_R2) / VIN_R2))
+#define GET_INPUT_VOLTAGE()		((float)ADC_Value[ADC_IND_VIN_SENS] * ((V_REG / 4095.0) * ((VIN_R1 + VIN_R2) / VIN_R2)))
 
 // NTC Termistors
 #define NTC_RES(adc_val)		(10000.0 / ((4095.0 / (float)adc_val) - 1.0))
@@ -186,7 +186,7 @@
 #define NTC_TEMP_DCDC()			(1.0 / ((logf(NTC_RES(ADC_Value[ADC_IND_TEMP_DCDC]) / 10000.0) / 3380.0) + (1.0 / 298.15)) - 273.15)
 
 // Voltage on ADC channel
-#define ADC_VOLTS(ch)			((float)ADC_Value[ch] / 4096.0 * V_REG)
+#define ADC_VOLTS(ch)			((float)ADC_Value[ch] * (V_REG / 4096.0))
 
 // COMM-port ADC GPIOs
 #define HW_ADC_EXT_GPIO			GPIOA

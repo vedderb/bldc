@@ -74,6 +74,7 @@ void lbm_array_extensions_init(void) {
   lbm_add_symbol_const("dbc", &dbc_sym);
 
   lbm_add_extension("free", array_extension_unsafe_free_array);
+  // The others write arrays through lbm_dec_array_rw only.
   lbm_add_extension("bufset-i8", array_extension_buffer_append_i8);
   lbm_add_extension("bufset-i16", array_extension_buffer_append_i16);
   lbm_add_extension("bufset-i32", array_extension_buffer_append_i32);
@@ -151,9 +152,10 @@ static bool decode_append_args(lbm_value *error, lbm_value *args, lbm_uint argn,
 
 static bool buffer_append_bytes(uint8_t *data, lbm_uint d_size, bool be, lbm_uint index, lbm_uint nbytes, lbm_uint value) {
 
-  lbm_uint last_index = index + (nbytes - 1);
   bool res = false;
-  if (last_index < d_size) {
+  // Not index + nbytes - 1 < d_size, which wraps around for indices near
+  // the top of lbm_uint, such as -1 converted to u32 on 32-bit.
+  if (index < d_size && d_size - index >= nbytes) {
     res = true;
     switch(nbytes) {
     case 1:
@@ -404,9 +406,10 @@ static bool decode_get_args(lbm_value *error, lbm_value *args, lbm_uint argn, lb
 static bool buffer_get_uint(lbm_uint *r_value, uint8_t *data, lbm_uint d_size, bool be, lbm_uint index, lbm_uint nbytes) {
 
   bool res = false;
-  lbm_uint last_index = index + (nbytes - 1);
 
-  if (last_index < d_size) {
+  // Not index + nbytes - 1 < d_size, which wraps around for indices near
+  // the top of lbm_uint, such as -1 converted to u32 on 32-bit.
+  if (index < d_size && d_size - index >= nbytes) {
     lbm_uint value = 0;
     res = true;
     switch(nbytes) {
@@ -504,7 +507,10 @@ lbm_value array_extension_buffer_get_i32(lbm_value *args, lbm_uint argn) {
 
   if (decode_get_args(&res, args, argn, &index, &be, &d_size, &data)) {
     if (buffer_get_uint(&value, data, d_size, be, index, 4)) {
-      res =lbm_enc_i((int32_t)value);
+      int32_t v = (int32_t)value;
+      res = lbm_enc_i(v);
+      // On 32-bit an i holds 28 bits, so larger values are boxed as i32.
+      if (lbm_dec_i(res) != v) res = lbm_enc_i32(v);
     }
   }
   return res;
@@ -606,9 +612,8 @@ static lbm_value array_extensions_bufclear(lbm_value *args, lbm_uint argn) {
   lbm_value res = ENC_SYM_EERROR;
   if (argn >= 1 && argn <= 4) {
     res = ENC_SYM_TERROR;
-    if (lbm_is_array_rw(args[0])) {
-      lbm_array_header_t *array = (lbm_array_header_t *)lbm_car(args[0]);
-
+    lbm_array_header_t *array = lbm_dec_array_rw(args[0]);
+    if (array) {
       uint8_t clear_byte = 0;
       if (argn >= 2) {
         if (!lbm_is_number(args[1])) {
@@ -653,9 +658,10 @@ static lbm_value array_extensions_bufcpy(lbm_value *args, lbm_uint argn) {
 
   if (argn == 5) {
     res = ENC_SYM_TERROR;
-    if (lbm_is_array_rw(args[0]) && lbm_is_number(args[1]) &&
-        lbm_is_array_r(args[2]) && lbm_is_number(args[3]) &&lbm_is_number(args[4])) {
-      lbm_array_header_t *array1 = (lbm_array_header_t *)lbm_car(args[0]);
+    lbm_array_header_t *array1;
+    if (lbm_is_number(args[1]) &&
+        lbm_is_array_r(args[2]) && lbm_is_number(args[3]) && lbm_is_number(args[4]) &&
+        (array1 = lbm_dec_array_rw(args[0]))) {
 
       uint32_t start1 = lbm_dec_as_u32(args[1]);
 
@@ -672,7 +678,7 @@ static lbm_value array_extensions_bufcpy(lbm_value *args, lbm_uint argn) {
           len = ((uint32_t)array2->size - start2);
         }
 
-        memcpy((char*)array1->data + start1, (char*)array2->data + start2, len);
+        memmove((char*)array1->data + start1, (char*)array2->data + start2, len);
       }
       res = ENC_SYM_TRUE;
     }
@@ -685,9 +691,9 @@ static lbm_value array_extensions_bufset_bit(lbm_value *args, lbm_uint argn) {
 
   if (argn == 3) {
     res = ENC_SYM_TERROR;
-    if (lbm_is_array_rw(args[0]) &&
-        lbm_is_number(args[1]) && lbm_is_number(args[2])) {
-      lbm_array_header_t *array = (lbm_array_header_t *)lbm_car(args[0]);
+    lbm_array_header_t *array;
+    if (lbm_is_number(args[1]) && lbm_is_number(args[2]) &&
+        (array = lbm_dec_array_rw(args[0]))) {
 
       unsigned int pos = lbm_dec_as_u32(args[1]);
       unsigned int bit = lbm_dec_as_u32(args[2]) ? 1 : 0;
@@ -774,6 +780,7 @@ static bool bits_insert(uint8_t *data, lbm_uint d_size, lbm_uint pos, lbm_uint l
                          bool be, bool dbc, uint64_t number) {
   if (len == 0 || len > 64) return false;
   if (dbc && be) pos = dbc_bit_pos(pos);
+  if ((pos + len + 7) / 8 > d_size) return false;
   if (be) number <<= (64 - len);
 
   lbm_uint bitcnt = 0, remaining = len;
@@ -790,8 +797,8 @@ static bool bits_insert(uint8_t *data, lbm_uint d_size, lbm_uint pos, lbm_uint l
       mask = (uint8_t)(~(0xFFu << (8 - bits - shift)) | (0xFFu << (8 - shift)));
       number <<= bits;
     } else {
-      bval = (uint8_t)(number << shift);
       mask = (uint8_t)(~(0xFFu >> (8 - bits - shift)) | (0xFFu >> (8 - shift)));
+      bval = (uint8_t)((number << shift) & (uint8_t)~mask);
       number >>= bits;
     }
     data[bytepos] = (uint8_t)((data[bytepos] & mask) | bval);
@@ -816,8 +823,8 @@ static bool bits_extract(const uint8_t *data, lbm_uint d_size, lbm_uint pos, lbm
     if (bits > remaining) bits = remaining;
 
     if (be) {
-      uint8_t bval = (uint8_t)(data[bytepos] & (0xFFu >> shift));
-      res = (res + bval) << (bits + shift);
+      uint8_t bval = (uint8_t)((data[bytepos] >> (8 - bits - shift)) & (0xFFu >> (8 - bits)));
+      res = (res << bits) | bval;
     } else {
       uint8_t mask = (uint8_t)~(0xFFu << bits);
       uint8_t bval = (uint8_t)((data[bytepos] >> shift) & mask);
@@ -826,7 +833,6 @@ static bool bits_extract(const uint8_t *data, lbm_uint d_size, lbm_uint pos, lbm
     bitcnt += bits;
     remaining -= bits;
   }
-  if (be) res >>= 8;
   *out = res;
   return true;
 }

@@ -129,7 +129,7 @@
 #endif
 
 // Input voltage
-#define GET_INPUT_VOLTAGE()     ((V_REG / 4095.0) * (float)ADC_Value[ADC_IND_VIN_SENS] * ((VIN_R1 + VIN_R2) / VIN_R2))
+#define GET_INPUT_VOLTAGE()     ((float)ADC_Value[ADC_IND_VIN_SENS] * ((V_REG / 4095.0) * ((VIN_R1 + VIN_R2) / VIN_R2)))
 
 // NTC Termistors
 #define NTC_RES(adc_val)        ((4095.0 * 10000.0) / adc_val - 10000.0)
@@ -139,19 +139,7 @@
 #define NTC_TEMP_MOTOR(beta)    (1.0 / ((logf(NTC_RES_MOTOR(ADC_Value[ADC_IND_TEMP_MOTOR]) / 10000.0) / beta) + (1.0 / 298.15)) - 273.15)
 
 // Voltage on ADC channel
-#define ADC_VOLTS(ch)           ((float)ADC_Value[ch] / 4096.0 * V_REG)
-
-// Double samples in beginning and end for positive current measurement.
-// Useful when the shunt sense traces have noise that causes offset.
-#ifndef CURR1_DOUBLE_SAMPLE
-#define CURR1_DOUBLE_SAMPLE     0
-#endif
-#ifndef CURR2_DOUBLE_SAMPLE
-#define CURR2_DOUBLE_SAMPLE     0
-#endif
-#ifndef CURR3_DOUBLE_SAMPLE
-#define CURR3_DOUBLE_SAMPLE     0
-#endif
+#define ADC_VOLTS(ch)           ((float)ADC_Value[ch] * (V_REG / 4096.0))
 
 // COMM-port ADC GPIOs
 #define HW_ADC_EXT_GPIO         GPIOA

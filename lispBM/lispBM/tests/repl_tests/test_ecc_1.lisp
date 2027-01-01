@@ -196,6 +196,12 @@
            (= (bufget-u8 buf 8) 0x01)
            (= (bufget-u8 buf 9) 0x02)))))
 
+; constant arrays must fail
+(define const-buf (bufcreate 10))
+(move-to-flash const-buf)
+(define t19 (eq (trap (rs-encode const-buf 4)) '(exit-error type_error)))
+(define t20 (eq (trap (rs-decode const-buf 4)) '(exit-error type_error)))
+
 
 (check t1  true  "t1  rs-encoded-size 100 4")
 (check t2  true  "t2  rs-encoded-size 100 32")
@@ -215,8 +221,10 @@
 (check t16 true  "t16 three errors uncorrectable")
 (check t17 true  "t17 eight errors corrected with nroots=32")
 (check t18 true  "t18 payload intact after multi-error correction")
+(check t19 true  "t19 encode constant array -> error")
+(check t20 true  "t20 decode constant array -> error")
 
 (if (and t1 t2 t3 t4 t5 t6 t7 t8 t9 t10
-         t11 t12 t13 t14 t15 t16 t17 t18)
+         t11 t12 t13 t14 t15 t16 t17 t18 t19 t20)
     (print "SUCCESS")
     (print "FAILURE"))

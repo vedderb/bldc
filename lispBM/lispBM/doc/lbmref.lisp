@@ -76,13 +76,18 @@
                         "The ranges representable in 32bit LBMs integer types are the following:"
                         ))
             (bullet '("`type-char`  : 0 - 255"
-                      "`type-i`     : -134217728 - 1342177272"
+                      "`type-i`     : -134217728 - 134217727"
                       "`type-u`     : 0 - 268435455"
                       "`type-i32`   : -2147483648 - 2147483647"
                       "`type-u32`   : 0- 4294967295"
                       "`type-i64`   : -9223372036854775808 - 9223372036854775807"
                       "`type-u64`   : 0 - 18446744073709551615"
                       ))
+            (para (list "An integer literal without a type suffix that is outside the range of `type-i`"
+                        "is read as the first of `type-i32`, `type-u32`, `type-i64` and `type-u64` that holds it,"
+                        "so that it is the same number on 32 and 64-bit LBM."
+                        "A literal that does not fit 64 bits is a read error."
+                        ))
             (code '((+ 255b 1b)
                     (- 0b 1b)
                     ( + 134217727 1)

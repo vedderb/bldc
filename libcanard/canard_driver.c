@@ -140,7 +140,7 @@ static struct {
 
 systime_t last_read_file_req = 0;
 systime_t jump_delay_start = 0;
-bool jump_to_bootloader = false;
+volatile bool jump_to_bootloader = false;
 
 static systime_t restart_request_time = 0;
 static bool restart_pending = false;
@@ -231,7 +231,7 @@ static param_t parameters[] =
 	{"can_status_msgs_r1",	AP_PARAM_INT16,  0,   0,   255,   0},
 	{"can_status_msgs_r2",	AP_PARAM_INT16,  0,   0,   255,   0},
 	{"can_esc_index",   	AP_PARAM_INT16,  0,   0, 255,   0},
-	{"controller_id",   	AP_PARAM_INT16,  0,   0, 253,   0},
+	{"controller_id",   	AP_PARAM_INT16,  0,   CANARD_MIN_NODE_ID, CANARD_MAX_NODE_ID,   0},
 	{"ctl_dir",         	AP_PARAM_INT8,   0,   0, 1,     0}
 };
 
@@ -579,8 +579,10 @@ static void sendEscStatusMotor(CanardInstance *ins, uint8_t esc_index) {
 
 	status.error_count = mc_interface_get_fault();
 	status.esc_index = esc_index;
-	status.power_rating_pct = (fabsf(mc_interface_get_tot_current()) /
-			conf->l_current_max * conf->l_current_max_scale) * 100.0;
+	const float current_max = conf->l_current_max * conf->l_current_max_scale;
+	if (current_max > 0.0) {
+		status.power_rating_pct = fminf(fabsf(mc_interface_get_tot_current()) / current_max * 100.0, 127.0);
+	}
 	status.rpm = mc_interface_get_rpm() / ((float)conf->si_motor_poles / 2.0);
 	status.temperature = fmaxf(mc_interface_temp_fet_filtered(), mc_interface_temp_motor_filtered()) + 273.15;
 	status.voltage = mc_interface_get_input_voltage_filtered();
@@ -841,6 +843,14 @@ static void handle_esc_raw_command(CanardInstance* ins, CanardRxTransfer* transf
 }
 
 /*
+ * Apply ESC RPM command to the currently selected motor. The command has the speed of the
+ * motor and not ERPM, as the status message.
+ */
+static void set_esc_rpm_command(float rpm) {
+	mc_interface_set_pid_speed(rpm * (float)mc_interface_get_configuration()->si_motor_poles / 2.0);
+}
+
+/*
  * Handle ESC RPM command. On dual motor hardware motor 2 uses uavcan_esc_index + 1.
  */
 static void handle_esc_rpm_command(CanardInstance* ins, CanardRxTransfer* transfer) {
@@ -872,16 +882,16 @@ static void handle_esc_rpm_command(CanardInstance* ins, CanardRxTransfer* transf
 #ifdef HW_HAS_DUAL_MOTORS
 			int motor_last = mc_interface_get_motor_thread();
 			mc_interface_select_motor_thread(1);
-			mc_interface_set_pid_speed(rpm_val);
+			set_esc_rpm_command(rpm_val);
 
 			if (cmd.rpm.len > (esc_index + 1)) {
 				mc_interface_select_motor_thread(2);
-				mc_interface_set_pid_speed(cmd.rpm.data[esc_index + 1]);
+				set_esc_rpm_command(cmd.rpm.data[esc_index + 1]);
 			}
 
 			mc_interface_select_motor_thread(motor_last);
 #else
-			mc_interface_set_pid_speed(rpm_val);
+			set_esc_rpm_command(rpm_val);
 #endif
 
 			timeout_reset();
@@ -936,6 +946,8 @@ static void handle_param_getset(CanardInstance* ins, CanardRxTransfer* transfer)
 		return;
 	}
 
+	refresh_parameters();
+
 	uavcan_protocol_param_GetSetResponse pkt;
 
 	memset(&pkt, 0, sizeof(uavcan_protocol_param_GetSetResponse));
@@ -969,43 +981,13 @@ static void handle_param_getset(CanardInstance* ins, CanardRxTransfer* transfer)
 		commands_printf("UAVCAN param_getset got\nname: %s\nsize: %d\ntype: %d\nvalue: %d", (char *)p->name, arrSize, p->type, p->val);
 	}
 
-	// If a valid parameter was retrived and this is a set parameter request...
-	if (p != NULL && req.name.len != 0 && req.value.union_tag != UAVCAN_PROTOCOL_PARAM_VALUE_EMPTY) {
-		// Set request and valid parameter found
+	// Values that can't be used are ignored. The response has the value that is used, which tells
+	// the sender about it.
+	if (p != NULL && req.name.len != 0 && req.value.union_tag == UAVCAN_PROTOCOL_PARAM_VALUE_INTEGER_VALUE &&
+			req.value.integer_value >= p->min && req.value.integer_value <= p->max) {
 		// Prevent overwrite of local parameter copy before its written to eeprom
 		refresh_parameters_enabled = false;
-
-		switch (req.value.union_tag) {
-			case UAVCAN_PROTOCOL_PARAM_VALUE_EMPTY:
-				return;
-			break;
-
-			case UAVCAN_PROTOCOL_PARAM_VALUE_INTEGER_VALUE:
-				switch(p->type) {
-					case AP_PARAM_INT8:
-						p->val = (uint8_t)req.value.integer_value;
-					break;
-
-					case AP_PARAM_INT16:
-						p->val = (uint16_t)req.value.integer_value;
-					break;
-
-					case AP_PARAM_INT32:
-						p->val = (uint32_t)req.value.integer_value;
-					break;
-
-					case AP_PARAM_FLOAT:
-						p->val = (float)req.value.integer_value;
-					break;
-
-					default:
-					break;
-				}
-			break;
-
-			default:
-			break;
-		}
+		p->val = req.value.integer_value;
 		write_app_config();
 	}
 
@@ -1161,6 +1143,10 @@ static void handle_file_read_response(CanardInstance* ins, CanardRxTransfer* tra
 		transfer->source_node_id != fw_update.node_id) {
 		return;
 	}
+	if (transfer->payload_len < 2 ||
+		transfer->payload_len > UAVCAN_PROTOCOL_FILE_READ_RESPONSE_DATA_MAX_LENGTH + 2) {
+		return;
+	}
 	int16_t error = 0;
 	canardDecodeScalar(transfer, 0, 16, true, (void*)&error);
 	uint16_t len = transfer->payload_len - 2;
@@ -1181,74 +1167,55 @@ static void handle_file_read_response(CanardInstance* ins, CanardRxTransfer* tra
 		nrf_driver_pause(2000);
 	}
 
-	// Write to flash, skip the first 6 bytes for Size and CRC so need to add 6 always
-	uint16_t flash_res = flash_helper_write_new_app_data(fw_update.ofs+6, buf, len);
+	// The raw firmware no longer fits in the reserved space, so only heatshrink-compressed images
+	// are accepted. The file must start with the VESC header: the size with the 0xCC compression
+	// flag in the top byte, then the CRC of the data. Anything else, or data past the end of the
+	// reserved space, which would overwrite the bootloader, aborts the update.
+	if ((fw_update.ofs == 0 && (len < 6 || buf[0] != 0xCC)) ||
+			(fw_update.ofs + len) > RESERVED_FLASH_SPACE_SIZE) {
+		fw_update.node_id = 0;
+		commands_printf("UAVCAN firmware update aborted: not a heatshrink-compressed image or too large");
+		return;
+	}
+
+	uint16_t flash_res = flash_helper_write_new_app_data(fw_update.ofs, buf, len);
+	if (flash_res != FLASH_COMPLETE) {
+		fw_update.node_id = 0;
+		fw_update.last_ms = 0;
+		return;
+	}
 	fw_update.ofs += len;
-	
-	// TODO: Check result and abort on failure.
-	(void)flash_res;
 
 	// If the packet is incomplete that means that was the last packet (might be an issue if the last packet is exactly full)
 	// however Ardupilot seems to be handling this same way, and no issues have been reported so far.
 	if (len < UAVCAN_PROTOCOL_FILE_READ_RESPONSE_DATA_MAX_LENGTH) {
 		fw_update.node_id = 0;
-		const uint32_t app_size = (uint32_t)fw_update.ofs-6;
-		uint16_t app_crc = crc16((uint8_t *)ADDR_FLASH_SECTOR_8+6,app_size);
-		uint8_t sizecrc[6];
+
 		int32_t ind = 0;
+		const uint32_t size_flag = buffer_get_uint32((uint8_t *)flash_addr[NEW_APP_BASE], &ind);
+		const uint16_t crc_header = buffer_get_uint16((uint8_t *)flash_addr[NEW_APP_BASE], &ind);
+		const uint32_t app_size = (uint32_t)fw_update.ofs - 6;
+		const uint16_t app_crc = crc16((uint8_t *)flash_addr[NEW_APP_BASE] + 6, app_size);
 
-		uint32_t sizefromflash = 0;
-		uint16_t crc_app = 0;
-		uint32_t nextData = 0;
-
-		// This is debug stuff used to valiate the file transfer.
 		if (debug_level == 8) {
 			commands_printf("UAVCAN read_response transfer finished %d kB", fw_update.ofs / 1024U);
 			commands_printf("new app address: 0x%lx", flash_addr[NEW_APP_BASE]);
-			
-			// Print reserved space contents for size and crc
-			sizefromflash = buffer_get_uint32((uint8_t *)flash_addr[NEW_APP_BASE], &ind);
-			crc_app = buffer_get_uint16((uint8_t *)flash_addr[NEW_APP_BASE], &ind);
-			nextData = buffer_get_uint32((uint8_t *)flash_addr[NEW_APP_BASE], &ind);
-			commands_printf("orig size from flash: 0x%lx", (long)sizefromflash);
-			commands_printf("orig crc from flash: 0x%02hhX", crc_app);
-			commands_printf("orig nextData: 0x%08lx", (long)nextData);
+			commands_printf("Size from header: 0x%lx, received: 0x%lx", (long)size_flag, (long)app_size);
+			commands_printf("crc16 from header: 0x%04X, calculated: 0x%04X", crc_header, app_crc);
 		}
 
-		// Calculate and write size and crc to start of reserved space
-		ind = 0;
-		buffer_append_uint32(sizecrc, app_size, &ind);
-		buffer_append_uint16(sizecrc, app_crc, &ind);
-
-		flash_res = flash_helper_write_new_app_data(0, sizecrc, sizeof(sizecrc));
+		if ((size_flag & 0xFFFFFF) != app_size || crc_header != app_crc) {
+			commands_printf("UAVCAN firmware update aborted: size or CRC mismatch");
+			return;
+		}
 
 		if (debug_level == 8) {
-			// Print data for debuging
-			commands_printf("ofs: %ld", (long)fw_update.ofs);
-			commands_printf("len: %d", len);
-			commands_printf("Size: 0x%lx", (long)app_size);
-			commands_printf("crc16: 0x%02hhX", app_crc);
-			uint16_t app_crc1 = crc16((uint8_t *)flash_addr[APP_BASE],app_size);
-			commands_printf("app crc16: 0x%02hhX", app_crc1);
-			
-			// Print size and crc data read from flash after calculation and write
-			ind = 0;
-			sizefromflash = buffer_get_uint32((uint8_t *)flash_addr[NEW_APP_BASE], &ind);
-			crc_app = buffer_get_uint16((uint8_t *)flash_addr[NEW_APP_BASE], &ind);
-			commands_printf("size from flash: 0x%lx", (long)sizefromflash);
-			commands_printf("crc from flash: 0x%02hhX", crc_app);
-			nextData = buffer_get_uint32((uint8_t *)flash_addr[NEW_APP_BASE], &ind);
-			commands_printf("nextData: 0x%lx", (long)nextData);
-			ind = 0;
-			uint32_t appstartdata = buffer_get_uint32((uint8_t *)flash_addr[APP_BASE], &ind);
-			commands_printf("appStartData: 0x%08lx", appstartdata);
 			commands_printf("Jumping to Bootloader in 500ms!");
-			jump_delay_start = chVTGetSystemTimeX();
 		}
 
 		// Do not jump directly to the bootloader after finising the transfer in case we need time
-		// to allow other things to finish. Currently it only delays if it needs to print the debug
-		// data.
+		// to allow other things to finish.
+		jump_delay_start = chVTGetSystemTimeX();
 		jump_to_bootloader = true;
 	}
 
@@ -1274,7 +1241,9 @@ static void handle_begin_firmware_update(CanardInstance* ins, CanardRxTransfer* 
 		return;
 	}
 
-	if (fw_update.node_id == 0) {
+	const bool in_progress = fw_update.node_id != 0 || jump_to_bootloader;
+
+	if (!in_progress) {
 		uint32_t offset = 0;
 		canardDecodeScalar(transfer, 0, 8, false, (void*)&fw_update.node_id);
 		offset += 8;
@@ -1296,7 +1265,9 @@ static void handle_begin_firmware_update(CanardInstance* ins, CanardRxTransfer* 
 	uavcan_protocol_file_BeginFirmwareUpdateResponse reply;
 	memset(&reply, 0, sizeof(reply));
 
-	reply.error = UAVCAN_PROTOCOL_FILE_BEGINFIRMWAREUPDATE_RESPONSE_ERROR_OK;
+	reply.error = in_progress ?
+			UAVCAN_PROTOCOL_FILE_BEGINFIRMWAREUPDATE_RESPONSE_ERROR_IN_PROGRESS :
+			UAVCAN_PROTOCOL_FILE_BEGINFIRMWAREUPDATE_RESPONSE_ERROR_OK;
 
 	uint32_t total_size = uavcan_protocol_file_BeginFirmwareUpdateResponse_encode(&reply, msg_buffer);
 	canardRequestOrRespond(ins,
@@ -1309,8 +1280,18 @@ static void handle_begin_firmware_update(CanardInstance* ins, CanardRxTransfer* 
 						   &msg_buffer[0],
 						   total_size);
 
+	// Erasing now would remove what was received already
+	if (in_progress) {
+		return;
+	}
+
 	// Erase the reserved flash for new app
-	flash_helper_erase_new_app(RESERVED_FLASH_SPACE_SIZE);
+	uint16_t flash_res = flash_helper_erase_new_app(RESERVED_FLASH_SPACE_SIZE);
+	if (flash_res != FLASH_COMPLETE) {
+		fw_update.node_id = 0;
+		fw_update.last_ms = 0;
+		return;
+	}
 
 	last_read_file_req = chVTGetSystemTimeX();
 
@@ -1491,6 +1472,7 @@ static THD_FUNCTION(canard_thread, arg) {
 			if (was_running) {
 				chMtxLock(&canard_mtx);
 				canard_ready = false;
+				jump_to_bootloader = false;
 				chMtxUnlock(&canard_mtx);
 			}
 
@@ -1611,6 +1593,7 @@ static THD_FUNCTION(canard_thread, arg) {
 
 		// delay jump to bootloader after receiving data for 0.5 sec
 		if ((ST2MS(chVTTimeElapsedSinceX(jump_delay_start)) >= 500) && (jump_to_bootloader == true)) {
+			jump_to_bootloader = false;
 			flash_helper_jump_to_bootloader();
 		}
 

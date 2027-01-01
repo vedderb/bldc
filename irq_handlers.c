@@ -29,13 +29,6 @@
 #include "irq_handlers.h"
 #include "imu/drdy.h"
 
-CH_IRQ_HANDLER(ADC1_2_3_IRQHandler) {
-	CH_IRQ_PROLOGUE();
-	ADC_ClearITPendingBit(ADC1, ADC_IT_JEOC);
-	mc_interface_adc_inj_int_handler();
-	CH_IRQ_EPILOGUE();
-}
-
 void irq_handlers_init(void) {
 	nvicEnableVector(EXTI9_5_IRQn, 6);
 	nvicEnableVector(EXTI15_10_IRQn, 6);
@@ -56,6 +49,14 @@ void irq_handlers_init(void) {
 	EXTI_Init(&exti);
 
 	nvicEnableVector(PVD_IRQn, 6);
+
+	RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM7, ENABLE);
+	TIM7->PSC = SYSTEM_CORE_CLOCK / 2 / 1000000 - 1;
+	TIM7->ARR = IRQ_DEADLINE_US;
+	TIM7->CR1 = TIM_CR1_URS; // The update below loads PSC without an interrupt
+	TIM7->EGR = TIM_EGR_UG;
+	TIM7->DIER = TIM_DIER_UIE;
+	nvicEnableVector(TIM7_IRQn, 0);
 }
 
 // The STM32 multiplexes EXTI lines 5-9 and 10-15 onto one NVIC vector each. Every GPIO EXTI
@@ -123,6 +124,10 @@ CH_IRQ_HANDLER(PVD_IRQHandler) {
 	}
 
 	CH_IRQ_EPILOGUE();
+}
+
+CH_IRQ_HANDLER(TIM7_IRQHandler) {
+	main_fault_handler();
 }
 
 CH_IRQ_HANDLER(NMI_Handler) {

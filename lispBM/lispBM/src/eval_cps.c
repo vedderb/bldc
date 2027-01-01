@@ -41,6 +41,11 @@
   4. The error_ctx/error_at_ctx functions are static.
   5. The ERROR_CTX/ERROR_AT_CTX/READ_ERROR_CTX macros are only called in
      static functions.
+     Exception: with LBM_USE_BYTECODE, eval_bc.c raises errors through
+     lbm_eval_error (eval_cps_internal.h). eval_bc.c is part of the
+     evaluator and its entry points are only reached from
+     continuations and application code in this file, so every
+     call-chain leading to a longjmp still originates in lbm_run_eval().
      TODO Check static functions that call ERROR_CTX are not called by any
       non-static function, The only call-chain that leads to a longjmp must
       originate in lbm_run_eval().
@@ -81,6 +86,10 @@
 #include "platform_mutex.h"
 #include "platform_timestamp.h"
 #include "lbm_flat_value.h"
+#include "eval_cps_internal.h"
+#ifdef LBM_USE_BYTECODE
+#include "eval_bc.h"
+#endif
 
 #include <setjmp.h>
 #include <stdarg.h>
@@ -155,7 +164,7 @@ static jmp_buf error_jmp_buf;
 #define CLOSURE_ARGS_REST          CONTINUATION(42)
 #define MOVE_ARRAY_ELTS_TO_FLASH   CONTINUATION(43)
 #define POP_READER_FLAGS           CONTINUATION(44)
-#define EXCEPTION_HANDLER          CONTINUATION(45)
+#define EXCEPTION_HANDLER          LBM_EXCEPTION_HANDLER
 #define RECV_TO                    CONTINUATION(46)
 #define WRAP_RESULT                CONTINUATION(47)
 #define RECV_TO_RETRY              CONTINUATION(48)
@@ -163,7 +172,12 @@ static jmp_buf error_jmp_buf;
 #define READ_APPEND_ARRAY          CONTINUATION(50)
 #define LOOP_ENV_PREP              CONTINUATION(51)
 #define READ_NEXT_TOKEN_GRAB_ROW   CONTINUATION(52)
+#ifdef LBM_USE_BYTECODE
+// Bytecode continuations (53..55) are defined in eval_cps_internal.h
+#define NUM_CONTINUATIONS          (53 + LBM_BC_NUM_CONTINUATIONS)
+#else
 #define NUM_CONTINUATIONS          53
+#endif
 
 #define FM_NEED_GC       -1
 #define FM_NO_MATCH      -2
@@ -365,7 +379,7 @@ void lbm_set_eval_time_quota(uint32_t quota) {
 static volatile uint32_t eval_steps_refill = EVAL_STEPS_QUOTA;
 static uint32_t eval_steps_quota = EVAL_STEPS_QUOTA;
 void lbm_set_eval_step_quota(uint32_t quota) {
-  eval_steps_refill = quota;
+  eval_steps_refill = quota ? quota : 1;
 }
 #endif
 
@@ -1181,6 +1195,21 @@ sizeopt static noreturn void error_ctx_base(lbm_value err_val, bool has_at, lbm_
     lbm_printf_callback("eval_cps.c line number: %d\n", line_no);
   }
 #endif
+  if ((ctx_running->flags & EVAL_CPS_CONTEXT_FLAG_TRAP_UNROLL_RETURN) &&
+      (err_val != ENC_SYM_FATAL_ERROR)) {
+    while (ctx_running->K.sp > 0) {
+      lbm_uint v = ctx_running->K.data[--ctx_running->K.sp];
+      if (v == EXCEPTION_HANDLER) { // context continues executing.
+        lbm_value *sptr = get_stack_ptr(ctx_running, 2);
+        lbm_set_car(sptr[0], ENC_SYM_EXIT_ERROR);
+        stack_reserve(ctx_running, 1)[0] = EXCEPTION_HANDLER;
+        ctx_running->app_cont = true;
+        ctx_running->r = err_val;
+        longjmp(error_jmp_buf, 1);
+      }
+    }
+    ctx_running->r = err_val; // the stack is gone, so keep it for gc
+  }
   if (ctx_running->flags & EVAL_CPS_CONTEXT_FLAG_TRAP) {
     if (lbm_heap_num_free() < 3) {
       gc();
@@ -1195,20 +1224,6 @@ sizeopt static noreturn void error_ctx_base(lbm_value err_val, bool has_at, lbm_
       }
     }
     // context dies.
-  } else if ((ctx_running->flags & EVAL_CPS_CONTEXT_FLAG_TRAP_UNROLL_RETURN) &&
-      (err_val != ENC_SYM_FATAL_ERROR)) {
-    while (ctx_running->K.sp > 0) {
-      lbm_uint v = ctx_running->K.data[--ctx_running->K.sp];
-      if (v == EXCEPTION_HANDLER) { // context continues executing.
-        lbm_value *sptr = get_stack_ptr(ctx_running, 2);
-        lbm_set_car(sptr[0], ENC_SYM_EXIT_ERROR);
-        stack_reserve(ctx_running, 1)[0] = EXCEPTION_HANDLER;
-        ctx_running->app_cont = true;
-        ctx_running->r = err_val;
-        longjmp(error_jmp_buf, 1);
-      }
-    }
-    err_val = ENC_SYM_FATAL_ERROR;
   }
   ctx_running->r = err_val;
   finish_ctx();
@@ -1776,6 +1791,7 @@ static int find_match(lbm_value plist, lbm_value *earr, lbm_uint num, lbm_value 
   // A pattern list is a list of pattern, expression lists.
   // ( (p1 e1) (p2 e2) ... (pn en))
   lbm_value curr_p = plist;
+  lbm_value orig_env = *env;
   int n = 0;
   for (int i = 0; i < (int)num; i ++ ) {
     lbm_value curr_e = earr[i];
@@ -1790,6 +1806,7 @@ static int find_match(lbm_value plist, lbm_value *earr, lbm_uint num, lbm_value 
         lbm_set_error_reason("Incorrect pattern format for recv");
         ERROR_AT_CTX(ENC_SYM_EERROR,curr);
       }
+      *env = orig_env;
       if (match(p0, curr_e, env, 0)) {
         *e = p1;
         return n;
@@ -1842,6 +1859,9 @@ static int gc(void) {
   lbm_mutex_unlock(&qmutex);
 
   int r = lbm_gc_sweep_phase();
+#ifdef LBM_USE_BYTECODE
+  lbm_bc_gc_done();
+#endif
   lbm_heap_new_freelist_length();
   lbm_memory_update_min_free();
 
@@ -1902,10 +1922,17 @@ static void eval_symbol(eval_context_t *ctx) {
     if (!dynamic_load_callback(sym_str, &code_str)) {
       ERROR_AT_CTX(ENC_SYM_NOT_FOUND, ctx->curr_exp);
     }
-    lbm_value *sptr = stack_reserve(ctx, 3);
+    // The loaded code is read by a reader of its own, which resets the
+    // reader flags and the reader stream. Restore them before resuming,
+    // so that the enclosing reader's flags (such as CONST in a
+    // @const-start block) still apply to the rest of the expression.
+    lbm_value *sptr = stack_reserve(ctx, 6);
     sptr[0] = ctx->curr_exp;
     sptr[1] = ctx->curr_env;
     sptr[2] = RESUME;
+    sptr[3] = ctx->reader_stream;
+    sptr[4] = lbm_enc_u(ctx->flags);
+    sptr[5] = POP_READER_FLAGS;
 
     lbm_value chan = ENC_SYM_NIL;
 #ifdef LBM_ALWAYS_GC
@@ -1971,6 +1998,11 @@ static void eval_progn(eval_context_t *ctx) {
   }
 }
 
+void lbm_eval_set_atomic(bool on) {
+  if (on && is_atomic) atomic_error();
+  is_atomic = on;
+}
+
 // (atomic e1 ... en)
 static void eval_atomic(eval_context_t *ctx) {
   if (is_atomic) atomic_error();
@@ -1987,14 +2019,21 @@ static void eval_callcc(eval_context_t *ctx) {
 #ifdef LBM_ALWAYS_GC
   gc();
 #endif
-  if (!lbm_heap_allocate_lisp_array(&cont_array, ctx->K.sp)) {
+  // The stack is saved in an opaque LBM_TYPE_CONT_STACK object, so
+  // that Lisp code cannot change the frames it is restored from. The
+  // last word is the size of the stack it was taken from.
+  lbm_uint sp = ctx->K.sp;
+  if (!lbm_heap_allocate_lisp_array(&cont_array, sp + 1)) {
     gc();
-    lbm_heap_allocate_lisp_array(&cont_array, ctx->K.sp);
+    lbm_heap_allocate_lisp_array(&cont_array, sp + 1);
   }
   if (lbm_is_ptr(cont_array)) {
     lbm_array_header_t *arr = assume_array(cont_array);
     // sp is small and sp*sizeof(lbm_uint) will now overflow.
-    memcpy(arr->data, ctx->K.data, ctx->K.sp * sizeof(lbm_uint));
+    memcpy(arr->data, ctx->K.data, sp * sizeof(lbm_uint));
+    arr->data[sp] = lbm_enc_u(ctx->K.size);
+    lbm_ref_cell(cont_array)->cdr = ENC_SYM_CONT_STACK_TYPE;
+    cont_array = (cont_array & ~LBM_PTR_TYPE_MASK) | LBM_TYPE_CONT_STACK;
     // The stored stack contains the is_atomic flag.
     // This flag is overwritten in the following execution path.
 
@@ -2168,6 +2207,12 @@ static void eval_cond(eval_context_t *ctx) {
 }
 
 static void eval_app_cont(eval_context_t *ctx) {
+  // Only valid on the DONE that advance_ctx pushes for the form
+  // apply_eval_program appends, which has a continuation below it.
+  if (ctx->K.sp < 2 || ctx->K.data[ctx->K.sp - 1] != DONE) {
+    lbm_set_error_reason(lbm_error_str_not_applicable);
+    ERROR_AT_CTX(ENC_SYM_EERROR, ENC_SYM_APP_CONT);
+  }
   stack_drop(ctx, 1);
   ctx->app_cont = true;
 }
@@ -2343,18 +2388,32 @@ static void eval_loop(eval_context_t *ctx) {
  *   ((exit-error (? err)) (error-handler err))
  *   ((exit-ok    (? v))   (value-handler v)))
  */
-static void eval_trap(eval_context_t *ctx) {
-
-  lbm_value expr = get_cadr(ctx->curr_exp);
+void lbm_eval_push_trap(eval_context_t *ctx) {
   lbm_value retval;
   WITH_GC(retval, lbm_heap_allocate_list(2));
   lbm_ref_cell(retval)->car = ENC_SYM_EXIT_OK;
   // lbm_set_car(retval, ENC_SYM_EXIT_OK); // Assume things will go well.
   lbm_uint *sptr = stack_reserve(ctx,3);
   sptr[0] = retval;
-  sptr[1] = ctx->flags;
+  // Encoded, as the bytecode VM keeps the record among its operands, which are all values
+  sptr[1] = lbm_enc_u(ctx->flags);
   sptr[2] = EXCEPTION_HANDLER;
   ctx->flags |= EVAL_CPS_CONTEXT_FLAG_TRAP_UNROLL_RETURN;
+}
+
+lbm_value lbm_eval_end_trap(eval_context_t *ctx, lbm_value *rec, lbm_value v) {
+  lbm_value retval = rec[0];
+  if (!lbm_is_cons(retval) || !lbm_is_cons(lbm_cdr(retval))) {
+    return ENC_SYM_NIL;
+  }
+  lbm_set_car(lbm_cdr(retval), v);
+  ctx->flags = (uint32_t)lbm_dec_u(rec[1]);
+  return retval;
+}
+
+static void eval_trap(eval_context_t *ctx) {
+  lbm_value expr = get_cadr(ctx->curr_exp);
+  lbm_eval_push_trap(ctx);
   ctx->curr_exp = expr;
 }
 
@@ -2590,9 +2649,9 @@ static lbm_value setup_cont(eval_context_t *ctx, lbm_value args) {
   /* Continuation created using call-cc.
    * ((SYM_CONT . cont-array) arg0 )
    */
-  lbm_value c = get_cdr(ctx->r); /* should be the continuation array*/
+  lbm_value c = get_cdr(ctx->r); /* should be the continuation stack */
 
-  if (!lbm_is_lisp_array_r(c)) {
+  if (lbm_type_of(c) != LBM_TYPE_CONT_STACK) {
     ERROR_CTX(ENC_SYM_FATAL_ERROR);
   }
 
@@ -2610,11 +2669,18 @@ static lbm_value setup_cont(eval_context_t *ctx, lbm_value args) {
     ERROR_CTX(ENC_SYM_EERROR);
   }
 
+  lbm_array_header_t *arr = assume_array(c);
+  lbm_uint n = arr->size / sizeof(lbm_uint) - 1;
+  // Bytecode frames were sized against the stack the continuation was
+  // taken from, so it may only be restored on a stack as large.
+  if (lbm_dec_u(arr->data[n]) > ctx->K.size || n > ctx->K.size) {
+    ERROR_CTX(ENC_SYM_STACK_ERROR);
+  }
+
   lbm_stack_clear(&ctx->K);
 
-  lbm_array_header_t *arr = assume_array(c);
-  ctx->K.sp = arr->size / sizeof(lbm_uint);
-  memcpy(ctx->K.data, arr->data, arr->size);
+  ctx->K.sp = n;
+  memcpy(ctx->K.data, arr->data, n * sizeof(lbm_uint));
 
   lbm_value atomic = ctx->K.data[--ctx->K.sp];
   is_atomic = atomic ? 1 : 0;
@@ -2880,6 +2946,14 @@ static void apply_read(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
   apply_read_base(args,nargs,ctx,false,false);
 }
 
+static inline bool is_spawnable(lbm_value v) {
+#ifdef LBM_USE_BYTECODE
+  return lbm_is_closure(v) || lbm_is_bytecode(v);
+#else
+  return lbm_is_closure(v);
+#endif
+}
+
 static void apply_spawn_base(lbm_value *args, lbm_uint nargs, eval_context_t *ctx, uint32_t context_flags) {
 
   lbm_uint stack_size = EVAL_CPS_DEFAULT_STACK_SIZE;
@@ -2889,22 +2963,22 @@ static void apply_spawn_base(lbm_value *args, lbm_uint nargs, eval_context_t *ct
   // (spawn opt-name opt-stack-size closure arg1 ... argN)
 
   if (nargs >= 1 &&
-      lbm_is_closure(args[0])) {
+      is_spawnable(args[0])) {
     closure_pos = 0;
   } else if (nargs >= 2 &&
       lbm_is_number(args[0]) &&
-      lbm_is_closure(args[1])) {
+      is_spawnable(args[1])) {
     stack_size = lbm_dec_as_u32(args[0]);
     closure_pos = 1;
   } else if (nargs >= 2 &&
              lbm_is_array_r(args[0]) &&
-             lbm_is_closure(args[1])) {
+             is_spawnable(args[1])) {
     name = lbm_dec_str(args[0]);
     closure_pos = 1;
   } else if (nargs >= 3 &&
              lbm_is_array_r(args[0]) &&
              lbm_is_number(args[1]) &&
-             lbm_is_closure(args[2])) {
+             is_spawnable(args[2])) {
     stack_size = lbm_dec_as_u32(args[1]);
     closure_pos = 2;
     name = lbm_dec_str(args[0]);
@@ -2915,6 +2989,28 @@ static void apply_spawn_base(lbm_value *args, lbm_uint nargs, eval_context_t *ct
       ERROR_AT_CTX(ENC_SYM_TERROR,ENC_SYM_SPAWN);
   }
 
+#ifdef LBM_USE_BYTECODE
+  if (lbm_is_bytecode(args[closure_pos])) {
+    // Program: (bc 'a1 ... 'aN). The bytecode object evaluates to
+    // itself and is then applied to the quoted arguments.
+    // Arguments are still on the stack and thus GC roots.
+    lbm_value app = ENC_SYM_NIL;
+    for (lbm_uint i = nargs; i > closure_pos + 1; i --) {
+      lbm_value q = cons_with_gc(args[i - 1], ENC_SYM_NIL, app);
+      q = cons_with_gc(ENC_SYM_QUOTE, q, app);
+      app = cons_with_gc(q, app, ENC_SYM_NIL);
+    }
+    app = cons_with_gc(args[closure_pos], app, ENC_SYM_NIL);
+    lbm_value program = cons_with_gc(app, ENC_SYM_NIL, ENC_SYM_NIL);
+    lbm_cid cid = lbm_create_ctx_parent(program, ENC_SYM_NIL, stack_size,
+                                        lbm_get_current_cid(), context_flags, name);
+    stack_drop(ctx, (unsigned int)nargs+1);
+    ctx->r = lbm_enc_i(cid);
+    ctx->app_cont = true;
+    if (cid == -1) ERROR_CTX(ENC_SYM_MERROR);
+    return;
+  }
+#endif
   lbm_value cl0, cl1, cl2;
   lbm_value cl = get_cdr(args[closure_pos]);
   EXTRACT(cl, cl0); // CLO_PARAMS
@@ -2923,15 +3019,13 @@ static void apply_spawn_base(lbm_value *args, lbm_uint nargs, eval_context_t *ct
   lbm_value curr_param = cl0;
   lbm_value clo_env    = cl2;
   lbm_uint i = closure_pos + 1;
-  while (lbm_is_cons(curr_param) && i <= nargs) {
+  while (lbm_is_cons(curr_param) && i < nargs) {
     lbm_value entry = cons_with_gc(lbm_ref_cell(curr_param)->car, args[i], clo_env);
     lbm_value aug_env = cons_with_gc(entry, clo_env,ENC_SYM_NIL);
     clo_env = aug_env;
     curr_param = lbm_ref_cell(curr_param)->cdr;
     i ++;
   }
-
-  stack_drop(ctx, (unsigned int)nargs+1);
 
   lbm_value program = cons_with_gc(cl1, ENC_SYM_NIL, clo_env);
 
@@ -2941,6 +3035,7 @@ static void apply_spawn_base(lbm_value *args, lbm_uint nargs, eval_context_t *ct
                                       lbm_get_current_cid(),
                                       context_flags,
                                       name);
+  stack_drop(ctx, (unsigned int)nargs+1);
   // setting these values is a good idea
   // even if creating a context failed.
   // The info in r may be useful for user.
@@ -3159,7 +3254,6 @@ static void apply_map(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
 
     appli_cell->car = f;
 
-
     lbm_value elt = cons_with_gc(ctx->r, ENC_SYM_NIL, appli);
     sptr[0] = t;     // reuse stack space
     sptr[1] = ctx->curr_env;
@@ -3250,7 +3344,7 @@ static void apply_kill(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
 
     if (ctx->id == cid) {
       ctx->r = args[1];
-      finish_ctx();
+      ok_ctx();
       return;
     }
     lbm_mutex_lock(&qmutex);
@@ -3570,6 +3664,27 @@ static void call_fptr(lbm_value (*fptr)(lbm_value *, lbm_uint), lbm_value *args,
 /* Application of function that takes arguments    */
 /* passed over the stack.                          */
 
+// If the extension that was just called requested blocking, block the
+// running context and return true.
+static bool handle_blocking_extension(void) {
+  if (!blocking_extension) return false;
+  blocking_extension = false;
+  if (is_atomic) {
+    // Check atomic_error explicitly so that the mutex
+    // can be released if there is an error.
+    lbm_mutex_unlock(&blocking_extension_mutex);
+    atomic_error();
+  }
+  if (blocking_extension_timeout) {
+    blocking_extension_timeout = false;
+    block_current_ctx(LBM_THREAD_STATE_TIMEOUT, blocking_extension_timeout_us,true);
+  } else {
+    block_current_ctx(LBM_THREAD_STATE_BLOCKED, 0,true);
+  }
+  lbm_mutex_unlock(&blocking_extension_mutex);
+  return true;
+}
+
 static void application(eval_context_t *ctx, lbm_value *fun_args, lbm_uint arg_count) {
   /* If arriving here, we know that the fun is a symbol.
    *  and can be a built in operation or an extension.
@@ -3578,40 +3693,29 @@ static void application(eval_context_t *ctx, lbm_value *fun_args, lbm_uint arg_c
 
   lbm_uint fun_val = lbm_dec_sym(fun);
   lbm_uint fun_kind = SYMBOL_KIND(fun_val);
+  lbm_uint ix = SYMBOL_IX(fun_val);
 
   switch (fun_kind) {
   case SYMBOL_KIND_EXTENSION:
-    call_fptr(extension_table[SYMBOL_IX(fun_val)].fptr, fun_args, arg_count, ctx);
-    if (blocking_extension) {
-      blocking_extension = false;
-      if (is_atomic) {
-        // Check atomic_error explicitly so that the mutex
-        // can be released if there is an error.
-        lbm_mutex_unlock(&blocking_extension_mutex);
-        atomic_error();
-      }
-      if (blocking_extension_timeout) {
-        blocking_extension_timeout = false;
-        block_current_ctx(LBM_THREAD_STATE_TIMEOUT, blocking_extension_timeout_us,true);
-      } else {
-        block_current_ctx(LBM_THREAD_STATE_BLOCKED, 0,true);
-      }
-      lbm_mutex_unlock(&blocking_extension_mutex);
-    }
-    break;
+    if (ix >= lbm_get_max_extensions()) break;
+    call_fptr(extension_table[ix].fptr, fun_args, arg_count, ctx);
+    (void)handle_blocking_extension();
+    return;
   case SYMBOL_KIND_FUNDAMENTAL:
-    call_fptr(fundamental_table[SYMBOL_IX(fun_val)], fun_args, arg_count, ctx);
-    break;
+    if (ix >= lbm_num_fundamentals) break;
+    call_fptr(fundamental_table[ix], fun_args, arg_count, ctx);
+    return;
   case SYMBOL_KIND_APPFUN:
-    fun_table[SYMBOL_IX(fun_val)](&fun_args[1], arg_count, ctx);
-    break;
+    if (ix >= sizeof(fun_table) / sizeof(fun_table[0])) break;
+    fun_table[ix](&fun_args[1], arg_count, ctx);
+    return;
   default:
-    // Symbols that are "special" but not in the way caught above
-    // ends up here.
-    lbm_set_error_reason("Symbol does not represent a function");
-    ERROR_AT_CTX(ENC_SYM_EERROR,fun_args[0]);
     break;
   }
+  // Symbols that are "special", or past the end of their table,
+  // end up here.
+  lbm_set_error_reason("Symbol does not represent a function");
+  ERROR_AT_CTX(ENC_SYM_EERROR,fun_args[0]);
 }
 
 // cont_cloure_application_args
@@ -3752,6 +3856,34 @@ static void cont_application_args(eval_context_t *ctx) {
     application(ctx,args, nargs);
   }
 }
+
+#ifdef LBM_USE_BYTECODE
+// Same as cont_application_args, but the function is a bytecode
+// object. Kept separate so that application() (the hot path for
+// fundamentals) does not need a bytecode check.
+static void cont_bc_application_args(eval_context_t *ctx) {
+  lbm_uint *sptr = get_stack_ptr(ctx, 3);
+
+  lbm_value env = sptr[0];
+  lbm_value rest = sptr[1];
+  lbm_value count = sptr[2];
+
+  ctx->curr_env = env;
+  sptr[0] = ctx->r; // Function 1st then Arguments
+  if (lbm_is_cons(rest)) {
+    lbm_cons_t *cell = lbm_ref_cell(rest);
+    sptr[1] = env;
+    sptr[2] = cell->cdr;
+    lbm_value *rptr = stack_reserve(ctx,2);
+    rptr[0] = count + (1 << LBM_VAL_SHIFT); // arithmetic on encoded value
+    rptr[1] = LBM_BC_APPLICATION_ARGS;
+    ctx->curr_exp = cell->car;
+  } else {
+    stack_drop(ctx, 2);
+    lbm_bc_enter(ctx, lbm_dec_u(count), false);
+  }
+}
+#endif
 
 // cont_and
 //
@@ -3917,7 +4049,6 @@ static void cont_match(eval_context_t *ctx) {
       if (check_guard) {
         lbm_value *rptr = stack_reserve(ctx,5);
         sptr[0] = lbm_ref_cell(patterns)->cdr;
-        sptr[1] = ctx->curr_env;
         rptr[0] = MATCH;
         rptr[1] = new_env;
         rptr[2] = body;
@@ -4478,7 +4609,7 @@ static void cont_read_next_token(eval_context_t *ctx) {
       WITH_GC(res, lbm_enc_float((float)f_val.value));
       break;
     case TOKTYPEF64:
-      res = lbm_enc_double(f_val.value);
+      WITH_GC(res,lbm_enc_double(f_val.value));
       break;
     default:
       READ_ERROR_CTX(lbm_channel_row(chan), lbm_channel_column(chan));
@@ -4499,9 +4630,26 @@ static void cont_read_next_token(eval_context_t *ctx) {
     case TOKTYPEBYTE:
       res = lbm_enc_char((uint8_t)(int_result.negative ? -int_result.value : int_result.value));
       break;
-    case TOKTYPEI:
-      res = lbm_enc_i((lbm_int)(int_result.negative ? -int_result.value : int_result.value));
-      break;
+    case TOKTYPEI: {
+      // A literal that does not fit an i is read as the smallest boxed
+      // type that holds it, so that it is the same number on 32 and 64-bit.
+      uint64_t v = int_result.value;
+      if (int_result.negative && v > (uint64_t)INT64_MAX + 1) {
+        READ_ERROR_CTX(lbm_channel_row(chan), lbm_channel_column(chan));
+      }
+      int64_t x = (int64_t)(int_result.negative ? 0 - v : v);
+      if (!int_result.negative && v > INT64_MAX) {
+        WITH_GC(res, lbm_enc_u64(v));
+      } else if (lbm_dec_i(lbm_enc_i((lbm_int)x)) == x) {
+        res = lbm_enc_i((lbm_int)x);
+      } else if (x >= INT32_MIN && x <= INT32_MAX) {
+        WITH_GC(res, lbm_enc_i32((int32_t)x));
+      } else if (x >= 0 && x <= UINT32_MAX) {
+        WITH_GC(res, lbm_enc_u32((uint32_t)x));
+      } else {
+        WITH_GC(res, lbm_enc_i64(x));
+      }
+    } break;
     case TOKTYPEU:
       res = lbm_enc_u((lbm_uint)(int_result.negative ? -int_result.value : int_result.value));
       break;
@@ -4605,6 +4753,74 @@ static void cont_read_next_token(eval_context_t *ctx) {
   READ_ERROR_CTX(lbm_channel_row(chan), lbm_channel_column(chan));
 }
 
+// Array literals are read into a small block that grows while there is more to read
+// and is shrunk to what they need when they end.
+#define READ_ARRAY_FIRST_WORDS 16
+
+static bool read_array_allocate(lbm_value *array, bool byte_array, lbm_uint words) {
+  if (words > READ_ARRAY_FIRST_WORDS) words = READ_ARRAY_FIRST_WORDS;
+  if (words == 0) return false;
+  return byte_array ?
+    lbm_heap_allocate_array(array, words * sizeof(lbm_uint)) :
+    lbm_heap_allocate_lisp_array(array, words);
+}
+
+static lbm_value read_array_start(lbm_char_channel_t *str, bool byte_array) {
+  lbm_value array = ENC_SYM_NIL;
+#ifdef LBM_ALWAYS_GC
+  gc();
+#endif
+  lbm_uint words = lbm_memory_num_free() / 10;
+  for (int i = 0; !read_array_allocate(&array, byte_array, words); i ++) {
+    if (i == 1) gc();
+    if (i == 2) {
+      lbm_set_error_reason((char*)lbm_error_str_read_no_mem);
+      lbm_channel_reader_close(str);
+      ERROR_CTX(ENC_SYM_MERROR);
+    }
+    words = (lbm_uint)((float)lbm_memory_longest_free() * 0.9);
+  }
+  return array;
+}
+
+// Makes a full array literal twice as large, or as large as it can be with less memory
+// than that. It stays where it is if there is room after it, otherwise it is moved.
+static void read_array_grow(lbm_array_header_t *arr) {
+  lbm_uint used = arr->size / sizeof(lbm_uint);
+  lbm_uint words = used;
+#ifdef LBM_ALWAYS_GC
+  gc();
+#endif
+  for (int i = 0; i < 3 && words <= used; i ++) {
+    if (i == 2) gc(); // Can also make room after it.
+    words = lbm_memory_expand((lbm_uint*)arr->data, 2 * used);
+    if (words <= used) {
+      lbm_uint n = 2 * used;
+      if (i > 0) {
+        lbm_uint longest = lbm_memory_longest_free();
+        if (n > longest) n = longest;
+      }
+      lbm_uint *data = n > used ? (lbm_uint*)lbm_malloc(n * sizeof(lbm_uint)) : NULL;
+      if (data) {
+        memcpy(data, arr->data, used * sizeof(lbm_uint));
+        lbm_memory_free((lbm_uint*)arr->data);
+        arr->data = data;
+        words = n;
+      }
+    }
+  }
+  // This is an MERROR because there is a literal array in the code that does
+  // not fit in the free memory. The programmer should be informed that
+  // her program uses too much memory.
+  if (words <= used) {
+    ERROR_CTX(ENC_SYM_MERROR);
+  }
+
+  // The rest is 0, symbol NIL, which is safe for the GC to inspect.
+  memset((lbm_uint*)arr->data + used, 0, (words - used) * sizeof(lbm_uint));
+  arr->size = words * sizeof(lbm_uint);
+}
+
 static void cont_read_start_bytearray(eval_context_t *ctx) {
   lbm_char_channel_t *str = lbm_dec_channel(ctx->reader_stream);
   if (str == NULL || str->state == NULL) {
@@ -4626,44 +4842,11 @@ static void cont_read_start_bytearray(eval_context_t *ctx) {
     ctx->r = array;
     ctx->app_cont = true;
   } else if (lbm_is_number(ctx->r)) {
-#ifdef LBM_ALWAYS_GC
-    gc();
-#endif
-    lbm_uint num_free = lbm_memory_longest_free();
-    lbm_uint initial_size = (lbm_uint)((float)num_free * 0.9);
-    if (initial_size == 0) {
-      gc();
-      num_free = lbm_memory_longest_free();
-      initial_size = (lbm_uint)((float)num_free * 0.9);
-      if (initial_size == 0) {
-        lbm_channel_reader_close(str);
-        ERROR_CTX(ENC_SYM_MERROR);
-      }
-    }
-    lbm_value array;
-    // lbm_memory should not be large enough
-    // for this to overflow a 32bit number.
-    initial_size = sizeof(lbm_uint) * initial_size;
-
-    // Keep in mind that this allocation can fail for both
-    // lbm_memory and heap reasons.
-    if (!lbm_heap_allocate_array(&array, initial_size)) {
-      gc();
-      if (!lbm_heap_allocate_array(&array, initial_size)) {
-        lbm_set_error_reason((char*)lbm_error_str_read_no_mem);
-        lbm_channel_reader_close(str);
-        ERROR_CTX(ENC_SYM_FATAL_ERROR);
-        // NOTE: If array is not created evaluation ends here.
-        // Static analysis seems unaware.
-      }
-    }
-
-
-    lbm_value *rptr = stack_reserve(ctx, 4);
+    lbm_value array = read_array_start(str, true);
+    lbm_value *rptr = stack_reserve(ctx, 3);
     rptr[0] = array;
-    rptr[1] = lbm_enc_u(initial_size);
-    rptr[2] = lbm_enc_u(0);
-    rptr[3] = READ_APPEND_BYTEARRAY;
+    rptr[1] = lbm_enc_u(0);
+    rptr[2] = READ_APPEND_BYTEARRAY;
     ctx->app_cont = true;
   } else {
     lbm_channel_reader_close(str);
@@ -4672,27 +4855,19 @@ static void cont_read_start_bytearray(eval_context_t *ctx) {
 }
 
 static void cont_read_append_bytearray(eval_context_t *ctx) {
-  lbm_uint *sptr = get_stack_ptr(ctx, 3);
+  lbm_uint *sptr = get_stack_ptr(ctx, 2);
 
   lbm_value array  = sptr[0];
-  lbm_value size   = lbm_dec_u(sptr[1]);
-  lbm_value ix     = lbm_dec_u(sptr[2]);
-
-  // This is an MERROR because if this comparison
-  // is true, there is a literal byte array in the code
-  // and it did not fit into the array we are reading into,
-  // which is 90% of free memory.
-  if (ix >= size) {
-    ERROR_CTX(ENC_SYM_MERROR);
-  }
+  lbm_uint ix      = lbm_dec_u(sptr[1]);
 
   // if sptr[0] is not an array something is very very wrong.
   // Not robust against a garbage on stack. But how would garbage get onto stack?
   lbm_array_header_t *arr = assume_array(array);
   if (lbm_is_number(ctx->r)) {
+    if (ix >= arr->size) read_array_grow(arr);
     ((uint8_t*)arr->data)[ix] = (uint8_t)lbm_dec_as_u32(ctx->r);
 
-    sptr[2] = lbm_enc_u(ix + 1);
+    sptr[1] = lbm_enc_u(ix + 1);
     lbm_value *rptr = stack_reserve(ctx, 2);
     rptr[0] = READ_APPEND_BYTEARRAY;
     rptr[1] = READ_NEXT_TOKEN;
@@ -4705,7 +4880,7 @@ static void cont_read_append_bytearray(eval_context_t *ctx) {
     }
     lbm_memory_shrink((lbm_uint*)arr->data, array_size);
     arr->size = ix;
-    stack_drop(ctx, 3);
+    stack_drop(ctx, 2);
     ctx->r = array;
     ctx->app_cont = true;
   } else {
@@ -4736,77 +4911,36 @@ static void cont_read_start_array(eval_context_t *ctx) {
     ctx->r = array;
     ctx->app_cont = true;
   } else {
-#ifdef LBM_ALWAYS_GC
-    gc();
-#endif
-    lbm_uint num = ((lbm_uint)((float)lbm_memory_longest_free() * 0.9) / sizeof(lbm_uint)) ;
-    lbm_uint initial_size = (lbm_uint)num;
-    if (initial_size == 0) {
-      gc();
-      num = ((lbm_uint)((float)lbm_memory_longest_free() * 0.9) / sizeof(lbm_uint)) ;
-      initial_size = (lbm_uint)num;
-      if (initial_size == 0) {
-        lbm_channel_reader_close(str);
-        ERROR_CTX(ENC_SYM_MERROR);
-      }
-    }
-    lbm_value array;
-    // lbm_memory should not be large enough
-    // for this to overflow a 32bit number.
-    initial_size = sizeof(lbm_uint) * initial_size;
-
-    if (!lbm_heap_allocate_lisp_array(&array, initial_size)) {
-      gc();
-      if (!lbm_heap_allocate_lisp_array(&array, initial_size)) {
-        lbm_set_error_reason((char*)lbm_error_str_read_no_mem);
-        lbm_channel_reader_close(str);
-        ERROR_CTX(ENC_SYM_FATAL_ERROR);
-      }
-    }
-
-    lbm_value *rptr = stack_reserve(ctx, 4);
+    lbm_value array = read_array_start(str, false);
+    lbm_value *rptr = stack_reserve(ctx, 3);
     rptr[0] = array;
-    rptr[1] = lbm_enc_u(initial_size);
-    rptr[2] = lbm_enc_u(0);
-    rptr[3] = READ_APPEND_ARRAY;
+    rptr[1] = lbm_enc_u(0);
+    rptr[2] = READ_APPEND_ARRAY;
     ctx->app_cont = true;
   }
 }
 
 static void cont_read_append_array(eval_context_t *ctx) {
-  lbm_uint *sptr = get_stack_ptr(ctx, 3);
+  lbm_uint *sptr = get_stack_ptr(ctx, 2);
 
   lbm_value array  = sptr[0];
-  lbm_value size   = lbm_dec_as_u32(sptr[1]);
-  lbm_value ix     = lbm_dec_as_u32(sptr[2]);
-
-  // This is a MERROR because if this comparison is true
-  // it means that a literal lisp aray is requireing more that
-  // 90% of currently free memory. The programmer should
-  // be informed that her program uses too much memory.
-  if (ix >= (size / sizeof(lbm_uint))) {
-    ERROR_CTX(ENC_SYM_MERROR);
-  }
+  lbm_uint ix      = lbm_dec_u(sptr[1]);
 
   // if sptr[0] is not an array something is very very wrong.
   // Not robust against a garbage on stack. But how would garbage get onto stack?
   lbm_array_header_t *arr = assume_array(array);
   if (lbm_is_symbol(ctx->r) && ctx->r == ENC_SYM_CLOSEARRAY) {
-    lbm_uint array_size = ix;
-
-    if (ix % sizeof(lbm_uint) != 0) {
-      array_size = array_size + 1;
-    }
-    lbm_memory_shrink((lbm_uint*)arr->data, array_size);
+    lbm_memory_shrink((lbm_uint*)arr->data, ix);
     // Ix is small and ix * sizeof(lbm_uint) will not overflow.
     arr->size = ix * sizeof(lbm_uint);
-    stack_drop(ctx, 3);
+    stack_drop(ctx, 2);
     ctx->r = array;
     ctx->app_cont = true;
   } else {
+    if (ix >= arr->size / sizeof(lbm_uint)) read_array_grow(arr);
     ((lbm_uint*)arr->data)[ix] = ctx->r;
 
-    sptr[2] = lbm_enc_u(ix + 1);
+    sptr[1] = lbm_enc_u(ix + 1);
     lbm_value *rptr = stack_reserve(ctx, 2);
     rptr[0] = READ_APPEND_ARRAY;
     rptr[1] = READ_NEXT_TOKEN;
@@ -5006,10 +5140,7 @@ static void cont_wrap_result(eval_context_t *ctx) {
 //
 // ctx->r  = function
 static void cont_application_start(eval_context_t *ctx) {
-  if (lbm_is_symbol(ctx->r)) {
-    stack_reserve(ctx,1)[0] = lbm_enc_u(0);
-    cont_application_args(ctx);
-  } else if (lbm_is_cons(ctx->r)) {
+  if (lbm_is_cons(ctx->r)) { // Check cons case first to give preferable treatment to closures.
     lbm_uint *sptr = get_stack_ptr(ctx, 2);
     lbm_value args = (lbm_value)sptr[1];
     switch (lbm_ref_cell(ctx->r)->car) { // Already checked that is_cons
@@ -5070,6 +5201,15 @@ static void cont_application_start(eval_context_t *ctx) {
     default:
       ERROR_CTX(ENC_SYM_EERROR);
     }
+  } else if (lbm_is_symbol(ctx->r)) {
+    stack_reserve(ctx,1)[0] = lbm_enc_u(0);
+    cont_application_args(ctx);
+#ifdef LBM_USE_BYTECODE
+  } else if (lbm_is_bytecode(ctx->r)) {
+    // Evaluate the arguments onto the stack, then enter the VM.
+    stack_reserve(ctx,1)[0] = lbm_enc_u(0);
+    cont_bc_application_args(ctx);
+#endif
   } else {
     lbm_set_error_reason(lbm_error_str_not_applicable);
     ERROR_AT_CTX(ENC_SYM_EERROR, ctx->r);
@@ -5153,7 +5293,7 @@ static void cont_move_val_to_flash_dispatch(eval_context_t *ctx) {
 
   lbm_value val = ctx->r;
 
-  if (lbm_is_cons(val)) { // non-constant cons-cell
+  if (lbm_is_cons_rw(val)) { // non-constant cons-cell
     lbm_value *rptr = stack_reserve(ctx, 5);
     rptr[0] = ENC_SYM_NIL; // fst cell of list
     rptr[1] = ENC_SYM_NIL; // last cell of list
@@ -5215,6 +5355,11 @@ static void cont_move_val_to_flash_dispatch(eval_context_t *ctx) {
                          false,
                          (char *)flash_addr,
                          arr->size);
+        // An empty array has no data to read a first element from.
+        if (size == 0) {
+          ctx->r = flash_cell;
+          break;
+        }
         // Move array contents to flash recursively
         lbm_value *rptr = stack_reserve(ctx, 5);
         rptr[0] = flash_cell;
@@ -5239,8 +5384,55 @@ static void cont_move_val_to_flash_dispatch(eval_context_t *ctx) {
                          arr->size);
         ctx->r = flash_cell;
       } break;
+#ifdef LBM_USE_BYTECODE
+      case ENC_SYM_BYTECODE_TYPE: {
+        const lbm_bc_t *bc = (const lbm_bc_t*)ref->car;
+        lbm_uint nk = bc->size / sizeof(lbm_uint);
+        lbm_bc_t fbc;
+        memset(&fbc, 0, sizeof(fbc));
+        fbc = *bc;
+        fbc.index = 0;
+        fbc.flags = (uint8_t)(bc->flags & ~LBM_BC_FLAG_OWNS_CODE);
+        if (bc->flags & LBM_BC_FLAG_OWNS_CODE) {
+          // Borrowed code is already in the constant heap.
+          lbm_uint flash_code = 0;
+          handle_flash_status(lbm_write_const_array_padded((uint8_t*)(bc->code - LBM_BC_HDR_SIZE),
+                                                           LBM_BC_HDR_SIZE + lbm_bc_code_len(bc),
+                                                           &flash_code));
+          fbc.code = (const uint8_t*)flash_code + LBM_BC_HDR_SIZE;
+        }
+        lbm_uint flash_consts = 0;
+        if (nk > 0) handle_flash_status(lbm_allocate_const_raw(nk, &flash_consts));
+        fbc.consts = (lbm_value*)flash_consts;
+        lbm_uint flash_bc = 0;
+        handle_flash_status(lbm_write_const_raw((lbm_uint*)&fbc,
+                                                sizeof(lbm_bc_t) / sizeof(lbm_uint),
+                                                &flash_bc));
+        lbm_value flash_cell = ENC_SYM_NIL;
+        handle_flash_status(request_flash_storage_cell(val, &flash_cell));
+        handle_flash_status(write_const_car(flash_cell, flash_bc));
+        handle_flash_status(write_const_cdr(flash_cell, ENC_SYM_BYTECODE_TYPE));
+        if (nk == 0) {
+          ctx->r = flash_cell;
+          break;
+        }
+        // The header layouts match, so the constants are moved as
+        // the elements of a lisp array.
+        lbm_value *rptr = stack_reserve(ctx, 5);
+        rptr[0] = flash_cell;
+        rptr[1] = lbm_enc_u(0);
+        rptr[2] = val;
+        rptr[3] = MOVE_ARRAY_ELTS_TO_FLASH;
+        rptr[4] = MOVE_VAL_TO_FLASH_DISPATCH;
+        ctx->r = bc->consts[0];
+        ctx->app_cont = true;
+        return;
+      }
+#endif
+      case ENC_SYM_CONT_STACK_TYPE: /* fall through */
       case ENC_SYM_CHANNEL_TYPE: /* fall through */
-      case ENC_SYM_CUSTOM_TYPE:
+      case ENC_SYM_CUSTOM_TYPE: /* fall through */
+      default:
         lbm_set_error_reason((char *)lbm_error_str_flash_not_possible);
         ERROR_CTX(ENC_SYM_EERROR);
       }
@@ -5281,7 +5473,7 @@ static void cont_move_list_to_flash(eval_context_t *ctx) {
     lst = new_lst;
   }
 
-  if (lbm_is_cons(val)) {
+  if (lbm_is_cons_rw(val)) {
     sptr[0] = fst;
     sptr[1] = lst;//rest_cell;
     sptr[2] = lbm_ref_cell(val)->cdr;
@@ -5555,12 +5747,7 @@ static void cont_pop_reader_flags(eval_context_t *ctx) {
 // s[sp-1] flags   - context flags stored by eval_trap
 //
 static void cont_exception_handler(eval_context_t *ctx) {
-  lbm_value *sptr = pop_stack_ptr(ctx, 2);
-  lbm_value retval = sptr[0];
-  lbm_value flags = sptr[1];
-  lbm_set_car(get_cdr(retval), ctx->r);
-  ctx->flags = (uint32_t)flags;
-  ctx->r = retval;
+  ctx->r = lbm_eval_end_trap(ctx, pop_stack_ptr(ctx, 2), ctx->r);
   ctx->app_cont = true;
 }
 
@@ -5690,6 +5877,11 @@ static const cont_fun continuations[NUM_CONTINUATIONS] =
     cont_read_append_array,
     cont_loop_env_prep,
     cont_read_next_token_grab_row,
+#ifdef LBM_USE_BYTECODE
+    cont_bc_application_args,  // LBM_BC_APPLICATION_ARGS
+    lbm_bc_cont_continue,      // LBM_BC_CONTINUE
+    lbm_bc_cont_resume,        // LBM_BC_RESUME
+#endif
   };
 
 /*********************************************************/
@@ -5751,9 +5943,31 @@ static void evaluation_step(void){
   if (lbm_is_cons(ctx->curr_exp)) {
     lbm_cons_t *cell = lbm_ref_cell(ctx->curr_exp);
     lbm_value h = cell->car;
-    if (lbm_is_symbol(h) && ((h & ENC_SPECIAL_FORMS_MASK) == ENC_SPECIAL_FORMS_BIT)) {
-      lbm_uint eval_index = lbm_dec_sym(h) & SPECIAL_FORMS_INDEX_MASK;
-      evaluators[eval_index](ctx);
+    // Shortcut for fundamental (and self-evaluating) operations.
+    if (lbm_is_symbol(h) && h < ENC_SYM(RUNTIME_SYMBOLS_START)) {
+      lbm_uint eval_index = lbm_dec_sym(h) - SPECIAL_FORMS_START;
+      if (eval_index <= SPECIAL_FORMS_END - SPECIAL_FORMS_START) {
+        evaluators[eval_index](ctx);
+        return;
+      }
+      // Here we catch fundamental applications
+      if (lbm_is_cons(cell->cdr)) { // there is an arg list
+        lbm_cons_t *ac = lbm_ref_cell(cell->cdr);
+        lbm_value *reserved = stack_reserve(ctx, 5);
+        reserved[0] = h;
+        reserved[1] = ctx->curr_env;
+        reserved[2] = ac->cdr;      // the rest of the args
+        reserved[3] = lbm_enc_u(1);
+        reserved[4] = APPLICATION_ARGS;
+        ctx->curr_exp = ac->car;    // first arg to evaluate
+      } else {
+        // Drop the previous result: it would otherwise stay a GC root
+        // (ctx->r) while a zero-argument operation such as (gc) runs.
+        ctx->r = h;
+        lbm_value *s = stack_reserve(ctx, 1);
+        s[0] = h;
+        application(ctx, s, 0);
+      }
       return;
     }
     /*
@@ -5782,7 +5996,8 @@ static void apply_apply(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
     stack_drop(ctx, (unsigned int)nargs+1);
 
     if (lbm_is_symbol(fun)) {
-      if ((fun & ENC_SPECIAL_FORMS_MASK) == ENC_SPECIAL_FORMS_BIT) {
+      lbm_uint eval_index = lbm_dec_sym(fun) - SPECIAL_FORMS_START;
+      if (eval_index <= SPECIAL_FORMS_END - SPECIAL_FORMS_START) {
         // Since the special form evaluators are responsible for conditionally
         // evaluating their arguments there is no easy way to prevent them
         // evaluating their arguments. Therefore we compromise and allow them to do
@@ -5794,7 +6009,6 @@ static void apply_apply(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
         // form, i.e. including the function symbol.
         lbm_value fun_and_args = cons_with_gc(fun, arg_list, ENC_SYM_NIL);
         ctx->curr_exp = fun_and_args;
-        lbm_uint eval_index = lbm_dec_sym(fun) & SPECIAL_FORMS_INDEX_MASK;
         evaluators[eval_index](ctx);
         return;
       } else { // lbm_is_symbol(fun)
@@ -5820,8 +6034,14 @@ static void apply_apply(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
         EXTRACT(closure, cl1); // CLO_BODY
         EXTRACT_NO_ADVANCE(closure, cl2); // CLO_ENV
 
-        // Only placed here to protect from GC. Will be overriden later.
-        // ctx->r = arg_list; // Should already be placed there.
+        // Protect fun and arg_list from GC while the bindings are
+        // allocated: both were dropped from the stack above, and
+        // allocate_binding only protects the current argument, not
+        // the ones after it. ctx->r cannot be assumed to hold
+        // arg_list: it does not when apply is reached from the
+        // bytecode VM (lbm_eval_apply_stacked). Both are
+        // overwritten later.
+        ctx->r = arg_list;
         ctx->curr_exp = fun;
 
         lbm_value env = cl2;
@@ -5864,6 +6084,19 @@ static void apply_apply(lbm_value *args, lbm_uint nargs, eval_context_t *ctx) {
         lbm_set_error_reason(lbm_error_str_not_applicable);
         ERROR_AT_CTX(ENC_SYM_EERROR, fun);
       }
+#ifdef LBM_USE_BYTECODE
+    } else if (lbm_is_bytecode(fun)) {
+      stack_reserve(ctx, 1)[0] = fun;
+      lbm_uint arg_count = 0;
+      for (lbm_value current = arg_list; lbm_is_cons(current);) {
+        lbm_cons_t *cell = lbm_ref_cell(current);
+        stack_reserve(ctx, 1)[0] = cell->car;
+        arg_count++;
+        current = cell->cdr;
+      }
+      lbm_bc_enter(ctx, arg_count, true);
+      return;
+#endif
     } else {
       lbm_set_error_reason(lbm_error_str_not_applicable);
       ERROR_AT_CTX(ENC_SYM_EERROR, fun);
@@ -5906,6 +6139,10 @@ void lbm_kill_eval(void) {
 
 uint32_t lbm_get_eval_state(void) {
   return eval_cps_run_state;
+}
+
+uint32_t lbm_get_eval_state_requested(void) {
+  return eval_cps_next_state;
 }
 
 // Only unblocks threads that are unblockable.
@@ -6037,9 +6274,81 @@ bool lbm_eval_init(void) {
 
   return true;
 }
+#endif
 
+#ifdef LBM_USE_BYTECODE
+/****************************************************/
+/* Internal interface for the bytecode VM           */
+/* (eval_cps_internal.h). Only to be called from    */
+/* code running inside the evaluator.               */
+
+int lbm_eval_gc(void) {
+  return gc();
+}
+
+noreturn void lbm_eval_error(lbm_value err_val, lbm_value at) {
+  ERROR_AT_CTX(err_val, at);
+}
+
+bool lbm_eval_blocking_pending(void) {
+  return blocking_extension;
+}
+
+bool lbm_eval_handle_blocking_extension(void) {
+  return handle_blocking_extension();
+}
+
+lbm_uint lbm_eval_num_apply_funs(void) {
+  return sizeof(fun_table) / sizeof(fun_table[0]);
+}
+
+void lbm_eval_apply_fun(lbm_uint ix, lbm_value *args, lbm_uint argc, eval_context_t *ctx) {
+  fun_table[ix](args, argc, ctx);
+}
+
+void lbm_eval_apply_stacked(eval_context_t *ctx, lbm_uint argc) {
+  lbm_uint *K = ctx->K.data;
+  lbm_uint base = ctx->K.sp - argc - 1;
+  lbm_value fun = K[base];
+
+  // Symbol callees go directly through application(), matching
+  // cont_application_start (special-form symbols are rejected there).
+  if (lbm_is_symbol(fun)) {
+    application(ctx, &K[base], argc);
+    return;
+  }
+  // Everything else goes through apply: build the argument list while
+  // the arguments are still on the stack (and thus GC roots).
+  lbm_value lst = ENC_SYM_NIL;
+  for (lbm_uint i = argc; i > 0; i --) {
+    lst = cons_with_gc(K[base + i], lst, ENC_SYM_NIL);
+  }
+  ctx->K.sp = base;
+  lbm_value *sptr = stack_reserve(ctx, 3);
+  sptr[0] = ENC_SYM_APPLY;
+  sptr[1] = fun;
+  sptr[2] = lst;
+  apply_apply(&sptr[1], 2, ctx);
+}
+
+bool lbm_eval_quota_remaining(void) {
+#ifdef LBM_SINGLE_THREADED
+  return false;
 #else
+  if (eval_cps_state_changed) return false;
+#ifdef LBM_USE_TIME_QUOTA
+  uint32_t unsigned_difference = lbm_timestamp() - eval_current_quota;
+  return (unsigned_difference & (1u << 31)) != 0;
+#else
+  if (eval_steps_quota <= 1) return false;
+  eval_steps_quota--;
+  return true;
+#endif
+#endif
+}
+#endif
 
+#ifndef LBM_SINGLE_THREADED
 /* eval_cps_run can be paused
    I think it would be better use a mailbox for
    communication between other threads and the run_eval
@@ -6100,9 +6409,7 @@ void lbm_run_eval(void){
       // switched.
       uint32_t unsigned_difference = lbm_timestamp() - eval_current_quota;
       bool is_negative = unsigned_difference & (1u << 31);
-      if (is_negative && ctx_running) {
-        evaluation_step();
-      } else {
+      if (!is_negative || !ctx_running) {
         if (eval_cps_state_changed) break;
         if (!is_atomic) {
           if (gc_requested) {
@@ -6134,7 +6441,11 @@ void lbm_run_eval(void){
         // logic could potentially overflow the timestamp and create a situation
         // where the scheduled task has a humongous quota!
         eval_current_quota = lbm_timestamp() + eval_time_refill;
+        if (!ctx_running) continue;
       }
+      // The first step after a switch does not look at the quota, so that all
+      // contexts make progress with a quota of 0 or above 2^31.
+      evaluation_step();
 #else
       if (eval_steps_quota && ctx_running) {
         eval_steps_quota--;
@@ -6193,6 +6504,7 @@ bool lbm_eval_init(void) {
   ctx_running = NULL;
 
   eval_cps_run_state = EVAL_CPS_STATE_RUNNING;
+  eval_cps_next_state = EVAL_CPS_STATE_RUNNING;
 
   lbm_mutex_unlock(&lbm_events_mutex);
   lbm_mutex_unlock(&qmutex);

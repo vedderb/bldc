@@ -13,11 +13,13 @@ timeout_val=10
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
     TIMEOUT_CMD="gtimeout"
-    MAKE_FEATURES="coverage 64"
+    MAKE_FEATURES="coverage 64 compiler compiler-lite"
 else
     TIMEOUT_CMD="timeout"
-    MAKE_FEATURES="coverage"
+    MAKE_FEATURES="coverage compiler compiler-lite"
 fi    
+
+MAKE_FEATURES="$MAKE_FEATURES $EXTRA_FEATURES"
 
 cd ../repl
 make clean
@@ -31,7 +33,9 @@ for fn in repl_tests/*.lisp
 do
     ok=false
     fail_timeout=false;
-    $TIMEOUT_CMD $timeout_val ../repl/repl --terminate -s $fn | grep 'SUCCESS' &> /dev/null
+    # A test can ask for REPL options, such as more lbm_memory, with a line "; repl-args: ..."
+    args=$(sed -n 's/^; repl-args: //p' $fn)
+    $TIMEOUT_CMD $timeout_val ../repl/repl --terminate $args -s $fn | grep 'SUCCESS' &> /dev/null
     res=$?
     if [ $res == 124 ]; then
         fail_timeout=true;

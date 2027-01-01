@@ -43,7 +43,11 @@
 
 // Threads
 static THD_FUNCTION(pas_thread, arg);
-__attribute__((section(".ram4"))) static THD_WORKING_AREA(pas_thread_wa, 512);
+// CCM RAM is full on two-motor controllers.
+#ifndef HW_HAS_DUAL_MOTORS
+__attribute__((section(".ram4")))
+#endif
+static THD_WORKING_AREA(pas_thread_wa, 512);
 
 // Private variables
 static volatile pas_config config;
@@ -271,6 +275,11 @@ static THD_FUNCTION(pas_thread, arg) {
 					ms_without_cadence = 0.0;
 				}
 			}
+#else
+			// Without a torque sensor this value is the Constant Torque type VESC Tool offers on every board
+			case PAS_CTRL_TYPE_TORQUE:
+				output = pedal_rpm > config.pedal_rpm_start ? config.current_scaling * sub_scaling : 0.0;
+				break;
 #endif
 			default:
 				break;

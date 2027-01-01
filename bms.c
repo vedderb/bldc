@@ -35,6 +35,7 @@
 #include "commands.h"
 #include "comm_usb.h"
 #include "app.h"
+#include "mempools.h"
 #include <string.h>
 #include <math.h>
 
@@ -537,7 +538,7 @@ void bms_process_cmd(unsigned char *data, unsigned int len,
 	switch (packet_id) {
 	case COMM_BMS_GET_VALUES: {
 		int32_t ind = 0;
-		uint8_t send_buffer[256];
+		uint8_t *send_buffer = mempools_get_packet_buffer();
 
 		send_buffer[ind++] = packet_id;
 
@@ -597,6 +598,7 @@ void bms_process_cmd(unsigned char *data, unsigned int len,
 		ind += strlen((char*)m_values.status) + 1;
 
 		reply_func(send_buffer, ind);
+		mempools_free_packet_buffer(send_buffer);
 	} break;
 
 	default:

@@ -50,7 +50,13 @@ static inline float ema_alpha(float cutoff_hz, float dt) {
  * @return The filter constant.
  */
 static inline float ema_alpha_tau(float time_constant, float dt) {
-	return ema_alpha(1.0f / (2.0f * M_PI * time_constant), dt);
+	// Same as ema_alpha with cutoff_hz = 1 / (2 * pi * time_constant), which
+	// makes omega = 2 * pi * cutoff_hz * dt = dt / time_constant.
+	float omega = dt / time_constant;
+	if (omega > 0.5f) {
+		omega = 0.5f;
+	}
+	return omega - 0.5f * omega * omega;
 }
 
 /**

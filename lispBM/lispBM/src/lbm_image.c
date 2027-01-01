@@ -167,10 +167,21 @@
 // the flat value could hold [ Shared node | orig_address | flat_val ].
 // Then no key field is needed in the sharing mapping table.
 
-#ifdef LBM64
-#define IMAGE_INITIALIZED (uint32_t)0xBEEF4001    // [ 0xBEEF4001 ]
+// The bytecode format version is part of the tag, so that an image
+// with bytecode of another format is not booted.
+#ifdef LBM_USE_BYTECODE
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(LBM_BC_FORMAT_VERSION > 0 && LBM_BC_FORMAT_VERSION < 16,
+               "LBM_BC_FORMAT_VERSION must fit in IMAGE_INITIALIZED");
+#endif
+#define IMAGE_BC_VERSION  ((uint32_t)LBM_BC_FORMAT_VERSION << 4)
 #else
-#define IMAGE_INITIALIZED (uint32_t)0xBEEF2001    // [ 0xBEEF2001 ]
+#define IMAGE_BC_VERSION  (uint32_t)0
+#endif
+#ifdef LBM64
+#define IMAGE_INITIALIZED ((uint32_t)0xBEEF4001 | IMAGE_BC_VERSION)    // [ 0xBEEF4001 ]
+#else
+#define IMAGE_INITIALIZED ((uint32_t)0xBEEF2001 | IMAGE_BC_VERSION)    // [ 0xBEEF2001 ]
 #endif
                                               // Address downwards ->
 #define CONSTANT_HEAP_IX  (uint32_t)0x02      // [ 0x02 | uint32]
@@ -677,7 +688,7 @@ int32_t sharing_table_contains(sharing_table *st, lbm_uint addr) {
       lbm_uint a;
       int32_t ix = index_sharing_table(st, i);
 #ifdef LBM64
-      a = read_u64(ix);
+      a = read_u64(ix - 1);
 #else
       a = read_u32(ix);
 #endif
@@ -821,7 +832,22 @@ static int size_acc(lbm_value v, bool shared, void *acc) {
   case LBM_TYPE_LISPARRAY:
     sa->s += 4 + 1;
     break;
+#ifdef LBM_USE_BYTECODE
+  case LBM_TYPE_BYTECODE: {
+    const lbm_bc_t *bc = lbm_dec_bytecode(v);
+    sa->s += 1 + 1 + 4 + 4;
+    if (bc->flags & LBM_BC_FLAG_OWNS_CODE) {
+      sa->s += (int32_t)(LBM_BC_HDR_SIZE + lbm_bc_code_len(bc));
+    } else {
+      sa->s += (int32_t)sizeof(lbm_uint);
+    }
+  } break;
+#endif
+  case LBM_TYPE_CONT_STACK:
   case LBM_TYPE_CHANNEL:
+  case LBM_TYPE_CUSTOM:
+  case LBM_TYPE_DEFRAG_MEM:
+    // Cannot be stored in an image. Abort image construction.
     sa->ok = false;
     return TRAV_FUN_SUBTREE_DONE;
   case LBM_TYPE_BYTE:
@@ -857,9 +883,13 @@ static int size_acc(lbm_value v, bool shared, void *acc) {
   case LBM_TYPE_ARRAY: {
     lbm_int arr_size = lbm_heap_array_get_size(v);
     const uint8_t *d = lbm_heap_array_get_data_ro(v);
-    if (arr_size > 0 && d != NULL) {
-      sa->s += (int32_t)(1 + 4 + arr_size);
+    // Zero-length byte arrays are valid (data == NULL) and are
+    // encoded with length 0. Anything else without data is broken.
+    if (arr_size < 0 || (arr_size > 0 && d == NULL)) {
+      sa->ok = false;
+      return TRAV_FUN_SUBTREE_DONE;
     }
+    sa->s += (int32_t)(1 + 4 + arr_size);
   }break;
   }
   return TRAV_FUN_SUBTREE_CONTINUE;
@@ -936,7 +966,37 @@ static int flatten_node(lbm_value v, bool shared, void *arg) {
       // hmm
     }
   } break;
+#ifdef LBM_USE_BYTECODE
+  case LBM_TYPE_BYTECODE: {
+    // Code borrowed from the constant heap is stored by reference.
+    const lbm_bc_t *bc = lbm_dec_bytecode(v);
+    const uint8_t *chunk = bc->code - LBM_BC_HDR_SIZE;
+    uint32_t nbytes = (uint32_t)(LBM_BC_HDR_SIZE + lbm_bc_code_len(bc));
+    uint32_t nconsts = (uint32_t)(bc->size / sizeof(lbm_value));
+    bool owns = (bc->flags & LBM_BC_FLAG_OWNS_CODE) != 0;
+    *acc = *acc && fv_write_u8(S_BYTECODE);
+    *acc = *acc && fv_write_u8(owns ? S_BYTECODE_INLINE : S_BYTECODE_REF);
+    *acc = *acc && fv_write_u32(nconsts);
+    if (owns) {
+      *acc = *acc && fv_write_u32(nbytes);
+      for (uint32_t i = 0; *acc && i < nbytes; i ++) {
+        *acc = fv_write_u8(chunk[i]);
+      }
+    } else {
+#ifdef LBM64
+      *acc = *acc && fv_write_u64((lbm_uint)chunk);
+#else
+      *acc = *acc && fv_write_u32((lbm_uint)chunk);
+#endif
+      *acc = *acc && fv_write_u32(nbytes);
+    }
+  } break;
+#endif
+  case LBM_TYPE_CONT_STACK:
   case LBM_TYPE_CHANNEL:
+  case LBM_TYPE_CUSTOM:
+  case LBM_TYPE_DEFRAG_MEM:
+    // Rejected by size_acc already (kept here for symmetry)
     *acc = false;
     return TRAV_FUN_SUBTREE_DONE;
   case LBM_TYPE_BYTE:
@@ -972,9 +1032,12 @@ static int flatten_node(lbm_value v, bool shared, void *arg) {
   case LBM_TYPE_ARRAY: {
     lbm_int s = lbm_heap_array_get_size(v);
     const uint8_t *d = lbm_heap_array_get_data_ro(v);
-    if (s > 0 && d != NULL) {
-      *acc = *acc && i_f_lbm_array((uint32_t)s, (uint8_t*)d);
+    if (s < 0 || (s > 0 && d == NULL)) {
+      *acc = false;
+      return TRAV_FUN_SUBTREE_DONE;
     }
+    // s == 0 writes tag + length 0 and never touches d.
+    *acc = *acc && i_f_lbm_array((uint32_t)s, (uint8_t*)d);
   }break;
   default:
     break;
@@ -1232,7 +1295,7 @@ bool lbm_image_boot(void) {
       lbm_value new_env = lbm_env_set(orig_env,bind_key,bind_val);
 
       if (lbm_is_symbol(new_env)) {
-        return false;
+        goto boot_fail;
       }
       global_env[ix_key] = new_env;
     } break;
@@ -1258,40 +1321,8 @@ bool lbm_image_boot(void) {
       fv.buf_size = (uint32_t)s * sizeof(lbm_uint); // GEQ to actual buf
       fv.buf_pos = 0;
       lbm_value unflattened;
-      if (target_map) {
-        if (!lbm_unflatten_value_sharing(&st, target_map, &fv, &unflattened)) {
-          return false;
-        }
-        // When a value is unflattened it may contain shared subvalues
-        // and references to shared values. A reference may point to either
-        // values that are shared within the value that is currently unflattened
-        // or to a value that has previously been unflattened.
-        //
-        // There is an ordering property that must be maintained that the node
-        // with the S_SHARED tag is always processed before any corresponding S_REF tags.
-        // This means that if a ref node is unflattened the target to point it to will
-        // already exist.
-        //
-        // If GC needs to happen while unflattening a value, there is no danger of messing
-        // up the addresses to point references to because:
-        // 1. The S_SHARED node is local to the same value and will be recreated after GC
-        //    and the ref value in target map will be overwritten. Any local refs will be also
-        //    be recreated. Any refs to the S_Shared outside of this value, will be in values
-        //    processed in the future.
-        // 2. S_SHARED nodes that have been created as part of prvious value are untouched
-        //    by running GC as they have already been unflattened and should be reachable
-        //    on the environment. Their mapping in the target map is still valid.
-        if (lbm_is_symbol_merror(unflattened)) {
-          //memset(target_map, 0, st.num * sizeof(lbm_uint));
-          lbm_perform_gc();
-          lbm_unflatten_value_sharing(&st, target_map, &fv, &unflattened);
-        }
-      } else {
-        lbm_unflatten_value(&fv, &unflattened);
-        if (lbm_is_symbol_merror(unflattened)) {
-          lbm_perform_gc();
-          lbm_unflatten_value(&fv, &unflattened);
-        }
+      if (!lbm_unflatten_value_image(target_map ? &st : NULL, target_map, &fv, &unflattened)) {
+        goto boot_fail;
       }
       lbm_uint ix_key  = lbm_dec_sym(bind_key) & GLOBAL_ENV_MASK;
       lbm_value *global_env = lbm_get_global_env();
@@ -1299,7 +1330,7 @@ bool lbm_image_boot(void) {
       lbm_value new_env = lbm_env_set(orig_env,bind_key,unflattened);
 
       if (lbm_is_symbol(new_env)) {
-        return false;
+        goto boot_fail;
       }
       global_env[ix_key] = new_env;
       pos --;
@@ -1422,4 +1453,7 @@ bool lbm_image_boot(void) {
  done_loading_image:
   if (target_map) lbm_free(target_map);
   return true;
+ boot_fail:
+  if (target_map) lbm_free(target_map);
+  return false;
 }

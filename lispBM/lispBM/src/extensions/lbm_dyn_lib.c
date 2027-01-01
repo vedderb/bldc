@@ -328,6 +328,7 @@ static lbm_value ext_me_loopforeach(lbm_value *args, lbm_uint argn) {
 // DYN_LIB_INIT ////////////////////////////////////////////////////////////
 void lbm_dyn_lib_init(void) {
 #ifdef LBM_USE_DYN_MACROS
+  // The macro expanders only cons new lists.
   lbm_add_symbol_const("return", &sym_return);
 
   lbm_add_extension("me-defun", ext_me_defun);

@@ -1,0 +1,7 @@
+Compiled tests, inline bytecode in the constant heap
+Compiled functions: 468
+Tests passed: 128
+Expected failures: 0
+Unexpected failures: 0
+Tests with no compiled functions (not run): 121
+Tests lbmc could not parse (not run): 0

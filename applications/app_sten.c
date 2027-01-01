@@ -36,6 +36,7 @@
 // 29000rpm = 20kmh
 #define RPM_MAX_1	41000.0	// Start decreasing output here
 #define RPM_MAX_2	44000.0	// Completely stop output here
+#define RPM_FBRAKE	300.0	// Full brake below this reverse speed
 
 // Private variables
 static volatile float out_received = 0.0;
@@ -172,7 +173,7 @@ static void set_output(float output) {
 
 	const float rpm = mc_interface_get_rpm();
 
-	if (output > 0.0 && rpm > -mc_interface_get_configuration()->l_max_erpm_fbrake) {
+	if (output > 0.0 && rpm > -RPM_FBRAKE) {
 		float current;
 
 		if (output > 0.0) {

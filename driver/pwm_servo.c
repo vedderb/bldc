@@ -42,7 +42,11 @@ uint32_t pwm_servo_init(uint32_t freq_hz, float duty) {
 
 	HW_ICU_TIMER->CR1 = 0;
 	HW_ICU_TIMER->ARR = (uint16_t)((uint32_t)TIM_CLOCK / (uint32_t)freq_hz);
-	HW_ICU_TIMER->PSC = (uint16_t)((168000000 / 2) / TIM_CLOCK) - 1;
+	// Timers on APB2 run at twice the clock of those on APB1, e.g. TIM9 on dual motor boards
+	const bool is_apb2 = HW_ICU_TIMER == TIM1 || HW_ICU_TIMER == TIM8 || HW_ICU_TIMER == TIM9 ||
+			HW_ICU_TIMER == TIM10 || HW_ICU_TIMER == TIM11;
+	const uint32_t tim_clk = is_apb2 ? STM32_TIMCLK2 : STM32_TIMCLK1;
+	HW_ICU_TIMER->PSC = (uint16_t)(tim_clk / TIM_CLOCK - 1);
 	HW_ICU_TIMER->EGR = TIM_PSCReloadMode_Immediate;
 
 	utils_truncate_number(&duty, 0.0, 1.0);

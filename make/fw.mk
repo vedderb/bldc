@@ -10,7 +10,7 @@ ifeq ($(USE_OPT),)
   USE_OPT = -O2 -fno-math-errno -ggdb -fomit-frame-pointer -falign-functions=16 -std=gnu99 -D_GNU_SOURCE
   USE_OPT += -DBOARD_OTG_NOVBUSSENS $(build_args)
   USE_OPT += -DLBM_USE_DYN_FUNS -DLBM_USE_DYN_MACROS -DLBM_USE_DYN_LOOPS -DLBM_USE_TIME_QUOTA
-  USE_OPT += -DLBM_USE_ERROR_LINENO -DLBM_USE_MACRO_REST_ARGS
+  USE_OPT += -DLBM_USE_ERROR_LINENO -DLBM_USE_MACRO_REST_ARGS -DLBM_USE_BYTECODE
 #  USE_OPT += -DUSE_GC_PTR_REV
   USE_OPT += -fsingle-precision-constant -Wdouble-promotion -specs=nosys.specs
   # The default "stc" block reordering scatters hot code paths, causing costly
@@ -113,7 +113,6 @@ include hwconf/hwconf.mk
 include applications/applications.mk
 include libcanard/canard.mk
 include imu/imu.mk
-include blackmagic/blackmagic.mk
 include encoder/encoder.mk
 
 ifeq ($(USE_LISPBM),1)
@@ -147,7 +146,6 @@ CSRC = $(STARTUPSRC) \
        $(APPSRC) \
        $(CANARDSRC) \
        $(IMUSRC) \
-       $(BLACKMAGICSRC) \
        qmlui/qmlui.c \
        $(ENCSRC) \
        conf_custom.c
@@ -191,7 +189,6 @@ INCDIR = $(STARTUPINC) $(KERNINC) $(PORTINC) $(OSALINC) \
          $(APPINC) \
          $(CANARDINC) \
          $(IMUINC) \
-         $(BLACKMAGICINC) \
          qmlui \
          qmlui/hw \
          qmlui/app \
@@ -204,6 +201,26 @@ include driver/driver.mk
 
 ifeq ($(USE_LISPBM),1)
   INCDIR += $(LISPBMINC)
+endif
+
+# Build flags of the motor control. The objects of the FOC interrupt use section anchors to
+# share address loads. Everything else outside LispBM is built for size, which LC-HFI needs to
+# fit in flash. Sources added after this point keep the global flags.
+FOC_LISP_OBJS = $(notdir $(LISPBMSRC:.c=.o))
+FOC_FAST_OBJS = mcpwm_foc.o foc_math.o foc_1dof.o mc_interface.o foc_flux.o hfi_foc.o hfi_saturation.o \
+	irq_handlers.o stm32_dma.o ledpwm.o timer.o enc_abi.o enc_sincos.o
+FOC_SIZE_OBJS = $(filter-out $(FOC_FAST_OBJS) $(FOC_LISP_OBJS),$(notdir $(CSRC:.c=.o)))
+$(addprefix $(BUILDDIR)/obj/,$(FOC_FAST_OBJS)): COPT += -fno-data-sections
+$(addprefix $(BUILDDIR)/obj/,$(FOC_SIZE_OBJS)): COPT += -Os -fno-align-functions -freorder-blocks-algorithm=stc -fno-data-sections \
+	-fno-if-conversion -fno-move-loop-invariants -fno-tree-dominator-opts -fno-schedule-insns2
+# Legacy HFI needs only the fundamental sine and cosine tables.
+$(BUILDDIR)/obj/utils_math.o: COPT += -fdata-sections
+# A controller without USB drops the buffers and the thread of its serial port.
+$(addprefix $(BUILDDIR)/obj/,comm_usb.o comm_usb_serial.o): COPT += -fdata-sections
+ifneq ($(USE_LDOPT),)
+USE_LDOPT := $(USE_LDOPT),--sort-section=alignment
+else
+USE_LDOPT := --sort-section=alignment
 endif
 
 ifdef app_custom_mkfile
@@ -285,6 +302,13 @@ endif
 
 RULESPATH = $(CHIBIOS)/os/common/ports/ARMCMx/compilers/GCC
 include $(RULESPATH)/rules.mk
+
+# No contraction to fused multiply-add in the motor control code. It is slower than a
+# separate multiply and add on the Cortex-M4F, and a product that is used twice can not be
+# shared.
+# The LC-HFI estimator is tuned and tested without it.
+$(addprefix $(OBJDIR)/,mcpwm_foc.o foc_math.o foc_1dof.o mc_interface.o enc_sincos.o foc_flux.o hfi_saturation.o \
+	hfi_foc.o foc_temp.o): COPT += -ffp-contract=off
 
 build/$(PROJECT)/$(PROJECT).bin: build/$(PROJECT)/$(PROJECT).elf
 	$(BIN) build/$(PROJECT)/$(PROJECT).elf build/$(PROJECT)/$(PROJECT).bin --gap-fill 0xFF

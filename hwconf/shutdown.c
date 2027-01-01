@@ -153,6 +153,10 @@ static THD_FUNCTION(shutdown_thread, arg) {
 	systime_t last_iteration_time = chVTGetSystemTimeX();
 	uint64_t odometer_old = mc_interface_get_odometer();
 
+#ifdef HW_SHUTDOWN_NO
+	bool held_since_start = true;
+#endif
+
 	for(;;) {
 		float dt = (float)chVTTimeElapsedSinceX(last_iteration_time) / (float)CH_CFG_ST_FREQUENCY;
 		last_iteration_time = chVTGetSystemTimeX();
@@ -189,6 +193,13 @@ static THD_FUNCTION(shutdown_thread, arg) {
 		bool sample = sw_samples_t > sw_samples_f;
 		bool clicked = m_button_pressed && !sample;
 		m_button_pressed = sample;
+
+#ifdef HW_SHUTDOWN_NO
+		// Releasing the button that switched on the power is not a click. Latching switches are
+		// for the always off mode, which does not use clicks and always switches off.
+		clicked = clicked && !held_since_start;
+		held_since_start = held_since_start && sample;
+#endif
 
 		const app_configuration *conf = app_get_configuration();
 
@@ -243,11 +254,16 @@ static THD_FUNCTION(shutdown_thread, arg) {
 		}
 
 		// If disabling the gates did not shut the VESC down within
-		// 3 seconds, enable the gates again.
-		if (gates_disabled_here && m_button_pressed) {
+		// 3 seconds, enable the gates again. Boards that sample the button
+		// on the hold pin read it as released after do_shutdown, so also
+		// recover while the motor turns, as that keeps push-to-start boards
+		// powered. Not when stopped, so that a click-off with USB connected
+		// stays off.
+		if (gates_disabled_here) {
 			gate_disable_time += dt;
 
-			if (gate_disable_time > 3.0) {
+			if (gate_disable_time > 3.0 && (m_button_pressed || fabsf(mc_interface_get_rpm()) > 100.0)) {
+				HW_SHUTDOWN_HOLD_ON();
 				ENABLE_GATE();
 				gates_disabled_here = false;
 				gate_disable_time = 0.0;
@@ -269,7 +285,13 @@ static THD_FUNCTION(shutdown_thread, arg) {
 			default: break;
 			}
 
-			if (m_inactivity_time >= shutdown_timeout && m_button_pressed) {
+			bool shutdown_now = m_inactivity_time >= shutdown_timeout;
+#ifndef HW_SHUTDOWN_NO
+			// Not with a normally open button, as that is only pressed while someone holds it
+			shutdown_now = shutdown_now && m_button_pressed;
+#endif
+
+			if (shutdown_now) {
 				gates_disabled_here = do_shutdown(false);
 				if (gates_disabled_here) {
 					// If the power stays on, wait for another timeout instead of storing every iteration

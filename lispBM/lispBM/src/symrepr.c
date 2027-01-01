@@ -48,6 +48,9 @@ special_sym const special_symbols[] =  {
   {"cond"       , SYM_COND},
   {"lambda"     , SYM_LAMBDA},
   {"closure"    , SYM_CLOSURE},
+#ifdef LBM_USE_BYTECODE
+  {"bytecode"   , SYM_BYTECODE},
+#endif
   {"let"        , SYM_LET},
   {"define"     , SYM_DEFINE},
   {"progn"      , SYM_PROGN},
@@ -154,6 +157,8 @@ special_sym const special_symbols[] =  {
   {"type-lisparray"   , SYM_TYPE_LISPARRAY},
   {"type-dm"          , SYM_TYPE_DEFRAG_MEM},
   {"type-custom"      , SYM_TYPE_CUSTOM},
+  {"type-bytecode"    , SYM_TYPE_BYTECODE},
+  {"type-cont-stack"  , SYM_TYPE_CONT_STACK},
 
   // Fundamental operations
   {"+"                , SYM_ADD},
@@ -304,6 +309,7 @@ const char *lookup_symrepr_name_memory(lbm_uint id) {
   while (curr) {
     if (id == curr[ID]) {
       res = (const char *)curr[NAME];
+      break;
     }
     curr = (lbm_uint*)curr[NEXT];
   }
@@ -365,7 +371,8 @@ int lbm_get_symbol_by_name(const char *name, lbm_uint* id) {
    }
 
   // loop through extensions
-  for (unsigned int i = 0; i < lbm_get_max_extensions(); i ++) {
+  lbm_uint num_ext = lbm_get_num_extensions();
+  for (unsigned int i = 0; i < num_ext; i ++) {
     if (extension_table[i].name && str_eq(name, extension_table[i].name)) {
       *id = EXTENSION_SYMBOLS_START + i;
       res = 1; goto get_symbol_by_name_done;

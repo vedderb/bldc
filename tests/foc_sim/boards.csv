@@ -1,0 +1,23 @@
+# Boards of VESC Labs, with the hardware header that the firmware is built for. A row here makes a target.
+# mosfet is the typical resistance of a switch in mOhm at 25 degrees, charge its output charge in nC at the
+# voltage at, capacitors and esr are in uF and mOhm, and filter is the time constant of the current
+# amplifiers with their filters in us. The shunts, the voltage dividers and the limits are in the header.
+# The esr of the 150 V boards is a guess, as the datasheet of their capacitors does not have it.
+board        , header                       , mosfet, charge, at, capacitors,  esr, filter
+classic      , vesc/classic/hw_classic      ,    1.3,    213, 50,        600,  5.8,   1.15
+classicp     , vesc/classicp/hw_classicp    ,    .65,    426, 50,       1400,  2.5,   1.15
+minim        , vesc/minim/hw_minim          ,    3.4,     75, 50,        300, 11.7,   1.45
+minim_w60    , vesc/minim/hw_minim_w60      ,    1.2,    100, 30,        660,   43,   1.45
+duet         , vesc/duet/hw_duet            ,   1.13,    225, 50,       1320,  6.3,   1.41
+duet_xs60    , vesc/duet_xs/hw_duet_xs60    ,    1.2,    100, 30,        400,  8.8,    .94
+duet_xs100   , vesc/duet_xs/hw_duet_xs100   ,    3.4,     75, 50,        400,  8.8,    .94
+pronto       , vesc/pronto/hw_pronto        ,    1.3,    213, 50,        700,    5,   1.15
+maxim_100    , vesc/maxim/hw_maxim_100      ,    .43,    639, 50,       2820,  5.5,   1.45
+maxim_120    , vesc/maxim/hw_maxim_120      ,    .49,    798, 60,       2820,  6.7,   1.45
+maxim_120_ph , vesc/maxim/hw_maxim_120_ph   ,    .49,    798, 60,       2820,  6.7,   3.07
+maxim_150    , vesc/maxim/hw_maxim_150      ,   1.03,    678, 40,       1980,  6.7,   1.45
+maxim_150_ph , vesc/maxim/hw_maxim_150_ph   ,   1.03,    678, 40,       1980,  6.7,   3.07
+maximp_120   , vesc/maximp/hw_maximp_120    ,    .29,   1330, 60,       6110,  3.1,    .93
+maximp_120_ph, vesc/maximp/hw_maximp_120_ph ,    .29,   1330, 60,       6110,  3.1,   3.27
+maximp_150   , vesc/maximp/hw_maximp_150    ,    .62,   1130, 40,       4290,  3.1,    .93
+maximp_150_ph, vesc/maximp/hw_maximp_150_ph ,    .42,   1550, 75,       4290,  3.1,   3.27

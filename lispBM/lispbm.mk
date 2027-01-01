@@ -11,6 +11,7 @@ LISPBMSRC = $(LISPBM)/src/env.c \
             $(LISPBM)/src/extensions.c \
             $(LISPBM)/src/lispbm.c \
             $(LISPBM)/src/eval_cps.c \
+            $(LISPBM)/src/eval_bc.c \
             $(LISPBM)/platform/chibios/src/platform_mutex.c \
             $(LISPBM)/platform/chibios/src/platform_timestamp.c \
             $(LISPBM)/src/lbm_channel.c \

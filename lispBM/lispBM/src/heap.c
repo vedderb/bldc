@@ -150,32 +150,38 @@ lbm_value lbm_set_i32(lbm_value v, int32_t x) {
 #endif
 }
 
+/* Union bitcasts: with -fno-builtin-memcpy (ESP-IDF on Xtensa) a 4-byte
+   memcpy is a library call. */
+static inline uint32_t heap_f32_to_bits(float x) {
+  union { float f; uint32_t u; } v;
+  v.f = x;
+  return v.u;
+}
+
+static inline float heap_bits_to_f32(uint32_t u) {
+  union { uint32_t u; float f; } v;
+  v.u = u;
+  return v.f;
+}
+
 lbm_value lbm_set_float(lbm_value v, float x) {
 #ifndef LBM64
-  lbm_uint t;
-  memcpy(&t, &x, sizeof(lbm_float));
-  lbm_ref_cell(v)->car = t;
+  lbm_ref_cell(v)->car = (lbm_uint)heap_f32_to_bits(x);
   return v;
 #else
   (void) v;
-  lbm_uint t = 0;
-  memcpy(&t, &x, sizeof(float));
-  return (((lbm_uint)t) << LBM_VAL_SHIFT) | LBM_TYPE_FLOAT;
+  return (((lbm_uint)heap_f32_to_bits(x)) << LBM_VAL_SHIFT) | LBM_TYPE_FLOAT;
 #endif
 }
 // ////////////////////////////////////////////////////////////
 
 lbm_value lbm_enc_float(float x) {
 #ifndef LBM64
-  lbm_uint t;
-  memcpy(&t, &x, sizeof(lbm_float));
-  lbm_value f = lbm_cons(t, ENC_SYM_RAW_F_TYPE);
+  lbm_value f = lbm_cons((lbm_uint)heap_f32_to_bits(x), ENC_SYM_RAW_F_TYPE);
   if (lbm_type_of(f) == LBM_TYPE_SYMBOL) return f;
   return lbm_set_ptr_type(f, LBM_TYPE_FLOAT);
 #else
-  lbm_uint t = 0;
-  memcpy(&t, &x, sizeof(float));
-  return (((lbm_uint)t) << LBM_VAL_SHIFT) | LBM_TYPE_FLOAT;
+  return (((lbm_uint)heap_f32_to_bits(x)) << LBM_VAL_SHIFT) | LBM_TYPE_FLOAT;
 #endif
 }
 
@@ -234,15 +240,9 @@ lbm_value lbm_enc_double(double x) {
 
 float lbm_dec_float(lbm_value x) {
 #ifndef LBM64
-  float f_tmp;
-  lbm_uint tmp = lbm_car(x);
-  memcpy(&f_tmp, &tmp, sizeof(float));
-  return f_tmp;
+  return heap_bits_to_f32((uint32_t)lbm_car(x));
 #else
-  uint32_t tmp = (uint32_t)(x >> LBM_VAL_SHIFT);
-  float f_tmp;
-  memcpy(&f_tmp, &tmp, sizeof(float));
-  return f_tmp;
+  return heap_bits_to_f32((uint32_t)(x >> LBM_VAL_SHIFT));
 #endif
 }
 
@@ -794,7 +794,11 @@ void lbm_gc_mark_phase(lbm_value root) {
     // An array is marked in O(N) time using an additional 32bit
     // value per array that keeps track of how far into the array GC
     // has progressed.
-    if (t_ptr == LBM_TYPE_LISPARRAY) {
+    // Bytecode objects and continuation stacks start with the same
+    // header as lisp arrays and their values are marked the same way.
+    if (t_ptr == LBM_TYPE_LISPARRAY ||
+        t_ptr == LBM_TYPE_BYTECODE ||
+        t_ptr == LBM_TYPE_CONT_STACK) {
       // O(stack_size) cost when seeing array. This protects
       // against gc recursing into arrays via cycles.
       if (active_ptr(curr)) {
@@ -941,6 +945,12 @@ int lbm_gc_sweep_phase(void) {
         case ENC_SYM_DEFRAG_ARRAY_TYPE:
           lbm_defrag_mem_free((lbm_uint*)heap[i].car);
           break;
+        case ENC_SYM_BYTECODE_TYPE:
+          // Header, constants and owned code are one block.
+          lbm_memory_free((lbm_uint *)heap[i].car);
+          lbm_heap_state.gc_recovered_arrays++;
+          break;
+        case ENC_SYM_CONT_STACK_TYPE: /* fall through */
         case ENC_SYM_LISPARRAY_TYPE: /* fall through */
         case ENC_SYM_ARRAY_TYPE:{
           lbm_array_header_t *arr = (lbm_array_header_t*)heap[i].car;
@@ -1105,13 +1115,13 @@ lbm_value lbm_list_append(lbm_value list1, lbm_value list2) {
   if(lbm_is_list_rw(list1) &&
      lbm_is_list(list2)) {
 
+    if (lbm_is_symbol_nil(list1)) return list2;
     lbm_value curr = list1;
     lbm_cons_t *cell = lbm_ref_cell(curr);
     while(lbm_is_cons_rw(cell->cdr)) {
       curr = cell->cdr;
       cell = lbm_ref_cell(cell->cdr);
     }
-    if (lbm_is_symbol_nil(curr)) return list2;
     lbm_set_cdr(curr, list2);
     return list1;
   }
@@ -1450,7 +1460,7 @@ void lbm_ptr_rev_trav(trav_fun f, lbm_value v, void* arg) {
     // If curr is marked here there is a cycle in the graph.
     // In case of a cycle or leaf, this first loop is exited.
     while (((lbm_is_cons_rw(curr)) ||
-            (lbm_is_lisp_array_rw(curr)) ||
+            (lbm_is_ptr_array_rw(curr)) ||
             (lbm_is_channel(curr))) && !gc_marked(curr)) {
       lbm_cons_t *cell = lbm_ref_cell(curr);
       if (lbm_is_cons(curr)) {
@@ -1485,8 +1495,10 @@ void lbm_ptr_rev_trav(trav_fun f, lbm_value v, void* arg) {
         if (arr->size == 0) break;
 
         if (f(curr, false, arg) == TRAV_FUN_SUBTREE_DONE) {
+          // As for a cons: f is done with curr, so it must not be
+          // visited again as a leaf (an image would get two S_REFs).
           lbm_gc_mark_phase(curr);
-          break;
+          goto trav_backtrack;
         }
         // Cycles in arrays are not detected using the index
         // in this algorithm. If we enter into an array, we take
@@ -1508,7 +1520,10 @@ void lbm_ptr_rev_trav(trav_fun f, lbm_value v, void* arg) {
     // while the other do not. detect_sharing also assumes it is run once per env item
     // while not resetting any GC-bits in between. This detects global sharing.
 
-    if (lbm_is_ptr(curr) && gc_marked(curr)) {
+    // A continuation stack holds continuation markers. They have the
+    // pointer bit set but refer to no cell.
+    bool is_cont_marker = (curr & LBM_CONTINUATION_INTERNAL) == LBM_CONTINUATION_INTERNAL;
+    if (lbm_is_ptr(curr) && !is_cont_marker && gc_marked(curr)) {
       // gc bit set so this subtree is already traversed.
       // f is called with true to indicate visited node.
       // if this happens during a sharing discovery phase, curr will be added to sharing table.
@@ -1517,7 +1532,7 @@ void lbm_ptr_rev_trav(trav_fun f, lbm_value v, void* arg) {
       // The only correct return value from f is PROCEED.
     } else if (!lbm_is_cons(curr) || // Found a leaf
                (curr & LBM_PTR_TO_CONSTANT_BIT)) {
-      if (lbm_is_ptr(curr) && !(curr & LBM_PTR_TO_CONSTANT_BIT)) gc_mark(curr); // Mark it so that the mandatory GC does not swipe it.
+      if (lbm_is_ptr(curr) && !(curr & LBM_PTR_TO_CONSTANT_BIT) && !is_cont_marker) gc_mark(curr); // Mark it so that the mandatory GC does not swipe it.
       f(curr, false, arg);
     }
 
@@ -1531,7 +1546,7 @@ void lbm_ptr_rev_trav(trav_fun f, lbm_value v, void* arg) {
     while ((lbm_is_cons(prev) &&
             (lbm_dec_ptr(prev) != LBM_PTR_NULL) && // is LBM_NULL a cons type?
             lbm_get_gc_flag(lbm_car(prev))) ||
-           lbm_is_lisp_array_rw(prev) ||
+           lbm_is_ptr_array_rw(prev) ||
            lbm_is_channel(prev)) {
       lbm_cons_t *cell = lbm_ref_cell(prev);
       if (lbm_is_cons(prev)) {
@@ -1622,7 +1637,7 @@ void lbm_ptr_rev_trav(trav_fun f, lbm_value v, void* arg) {
       value_assign(&cell->car, curr);
       value_assign(&curr, cell->cdr);
       value_assign(&cell->cdr, next);
-    } else if (lbm_is_lisp_array_rw(prev)) {
+    } else if (lbm_is_ptr_array_rw(prev)) {
       lbm_cons_t *cell = lbm_ref_cell(prev);
       lbm_array_header_extended_t *arr = (lbm_array_header_extended_t*)cell->car;
       lbm_value *arr_data = (lbm_value *)arr->data;

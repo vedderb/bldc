@@ -39,23 +39,6 @@ typedef enum {
 } mc_state;
 
 typedef enum {
-	PWM_MODE_NONSYNCHRONOUS_HISW = 0, // This mode is not recommended
-	PWM_MODE_SYNCHRONOUS, // The recommended and most tested mode
-	PWM_MODE_BIPOLAR // Some glitches occasionally, can kill MOSFETs
-} mc_pwm_mode;
-
-typedef enum {
-	COMM_MODE_INTEGRATE = 0,
-	COMM_MODE_DELAY
-} mc_comm_mode;
-
-typedef enum {
-	SENSOR_MODE_SENSORLESS = 0,
-	SENSOR_MODE_SENSORED,
-	SENSOR_MODE_HYBRID
-} mc_sensor_mode;
-
-typedef enum {
 	FOC_SENSOR_MODE_SENSORLESS = 0,
 	FOC_SENSOR_MODE_ENCODER,
 	FOC_SENSOR_MODE_HALL,
@@ -65,7 +48,8 @@ typedef enum {
 	FOC_SENSOR_MODE_HFI_V3,
 	FOC_SENSOR_MODE_HFI_V4,
 	FOC_SENSOR_MODE_HFI_V5,
-	FOC_SENSOR_MODE_ENCODER_AB
+	FOC_SENSOR_MODE_ENCODER_AB,
+	FOC_SENSOR_MODE_LC_HFI
 } mc_foc_sensor_mode;
 
 typedef enum {
@@ -108,13 +92,14 @@ typedef enum {
 	TEMP_SENSOR_NTCX,
 	TEMP_SENSOR_PTCX,
 	TEMP_SENSOR_PT1000,
-	TEMP_SENSOR_DISABLED
+	TEMP_SENSOR_DISABLED,
+	TEMP_SENSOR_ESTIMATE // See foc_temp.c
 } temp_sensor_type;
 
+// mc_interface runs any number but DC as FOC, which includes FOC from older firmware, 2.
 typedef enum {
-	MOTOR_TYPE_BLDC = 0,
-	MOTOR_TYPE_DC,
-	MOTOR_TYPE_FOC
+	MOTOR_TYPE_FOC = 0,
+	MOTOR_TYPE_DC = 1
 } mc_motor_type;
 
 // FOC current controller decoupling mode.
@@ -130,9 +115,7 @@ typedef enum {
 	FOC_OBSERVER_MXLEMMING,
 	FOC_OBSERVER_ORTEGA_LAMBDA_COMP,
 	FOC_OBSERVER_MXLEMMING_LAMBDA_COMP,
-	FOC_OBSERVER_MXV,
-	FOC_OBSERVER_MXV_LAMBDA_COMP,
-	FOC_OBSERVER_MXV_LAMBDA_COMP_LIN,
+	FOC_OBSERVER_SATURATED_FLUX,
 } mc_foc_observer_type;
 
 typedef enum {
@@ -225,16 +208,6 @@ typedef enum {
 	SENSOR_PORT_MODE_MT6835_SPI_HW,
 	SENSOR_PORT_MODE_PWM_ABI_INVERTED,
 } sensor_port_mode;
-
-typedef struct {
-	float cycle_int_limit;
-	float cycle_int_limit_running;
-	float cycle_int_limit_max;
-	float comm_time_sum;
-	float comm_time_sum_min_rpm;
-	int32_t comms;
-	float time_at_comm;
-} mc_rpm_dep_struct;
 
 typedef enum {
 	DRV8301_OC_LIMIT = 0,
@@ -371,9 +344,15 @@ typedef enum {
 
 typedef enum {
 	MTPA_MODE_OFF = 0,
-	MTPA_MODE_IQ_TARGET,
 	MTPA_MODE_IQ_MEASURED
 } MTPA_MODE;
+
+typedef enum {
+	FOC_1DOF_MODE_OFF = 0,
+	FOC_1DOF_MODE_MTPV_MODEL,
+	FOC_1DOF_MODE_MTPV_FLUX,
+	FOC_1DOF_MODE_MTPV_ESC
+} FOC_1DOF_MODE;
 
 typedef enum {
 	FOC_SPEED_SRC_CORRECTED = 0,
@@ -386,12 +365,12 @@ typedef enum {
 	S_PID_SPEED_SRC_FASTER,
 } S_PID_SPEED_SRC;
 
-typedef enum {
-	SAT_COMP_DISABLED = 0,
-	SAT_COMP_FACTOR,
-	SAT_COMP_LAMBDA,
-	SAT_COMP_LAMBDA_AND_FACTOR
-} SAT_COMP_MODE;
+// Bits of foc_sat_comp_mode, what uses the saturation model of the foc_sat_* parameters, see
+// foc_sat_update. 0 is no saturation compensation.
+#define SAT_COMP_OBSERVER			(1 << 0) // The observer uses Lq and the active flux of the model
+#define SAT_COMP_MTPA				(1 << 1) // MTPA at the maximum torque of the model
+#define SAT_COMP_DECOUPLING			(1 << 2) // The current controller decoupling uses the flux of the model
+#define SAT_COMP_CC_KP				(1 << 3) // Kp of each current controller axis from its incremental inductance
 
 typedef struct {
 	// Limits
@@ -399,15 +378,11 @@ typedef struct {
 	float l_current_min;
 	float l_in_current_max;
 	float l_in_current_min;
-	float l_in_current_map_start;
-	float l_in_current_map_filter;
 	float l_abs_current_max;
 	float l_min_erpm;
 	float l_max_erpm;
 	float l_erpm_abs_overspeed;
 	float l_erpm_start;
-	float l_max_erpm_fbrake;
-	float l_max_erpm_fbrake_cc;
 	float l_min_vin;
 	float l_max_vin;
 	float l_battery_cut_start;
@@ -415,6 +390,7 @@ typedef struct {
 	float l_battery_regen_cut_start;
 	float l_battery_regen_cut_end;
 	bool l_slow_abs_current;
+	uint8_t l_additional_faults;
 	float l_temp_fet_start;
 	float l_temp_fet_end;
 	float l_temp_motor_start;
@@ -429,30 +405,13 @@ typedef struct {
 	float l_in_current_max_scale;
 	float l_in_current_min_scale;
 	float l_duty_start;
-	uint8_t l_additional_faults;
 	// Overridden limits (Computed during runtime)
 	float lo_current_max;
 	float lo_current_min;
 	float lo_in_current_max;
 	float lo_in_current_min;
 
-	// BLDC switching and drive
-	mc_pwm_mode pwm_mode;
-	mc_comm_mode comm_mode;
 	mc_motor_type motor_type;
-	mc_sensor_mode sensor_mode;
-
-	// Sensorless (bldc)
-	float sl_min_erpm;
-	float sl_min_erpm_cycle_int_limit;
-	float sl_max_fullbreak_current_dir_change;
-	float sl_cycle_int_limit;
-	float sl_phase_advance_at_br;
-	float sl_cycle_int_rpm_br;
-	float sl_bemf_coupling_k;
-	// Hall sensor
-	int8_t hall_table[8];
-	float hall_sl_erpm;
 
 	// FOC
 	float foc_current_kp;
@@ -460,7 +419,6 @@ typedef struct {
 	float foc_f_zv;
 	float foc_dt_us;
 	float foc_encoder_offset;
-	bool foc_encoder_inverted;
 	float foc_encoder_ratio;
 	float foc_motor_l;
 	float foc_motor_ld_lq_diff;
@@ -468,7 +426,6 @@ typedef struct {
 	float foc_motor_flux_linkage;
 	float foc_observer_gain;
 	float foc_observer_gain_slow;
-	float foc_observer_offset;
 	float foc_pll_kp;
 	float foc_pll_ki;
 	float foc_duty_dowmramp_kp;
@@ -485,21 +442,35 @@ typedef struct {
 	float foc_sl_openloop_max_q;
 	mc_foc_sensor_mode foc_sensor_mode;
 	uint8_t foc_hall_table[8];
+	bool foc_encoder_inverted;
 	float foc_hall_interp_erpm;
 	float foc_sl_erpm_start;
 	float foc_sl_erpm;
 	mc_foc_control_sample_mode foc_control_sample_mode;
 	mc_foc_current_sample_mode foc_current_sample_mode;
-	SAT_COMP_MODE foc_sat_comp_mode;
-	float foc_sat_comp;
+	uint8_t foc_sat_comp_mode; // Bits SAT_COMP_*
 	bool foc_temp_comp;
+	// Saturation model, see foc_sat_update. A current of 0 turns its term off.
+	float foc_sat_lq0; // Lq of the model at zero current in H, 0 for that of foc_motor_l and foc_motor_ld_lq_diff
+	float foc_sat_ld0; // Ld of the model at zero current in H, 0 for that of foc_motor_l and foc_motor_ld_lq_diff
+	float foc_sat_lq_floor; // Part of Lq that does not saturate
+	float foc_sat_iq; // q axis saturation current in A, where the saturating part of Lq halves with iq
+	float foc_sat_iqx; // id in A where foc_sat_iq has halved, as it is divided by 1 + id / foc_sat_iqx
+	float foc_sat_ix; // Cross saturation current in A, the id where the saturating part of Lq halves
+	float foc_sat_ixx; // Quadratic cross saturation current in A, the |id| of its term, negative to subtract it
+	float foc_sat_id; // d axis saturation current in A, the id where Ld halves
+	float foc_sat_idd; // Quadratic d axis saturation current in A, the |id| of its term, negative to subtract it
+	float foc_flux_lq; // Unsaturated Lq in percent of the detected Lq, for the saturated flux observer
+	// Fall of the secant Lq of the saturated flux observer where the unsaturated Lq times iq equals
+	// the flux linkage. 0 turns it off.
+	float foc_flux_drop;
 	float foc_temp_comp_base_temp;
 	float foc_current_filter_const;
 	mc_foc_cc_decoupling_mode foc_cc_decoupling;
 	mc_foc_observer_type foc_observer_type;
 	mc_foc_hfi_amb_mode foc_hfi_amb_mode;
-	float foc_hfi_amb_current;
 	uint8_t foc_hfi_amb_tres;
+	float foc_hfi_amb_current;
 	float foc_hfi_voltage_start;
 	float foc_hfi_voltage_run;
 	float foc_hfi_voltage_max;
@@ -511,6 +482,19 @@ typedef struct {
 	uint16_t foc_hfi_start_samples;
 	float foc_hfi_obs_ovr_sec;
 	foc_hfi_samples foc_hfi_samples;
+	// LC-HFI, load calibrated high frequency injection
+	float foc_lc_hfi_current; // Calibration current. Zero without a calibration.
+	float foc_lc_hfi_load; // Largest current of the calibration under load
+	// Percent of the carrier current that crosses a carrier on the pole
+	// at that current: the part that grows with the q current and the
+	// part that grows with its square
+	float foc_lc_hfi_cross[2];
+	// Percent that the slots of the stator add to it without load, as the
+	// sine of six times the angle of the rotor
+	float foc_lc_hfi_slot;
+	float foc_lc_hfi_bias; // d current in percent of the q current
+	float foc_lc_hfi_floor; // Least d current in percent of the load current
+	bool foc_lc_hfi_invert; // Turn the pole decision by 180 degrees
 	uint8_t foc_offsets_cal_mode;
 	float foc_offsets_current[3];
 	float foc_offsets_voltage[3];
@@ -518,7 +502,6 @@ typedef struct {
 	bool foc_phase_filter_enable;
 	bool foc_phase_filter_disable_fault;
 	float foc_phase_filter_max_erpm;
-	MTPA_MODE foc_mtpa_mode;
 	// Field Weakening
 	float foc_fw_current_max;
 	float foc_fw_duty_start;
@@ -527,10 +510,12 @@ typedef struct {
 	float foc_fw_backoff;
 	FOC_SPEED_SRC foc_speed_soure;
 	bool foc_short_ls_on_zero_duty;
+	MTPA_MODE foc_mtpa_mode;
+	FOC_1DOF_MODE foc_1dof_mode;
 	float foc_overmod_factor;
 	float foc_mag_vd_max;
-
-	PID_RATE sp_pid_loop_rate;
+	float foc_1dof_angle_margin;
+	float foc_1dof_damping;
 
 	// Speed PID
 	float s_pid_kp;
@@ -539,8 +524,9 @@ typedef struct {
 	float s_pid_kd_filter;
 	float s_pid_min_erpm;
 	bool s_pid_allow_braking;
-	float s_pid_ramp_erpms_s;
 	S_PID_SPEED_SRC s_pid_speed_source;
+	PID_RATE sp_pid_loop_rate;
+	float s_pid_ramp_erpms_s;
 
 	// Pos PID
 	float p_pid_kp;
@@ -560,6 +546,8 @@ typedef struct {
 
 	// Misc
 	int32_t m_fault_stop_time_ms;
+	uint8_t m_fault_short_phases;
+	uint8_t m_fault_short_release;
 	float m_duty_ramp_step;
 	float m_current_backoff_gain;
 	uint32_t m_encoder_counts;
@@ -573,8 +561,6 @@ typedef struct {
 	bool m_invert_direction;
 	drv8301_oc_mode m_drv8301_oc_mode;
 	int m_drv8301_oc_adj;
-	float m_bldc_f_sw_min;
-	float m_bldc_f_sw_max;
 	float m_dc_f_sw;
 	float m_ntc_motor_beta;
 	out_aux_mode m_out_aux_mode;
@@ -586,9 +572,9 @@ typedef struct {
 	float m_ntcx_ptcx_res;
 	// Setup info
 	uint8_t si_motor_poles;
+	BATTERY_TYPE si_battery_type;
 	float si_gear_ratio;
 	float si_wheel_diameter;
-	BATTERY_TYPE si_battery_type;
 	int si_battery_cells;
 	float si_battery_ah;
 	float si_motor_nl_current;
@@ -1257,10 +1243,6 @@ typedef struct {
 	float rpm;
 	int tacho;
 	int cycles_running;
-	int tim_val_samp;
-	int tim_current_samp;
-	int tim_top;
-	int comm_step;
 	float temperature;
 	int drv8301_faults;
 	const char *info_str;
@@ -1459,6 +1441,16 @@ typedef struct {
 
 #define BACKUP_VAR_INIT_CODE				92891934
 
+// What the temperature estimate has learned, see foc_temp.c. It is only valid when the check fits it, the detected
+// resistance and the detected flux linkage.
+#define FOC_TEMP_KEPT	11
+typedef struct __attribute__((packed)) {
+	uint8_t i_full, speed_full; // Logarithms of the full current and speed. 0 is empty.
+	uint8_t learned; // How often the terms got more certain
+	int8_t values[FOC_TEMP_KEPT]; // Off the first ones
+	uint16_t check;
+} backup_temp_t;
+
 typedef struct __attribute__((packed)) {
 	uint32_t odometer_init_flag;
 	uint64_t odometer; // Meters
@@ -1479,6 +1471,9 @@ typedef struct __attribute__((packed)) {
 	uint32_t can_init_flag;
 	uint8_t can_baud;
 	uint8_t can_id;
+
+	// Temperature estimate of each motor
+	backup_temp_t temp_est[2]; // The second one is only stored with two motors
 
 	uint8_t dummy;
 } backup_data;

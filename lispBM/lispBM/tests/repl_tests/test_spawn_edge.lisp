@@ -15,12 +15,17 @@
 (wait a)
 (wait b)
 
+(define me (self))
+(spawn (fn (x y) (send me (list 'y (trap y)))) 1)
+(define e7 (recv-to 1 ((y (? r)) r)))
+
 (if (and (eq e1 err)
          (eq e2 err)
          (eq e3 err)
          (eq e4 err)
          (eq e5 err)
-         (eq e6 err))
+         (eq e6 err)
+         (eq e7 '(exit-error variable_not_bound)))
     (print "SUCCESS")
     (print "FAILURE")
     )

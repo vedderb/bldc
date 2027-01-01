@@ -198,7 +198,7 @@ static THD_FUNCTION(tx_thread, arg) {
 		nosend_cnt++;
 
 		if (nosend_cnt >= ALIVE_INTERVAL && !pairing_active) {
-			uint8_t pl[18];
+			uint8_t pl[32];
 			int32_t index = 0;
 			static uint8_t seq_cnt = 0;
 			seq_cnt++;

@@ -90,13 +90,6 @@
 #include "appconf_default.h"
 
 /*
- * Enable blackmagic probe output on SWD port
- */
-#ifndef HAS_BLACKMAGIC
-#define HAS_BLACKMAGIC				1
-#endif
-
-/*
  * Enable CAN-bus
  */
 #ifndef CAN_ENABLE
@@ -146,17 +139,6 @@
 #define STM32_UUID_8				((uint8_t*)0x1FFF7A10)
 
 /*
- *	Run the BLDC speed controller in current mode instead of duty cycle mode. This will
- *	make it behave like the FOC speed controller. The duty cycle mode has the advantage
- *	that it does not require the extra current controller since bldc inherently runs
- *	with duty cycle control. The current controller also outputs a duty cycle in the
- *	end, and then the speed controller might as well do the same without the current
- *	controller dynamics in between. FOC on the other hand is inherently based on current
- *	control.
- */
-#define BLDC_SPEED_CONTROL_CURRENT	1
-
-/*
  *	Run the FOC loop once every N ADC ISR requests. This way the pwm frequency is
  *	detached from the FOC calculation, which because it takes ~25usec it can't work
  *	at >40khz. To set a 100kHz pwm FOC_CONTROL_LOOP_FREQ_DIVIDER can be set at 3
@@ -165,6 +147,30 @@
 #ifndef FOC_CONTROL_LOOP_FREQ_DIVIDER
 #define FOC_CONTROL_LOOP_FREQ_DIVIDER	1
 #endif
+
+/*
+ * Memory placement for the motor control interrupt. Flash is read with 5 wait states
+ * at 168 MHz, so the interrupt is faster when its code and data are in RAM.
+ *
+ * FOC_ICODERAM: Function that is copied to RAM at boot and runs from there, see
+ * foc_memory_init in main.c. Calls from it to functions in flash work, but are slow.
+ * This takes about 12 kB of RAM. A hardware that does not have that much left can
+ * define HW_FOC_ISR_IN_FLASH, which leaves these functions in flash.
+ *
+ * FOC_CCMRAM: Variable in the core coupled memory, which is on a bus of its own. Reading
+ * it does not wait for the instructions that are fetched from the main RAM. Cleared at
+ * boot like .bss, but an initializer other than 0 is not applied.
+ *
+ * FOC_SRAM2_DMA: Small variable that is written with DMA and read in the interrupt. It is
+ * placed in SRAM2, away from the code. Cleared at boot.
+ */
+#ifdef HW_FOC_ISR_IN_FLASH
+#define FOC_ICODERAM
+#else
+#define FOC_ICODERAM				__attribute__((section(".icoderam")))
+#endif
+#define FOC_CCMRAM					__attribute__((section(".ram4_clear")))
+#define FOC_SRAM2_DMA				__attribute__((section(".sram2_dma")))
 
 // Global configuration variables
 extern bool conf_general_permanent_nrf_found;
@@ -195,16 +201,18 @@ extern foc_profile g_foc_profile;
 #define FOC_PROFILE_TRIGGER() g_foc_profile.trigger_start = true;
 
 #define FOC_PROFILE_BEGIN() \
-		g_foc_profile.running = false; \
-		if (g_foc_profile.trigger_start && !is_v7) { \
-			g_foc_profile.t_start = timer_time_now(); \
-			g_foc_profile.running = true; \
-			g_foc_profile.trigger_start = false; \
-			g_foc_profile.ind = 0; \
+		if (__builtin_expect(g_foc_profile.running || g_foc_profile.trigger_start, 0)) { \
+			g_foc_profile.running = false; \
+			if (g_foc_profile.trigger_start && !is_v7) { \
+				g_foc_profile.t_start = timer_time_now(); \
+				g_foc_profile.running = true; \
+				g_foc_profile.trigger_start = false; \
+				g_foc_profile.ind = 0; \
+			} \
 		}
 
 #define FOC_PROFILE_LINE() \
-		if (g_foc_profile.running) { \
+		if (__builtin_expect(g_foc_profile.running, 0)) { \
 			g_foc_profile.line[g_foc_profile.ind] = __LINE__; \
 			g_foc_profile.time[g_foc_profile.ind++] = timer_time_now(); \
 		}
@@ -227,10 +235,6 @@ void conf_general_read_app_configuration(app_configuration *conf);
 bool conf_general_store_app_configuration(app_configuration *conf);
 void conf_general_read_mc_configuration(mc_configuration *conf, bool is_motor_2);
 bool conf_general_store_mc_configuration(mc_configuration *conf, bool is_motor_2);
-bool conf_general_detect_motor_param(float current, float min_rpm, float low_duty,
-									 float *int_limit, float *bemf_coupling_k, int8_t *hall_table, int *hall_res);
-bool conf_general_measure_flux_linkage(float current, float duty,
-									   float min_erpm, float res, float *linkage);
 uint8_t conf_general_calculate_deadtime(float deadtime_ns, float core_clock_freq);
 int conf_general_measure_flux_linkage_openloop(float current, float duty,
 											   float erpm_per_sec, float res, float ind, float *linkage,

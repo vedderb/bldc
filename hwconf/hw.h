@@ -224,18 +224,6 @@
 #define IS_DRV_FAULT_2()		IS_DRV_FAULT()
 #endif
 
-// Double samples in beginning and end for positive current measurement.
-// Useful when the shunt sense traces have noise that causes offset.
-#ifndef CURR1_DOUBLE_SAMPLE
-#define CURR1_DOUBLE_SAMPLE		0
-#endif
-#ifndef CURR2_DOUBLE_SAMPLE
-#define CURR2_DOUBLE_SAMPLE		0
-#endif
-#ifndef CURR3_DOUBLE_SAMPLE
-#define CURR3_DOUBLE_SAMPLE		0
-#endif
-
 #ifndef AUX_ON
 #define AUX_ON()
 #endif
@@ -450,6 +438,14 @@
 #ifndef HW_LIM_DUTY_MAX
 #define HW_LIM_DUTY_MAX			0.0, 1.0
 #endif
+#ifndef HW_LIM_FOC_OVERMOD
+#ifdef HW_HAS_PHASE_SHUNTS
+#define HW_LIM_FOC_OVERMOD		1.10
+#else
+// With more overmodulation two phases are on for too long to sample their low-side shunts
+#define HW_LIM_FOC_OVERMOD		1.05
+#endif
+#endif
 
 // ADC Channels
 #ifndef ADC_IND_EXT2
@@ -476,22 +472,22 @@
 
 // Voltage on phase input used for FOC 
 #ifndef ADC_V_L1_VOLTS
-#define ADC_V_L1_VOLTS				((float)ADC_V_L1 / 4096.0 * V_REG)
+#define ADC_V_L1_VOLTS				((float)ADC_V_L1 * (V_REG / 4096.0))
 #endif
 #ifndef ADC_V_L2_VOLTS
-#define ADC_V_L2_VOLTS				((float)ADC_V_L2 / 4096.0 * V_REG)
+#define ADC_V_L2_VOLTS				((float)ADC_V_L2 * (V_REG / 4096.0))
 #endif
 #ifndef ADC_V_L3_VOLTS
-#define ADC_V_L3_VOLTS				((float)ADC_V_L3 / 4096.0 * V_REG)
+#define ADC_V_L3_VOLTS				((float)ADC_V_L3 * (V_REG / 4096.0))
 #endif
 #ifndef ADC_V_L4_VOLTS
-#define ADC_V_L4_VOLTS				((float)ADC_V_L4 / 4096.0 * V_REG)
+#define ADC_V_L4_VOLTS				((float)ADC_V_L4 * (V_REG / 4096.0))
 #endif
 #ifndef ADC_V_L5_VOLTS
-#define ADC_V_L5_VOLTS				((float)ADC_V_L5 / 4096.0 * V_REG)
+#define ADC_V_L5_VOLTS				((float)ADC_V_L5 * (V_REG / 4096.0))
 #endif
 #ifndef ADC_V_L6_VOLTS
-#define ADC_V_L6_VOLTS				((float)ADC_V_L6 / 4096.0 * V_REG)
+#define ADC_V_L6_VOLTS				((float)ADC_V_L6 * (V_REG / 4096.0))
 #endif
 
 // Adc voltage scaling on phases and input
@@ -575,7 +571,7 @@
 #endif
 
 #ifndef HW_LIM_FOC_CTRL_LOOP_FREQ
-#define HW_LIM_FOC_CTRL_LOOP_FREQ	3000.0, 30000.0
+#define HW_LIM_FOC_CTRL_LOOP_FREQ	3000.0, 40000.0
 #endif
 
 #ifndef HW_FOC_CURRENT_FILTER_LIM

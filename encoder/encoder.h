@@ -38,6 +38,9 @@
 #include "enc_ma782.h"
 #include "enc_amt22.h"
 
+// Private to encoder.c. Only declared here for encoder_is_configured.
+extern encoder_type_t m_encoder_type_now;
+
 // Functions
 bool encoder_init(volatile mc_configuration *conf);
 void encoder_update_config(volatile mc_configuration *conf);
@@ -51,7 +54,6 @@ void encoder_set_custom_callbacks (
 float encoder_read_deg(void);
 float encoder_read_deg_multiturn(void);
 void encoder_set_deg(float deg);
-encoder_type_t encoder_is_configured(void);
 bool encoder_index_found(void);
 void encoder_reset_multiturn(void);
 void encoder_reset_errors(void);
@@ -62,5 +64,21 @@ void encoder_check_faults(volatile mc_configuration *m_conf, bool is_second_moto
 // Interrupt handlers
 void encoder_pin_isr(void);
 void encoder_tim_isr(void);
+
+// Called from the FOC interrupt, so it is inlined
+static inline encoder_type_t encoder_is_configured(void) {
+	return m_encoder_type_now;
+}
+
+/**
+ * The same as encoder_index_found, without a call for the encoders that have no index.
+ */
+static inline bool encoder_index_found_fast(void) {
+	if (m_encoder_type_now != ENCODER_TYPE_ABI && m_encoder_type_now != ENCODER_TYPE_PWM_ABI) {
+		return true;
+	}
+
+	return encoder_index_found();
+}
 
 #endif /* ENCODER_ENCODER_H_ */

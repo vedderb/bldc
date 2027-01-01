@@ -29,8 +29,8 @@
 #include <stdlib.h>
 
 #include "mc_interface.h"
-#include "mcpwm.h"
 #include "mcpwm_foc.h"
+#include "foc_math.h"
 #include "ledpwm.h"
 #include "comm_usb.h"
 #include "ledpwm.h"
@@ -55,9 +55,6 @@
 #include "qmlui.h"
 #include "confgenerator.h"
 
-#if HAS_BLACKMAGIC
-#include "bm_if.h"
-#endif
 #include "shutdown.h"
 #include "mempools.h"
 #include "events.h"
@@ -75,22 +72,23 @@
 /*
  * HW resources used:
  *
- * TIM1: mcpwm
+ * TIM1: mcpwm_dc
  * TIM2: mcpwm_foc
  * TIM5: timer
- * TIM8: mcpwm
+ * TIM7: motor control interrupt deadline
+ * TIM8: mcpwm_dc
  * TIM3: servo_dec/Encoder (HW_R2)/pwm_servo
  * TIM4: WS2811/WS2812 LEDs/Encoder (other HW)
  *
  * DMA/stream	Device		Function
  * 1, 2			I2C1		Nunchuk, temp on rev 4.5
  * 1, 7			I2C1		Nunchuk, temp on rev 4.5
- * 2, 4			ADC			mcpwm
+ * 2, 4			ADC			mcpwm_dc
  *
  */
 
 #ifdef FOC_PROFILE_EN
-foc_profile g_foc_profile;
+FOC_CCMRAM foc_profile g_foc_profile;
 #endif
 
 __attribute__((section(".noinit"))) CrashInfo crash_info;
@@ -101,6 +99,38 @@ static THD_WORKING_AREA(led_thread_wa, 256);
 static THD_WORKING_AREA(flash_integrity_check_thread_wa, 256);
 static volatile bool m_init_done = false;
 
+/**
+ * Compare the next 1 kB of the motor control code in RAM with its copy in flash, which
+ * the flash check covers. Code in RAM can be overwritten, see foc_memory_init.
+ *
+ * @return
+ * False if the code in RAM differs.
+ */
+static bool foc_memory_verify_chunk(void) {
+	extern uint8_t __icoderam_start__[], __icoderam_end__[], __icoderam_load__[];
+	static size_t index = 0;
+
+	const size_t size = __icoderam_end__ - __icoderam_start__;
+	if (size == 0) {
+		return true;
+	}
+
+	size_t chunk_size = 1024;
+	if ((index + chunk_size) > size) {
+		chunk_size = size - index;
+	}
+
+	const uint8_t *ram = (uint8_t*)SRAM1_BASE + (uintptr_t)__icoderam_start__;
+	bool res = memcmp(ram + index, __icoderam_load__ + index, chunk_size) == 0;
+
+	index += chunk_size;
+	if (index >= size) {
+		index = 0;
+	}
+
+	return res;
+}
+
 static THD_FUNCTION(flash_integrity_check_thread, arg) {
 	(void)arg;
 
@@ -110,6 +140,10 @@ static THD_FUNCTION(flash_integrity_check_thread, arg) {
 	for(;;) {
 		if (flash_helper_verify_flash_memory_chunk() == FAULT_CODE_FLASH_CORRUPTION) {
 			chSysHalt("Flash corruption detected.");
+		}
+
+		if (!foc_memory_verify_chunk()) {
+			chSysHalt("FOC code in RAM corrupted.");
 		}
 
 		chThdSleepMilliseconds(6);
@@ -168,10 +202,6 @@ static THD_FUNCTION(periodic_thread, arg) {
 	chRegSetThreadName("Main periodic");
 
 	for(;;) {
-		if (mc_interface_get_state() == MC_STATE_DETECTING) {
-			commands_send_rotor_pos(mcpwm_get_detect_pos());
-		}
-
 		disp_pos_mode display_mode = commands_get_disp_pos_mode();
 
 		switch (display_mode) {
@@ -293,6 +323,47 @@ static bool should_reset_config(void) {
 	return res;
 }
 
+/**
+ * Clear the variables of the motor control interrupt that are not in .bss and set up
+ * the code that runs from RAM, see FOC_ICODERAM in conf_general.h.
+ *
+ * The code is linked to run at address 0 and up. After reset that is where the flash is
+ * mapped, here the main RAM is mapped there instead. Instructions are then fetched from
+ * the RAM over the instruction bus, the same way as from flash but without wait states.
+ * Running at the normal RAM address (0x20000000) would use the slower system bus.
+ *
+ * Nothing else uses the mapping at address 0: the vector table is set to the address of
+ * the flash before the mapping changes, and flash_helper_jump_to_bootloader maps the
+ * flash back.
+ */
+static void foc_memory_init(void) {
+	extern uint8_t __icoderam_start__[], __icoderam_end__[], __icoderam_load__[];
+	extern uint8_t __sram2_dma_start__[], __sram2_dma_end__[];
+	extern uint8_t __ram4_clear_start__[], __ram4_clear_end__[];
+
+	memset(__sram2_dma_start__, 0, __sram2_dma_end__ - __sram2_dma_start__);
+	memset(__ram4_clear_start__, 0, __ram4_clear_end__ - __ram4_clear_start__);
+	foc_consts_init();
+
+	// Nothing runs from RAM with HW_FOC_ISR_IN_FLASH
+	const size_t icoderam_size = __icoderam_end__ - __icoderam_start__;
+	if (icoderam_size == 0) {
+		return;
+	}
+
+	// The code is linked to address 0, but it is written through the normal address of the RAM
+	uint8_t *ram = (uint8_t*)SRAM1_BASE + (uintptr_t)__icoderam_start__;
+	memcpy(ram, __icoderam_load__, icoderam_size);
+
+	__disable_irq();
+	SCB->VTOR = FLASH_BASE;
+	RCC_APB2PeriphClockCmd(RCC_APB2Periph_SYSCFG, ENABLE);
+	SYSCFG_MemoryRemapConfig(SYSCFG_MemoryRemap_SRAM);
+	__DSB();
+	__ISB();
+	__enable_irq();
+}
+
 int main(void) {
 	if (crash_info.magic != CRASH_INFO_MAGIC) {
 		// Erase the struct when the contents did not survive: first power-up
@@ -323,6 +394,10 @@ int main(void) {
 #ifdef HW_HAS_DRV8313
 	INIT_BR();
 #endif
+
+	// After halInit, which resets SYSCFG, and before anything uses the motor control
+	// code or its variables.
+	foc_memory_init();
 
 	HW_EARLY_INIT();
 
@@ -415,10 +490,6 @@ int main(void) {
 	timeout_init();
 	timeout_configure(appconf->timeout_msec, appconf->timeout_brake_current, appconf->kill_sw_mode);
 
-#if HAS_BLACKMAGIC
-	bm_init();
-#endif
-
 	shutdown_init();
 
 	// Matches the poll period of the lisp-releasing wait in blocking_thread.
@@ -446,7 +517,7 @@ int main(void) {
 	}
 }
 
-static void stop_motor_and_reset(void) {
+static void stop_motor(void) {
 	TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_ForcedAction_InActive);
 	TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
 	TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Disable);
@@ -465,7 +536,7 @@ static void stop_motor_and_reset(void) {
 		DISABLE_BR();
 #endif
 
-#ifdef HW_HAS_DUAL_MOTORS
+#if defined HW_HAS_DUAL_MOTORS || defined HW_HAS_DUAL_PARALLEL
 	TIM_SelectOCxM(TIM8, TIM_Channel_1, TIM_ForcedAction_InActive);
 	TIM_CCxCmd(TIM8, TIM_Channel_1, TIM_CCx_Enable);
 	TIM_CCxNCmd(TIM8, TIM_Channel_1, TIM_CCxN_Disable);
@@ -481,11 +552,9 @@ static void stop_motor_and_reset(void) {
 	TIM_GenerateEvent(TIM8, TIM_EventSource_COM);
 
 #ifdef HW_HAS_DRV8313_2
-		ENABLE_BR_2();
+		DISABLE_BR_2();
 #endif
 #endif
-
-	NVIC_SystemReset();
 }
 
 void main_system_halt(const char *reason) {
@@ -493,8 +562,12 @@ void main_system_halt(const char *reason) {
 	crash_info.type = CRASH_HALT;
 	crash_info.crash_boot = crash_info.boot_count;
 
-	stop_motor_and_reset();
+	stop_motor();
+	NVIC_SystemReset();
 }
+
+// The stack that was in use when the fault happened can be full or its pointer invalid
+static __attribute__((used, aligned(8))) uint8_t fault_stack[256];
 
 void main_fault_handler(void) __attribute__((naked));
 void main_fault_handler(void) {
@@ -505,11 +578,17 @@ void main_fault_handler(void) {
 		"ITE EQ\n"
 		"MRSEQ R0, MSP\n"
 		"MRSNE R0, PSP\n"
+		"MOVW R1, #:lower16:fault_stack + 256\n"
+		"MOVT R1, #:upper16:fault_stack + 256\n"
+		"MSR MSP, R1\n"
 		"B fault_handler_c\n"
 	);
 }
 
 void fault_handler_c(uint32_t *hardfault_args) {
+	// First, as reading the arguments faults again if the stack pointer was invalid
+	stop_motor();
+
 	// Store the registers dumped on the stack after a crash
 	crash_info.registers.r0 = hardfault_args[0];
 	crash_info.registers.r1 = hardfault_args[1];
@@ -528,10 +607,10 @@ void fault_handler_c(uint32_t *hardfault_args) {
 	crash_info.registers.afsr = SCB->AFSR;
 	crash_info.registers.shcsr = SCB->SHCSR;
 
-	crash_info.type = CRASH_REGISTERS;
+	crash_info.type = __get_IPSR() == TIM7_IRQn + 16 ? CRASH_IRQ_DEADLINE : CRASH_REGISTERS;
 	crash_info.crash_boot = crash_info.boot_count;
 
-	stop_motor_and_reset();
+	NVIC_SystemReset();
 }
 
 // newlib's setjmp carries EHABI unwind annotations whose personality routine

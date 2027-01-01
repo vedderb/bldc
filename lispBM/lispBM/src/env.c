@@ -23,6 +23,9 @@
 #include "print.h"
 #include "env.h"
 #include "lbm_memory.h"
+#ifdef LBM_USE_BYTECODE
+#include "eval_bc.h"
+#endif
 
 static lbm_value env_global[GLOBAL_ENV_ROOTS];
 
@@ -30,6 +33,9 @@ bool lbm_init_env(void) {
   for (int i = 0; i < GLOBAL_ENV_ROOTS; i ++) {
     env_global[i] = ENC_SYM_NIL;
   }
+#ifdef LBM_USE_BYTECODE
+  lbm_bc_env_changed();
+#endif
   return true;
 }
 
@@ -182,6 +188,9 @@ lbm_value lbm_env_drop_binding(lbm_value env, lbm_value key) {
 
     // If key is first in env
     if (lbm_car(cell->car) == key) {
+#ifdef LBM_USE_BYTECODE
+      lbm_bc_env_changed();
+#endif
       return cell->cdr; // New head of env
     }
 
@@ -194,6 +203,9 @@ lbm_value lbm_env_drop_binding(lbm_value env, lbm_value key) {
         lbm_cons_t *car_cell = &lbm_heaps[LBM_RAM_HEAP][lbm_dec_ptr(cell->car)];
         if (car_cell->car == key) {
           prev->cdr = cell->cdr; // removes "cell" from list
+#ifdef LBM_USE_BYTECODE
+          lbm_bc_env_changed();
+#endif
           return env;
         }
       } // the unhandled else here would be an invalid environment.

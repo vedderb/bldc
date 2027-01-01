@@ -97,30 +97,6 @@ float utils_avg_angles_rad_fast(float *angles, float *weights, int angles_num) {
 }
 
 /**
- * Interpolate two angles in radians and normalize the result to
- * -pi to pi.
- *
- * @param a1
- * The first angle
- *
- * @param a2
- * The second angle
- *
- * @param weight_a1
- * The weight of the first angle. If this is 1.0 the result will
- * be a1 and if it is 0.0 the result will be a2.
- *
- */
-float utils_interpolate_angles_rad(float a1, float a2, float weight_a1) {
-	while ((a1 - a2) > M_PI) a2 += 2.0 * M_PI;
-	while ((a2 - a1) > M_PI) a1 += 2.0 * M_PI;
-
-	float res = a1 * weight_a1 + a2 * (1.0 - weight_a1);
-	utils_norm_angle_rad(&res);
-	return res;
-}
-
-/**
  * Get the middle value of three values
  *
  * @param a
@@ -176,43 +152,6 @@ int utils_middle_of_3_int(int a, int b, int c) {
 	return middle;
 }
 
-/**
- * Fast atan2
- *
- * See http://www.dspguru.com/dsp/tricks/fixed-point-atan2-with-self-normalization
- *
- * @param y
- * y
- *
- * @param x
- * x
- *
- * @return
- * The angle in radians
- */
-float utils_fast_atan2(float y, float x) {
-	float abs_y = fabsf(y) + 1e-20; // kludge to prevent 0/0 condition
-	float angle;
-
-	if (x >= 0) {
-		float r = (x - abs_y) / (x + abs_y);
-		float rsq = r * r;
-		angle = ((0.1963 * rsq) - 0.9817) * r + (M_PI / 4.0);
-	} else {
-		float r = (x + abs_y) / (abs_y - x);
-		float rsq = r * r;
-		angle = ((0.1963 * rsq) - 0.9817) * r + (3.0 * M_PI / 4.0);
-	}
-
-	UTILS_NAN_ZERO(angle);
-
-	if (y < 0) {
-		return(-angle);
-	} else {
-		return(angle);
-	}
-}
-
 float utils_fast_sin(float angle) {
 	while (angle < -M_PI) {
 		angle += 2.0 * M_PI;
@@ -222,15 +161,7 @@ float utils_fast_sin(float angle) {
 		angle -= 2.0 * M_PI;
 	}
 
-	float res = 0.0;
-
-	if (angle < 0.0) {
-		res = 1.27323954 * angle + 0.405284735 * angle * angle;
-	} else {
-		res = 1.27323954 * angle - 0.405284735 * angle * angle;
-	}
-
-	return res;
+	return utils_fast_sin_parabola(angle);
 }
 
 float utils_fast_cos(float angle) {
@@ -244,15 +175,7 @@ float utils_fast_cos(float angle) {
 		angle -= 2.0 * M_PI;
 	}
 
-	float res = 0.0;
-
-	if (angle < 0.0) {
-		res = 1.27323954 * angle + 0.405284735 * angle * angle;
-	} else {
-		res = 1.27323954 * angle - 0.405284735 * angle * angle;
-	}
-
-	return res;
+	return utils_fast_sin_parabola(angle);
 }
 
 /**
@@ -281,11 +204,7 @@ void utils_fast_sincos(float angle, float *sin, float *cos) {
 	}
 
 	// compute sine
-	if (angle < 0.0) {
-		*sin = 1.27323954 * angle + 0.405284735 * angle * angle;
-	} else {
-		*sin = 1.27323954 * angle - 0.405284735 * angle * angle;
-	}
+	*sin = utils_fast_sin_parabola(angle);
 
 	// compute cosine: sin(x + PI/2) = cos(x)
 	angle += 0.5 * M_PI;
@@ -294,127 +213,97 @@ void utils_fast_sincos(float angle, float *sin, float *cos) {
 		angle -= 2.0 * M_PI;
 	}
 
-	if (angle < 0.0) {
-		*cos = 1.27323954 * angle + 0.405284735 * angle * angle;
-	} else {
-		*cos = 1.27323954 * angle - 0.405284735 * angle * angle;
-	}
+	*cos = utils_fast_sin_parabola(angle);
 }
 
-/**
- * Fast sine and cosine implementation.
- *
- * See http://lab.polygonal.de/?p=205
- *
- * @param angle
- * The angle in radians
- * WARNING: Don't use too large angles.
- *
- * @param sin
- * A pointer to store the sine value.
- *
- * @param cos
- * A pointer to store the cosine value.
- */
-void utils_fast_sincos_better(float angle, float *sin, float *cos) {
-	//always wrap input angle to -PI..PI
-	while (angle < -M_PI) {
-		angle += 2.0 * M_PI;
-	}
+// Out-of-line copies of the inline functions above, for code that runs
+// rarely and is built for size.
+#define UTILS_COLD __attribute__((optimize("Os")))
 
-	while (angle >  M_PI) {
-		angle -= 2.0 * M_PI;
-	}
-
-	//compute sine
-	if (angle < 0.0) {
-		*sin = 1.27323954 * angle + 0.405284735 * angle * angle;
-
-		if (*sin < 0.0) {
-			*sin = 0.225 * (*sin * -*sin - *sin) + *sin;
-		} else {
-			*sin = 0.225 * (*sin * *sin - *sin) + *sin;
-		}
-	} else {
-		*sin = 1.27323954 * angle - 0.405284735 * angle * angle;
-
-		if (*sin < 0.0) {
-			*sin = 0.225 * (*sin * -*sin - *sin) + *sin;
-		} else {
-			*sin = 0.225 * (*sin * *sin - *sin) + *sin;
-		}
-	}
-
-	// compute cosine: sin(x + PI/2) = cos(x)
-	angle += 0.5 * M_PI;
-	if (angle >  M_PI) {
-		angle -= 2.0 * M_PI;
-	}
-
-	if (angle < 0.0) {
-		*cos = 1.27323954 * angle + 0.405284735 * angle * angle;
-
-		if (*cos < 0.0) {
-			*cos = 0.225 * (*cos * -*cos - *cos) + *cos;
-		} else {
-			*cos = 0.225 * (*cos * *cos - *cos) + *cos;
-		}
-	} else {
-		*cos = 1.27323954 * angle - 0.405284735 * angle * angle;
-
-		if (*cos < 0.0) {
-			*cos = 0.225 * (*cos * -*cos - *cos) + *cos;
-		} else {
-			*cos = 0.225 * (*cos * *cos - *cos) + *cos;
-		}
-	}
+UTILS_COLD void utils_fast_sincos_call(float angle, float *sin, float *cos) {
+	utils_fast_sincos_better(angle, sin, cos);
 }
 
-/**
- * Calculate the values with the lowest magnitude.
- *
- * @param va
- * The first value.
- *
- * @param vb
- * The second value.
- *
- * @return
- * The value with the lowest magnitude.
- */
-float utils_min_abs(float va, float vb) {
-	float res;
-	if (fabsf(va) < fabsf(vb)) {
-		res = va;
-	} else {
-		res = vb;
-	}
-
-	return res;
+UTILS_COLD float utils_fast_atan2_call(float y, float x) {
+	return utils_fast_atan2(y, x);
 }
 
-/**
- * Calculate the values with the highest magnitude.
- *
- * @param va
- * The first value.
- *
- * @param vb
- * The second value.
- *
- * @return
- * The value with the highest magnitude.
- */
-float utils_max_abs(float va, float vb) {
-	float res;
-	if (fabsf(va) > fabsf(vb)) {
-		res = va;
-	} else {
-		res = vb;
+UTILS_COLD void utils_norm_angle_rad_call(float *angle) {
+	utils_norm_angle_rad(angle);
+}
+
+UTILS_COLD float utils_angle_difference_rad_call(float angle1, float angle2) {
+	return utils_angle_difference_rad(angle1, angle2);
+}
+
+UTILS_COLD bool utils_saturate_vector_2d_call(float *x, float *y, float max) {
+	return utils_saturate_vector_2d(x, y, max);
+}
+
+#if defined(__arm__)
+// Override newlib's sf_fmax.o/sf_fmin.o/sf_fpclassify.o with direct VFP
+// comparisons. (NaN, NaN) returns a instead of b (IEEE-754 leaves payload
+// unspecified), and signed zeros match newlib (returning b when a == b).
+float fmaxf(float a, float b) {
+	return (a > b || isnan(b)) ? a : b;
+}
+
+float fminf(float a, float b) {
+	return (a < b || isnan(b)) ? a : b;
+}
+
+// Override libm single-precision inverse trig before -lm on ARM firmware builds
+// to avoid POSIX errno wrappers and share one degree-15 odd Remez minimax core.
+UTILS_COLD float atan2f(float y, float x) {
+	if (isnan(x) || isnan(y)) {
+		return x + y;
 	}
 
-	return res;
+	float ax = fabsf(x);
+	float ay = fabsf(y);
+	bool swap = ax < ay;
+	float mn = swap ? ax : ay;
+	float mx = swap ? ay : ax;
+	float a = mn / mx;
+	float r;
+	if (isnan(a)) {
+		// 0/0 or Inf/Inf: only possible when ax == ay == 0 or both Inf
+		r = (mx == 0.0f) ? 0.0f : (float)M_PI_4;
+	} else {
+		float s = a * a;
+		float p = -0.333323916f + s * (0.199742141f + s * (-0.1404132779f
+				+ s * (0.09968473211f + s * (-0.06020313216f + s * (0.02473406503f
+				- 0.004822534797f * s)))));
+		r = a + (a * s) * p;
+	}
+
+	bool xneg = signbit(x);
+	if (swap) {
+		r = xneg ? ((float)M_PI_2 + r) : ((float)M_PI_2 - r);
+	} else if (xneg) {
+		r = (float)M_PI - r;
+	}
+
+	return copysignf(r, y);
 }
+
+UTILS_COLD float atanf(float x) {
+	return atan2f(x, 1.0f);
+}
+
+static float asin_acos_leg(float x) {
+	float ax = fabsf(x);
+	return (ax <= 1.0f) ? sqrtf((1.0f - ax) * (1.0f + ax)) : NAN;
+}
+
+UTILS_COLD float asinf(float x) {
+	return atan2f(x, asin_acos_leg(x));
+}
+
+UTILS_COLD float acosf(float x) {
+	return atan2f(asin_acos_leg(x), x);
+}
+#endif
 
 /**
  * Create string representation of the binary content of a byte
@@ -505,104 +394,25 @@ uint32_t utils_crc32c(uint8_t *data, uint32_t len) {
 	return ~crc;
 }
 
-// Yes, this is only the average...
-void utils_fft32_bin0(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-
-	for (int i = 0;i < 32;i++) {
-		*real += real_in[i];
+// HFI uses the DC term and the first two harmonics of 8, 16 or 32 samples.
+UTILS_COLD float utils_fft_bin(const volatile float *input, unsigned int n, unsigned int stride, float *imag) {
+	float re = 0.0f;
+	float im = 0.0f;
+	unsigned int k = 0;
+	for (unsigned int i = 0; i < n; i++) {
+		float x = input[i];
+		re += x * utils_tab_cos_32_1[k];
+		im -= x * utils_tab_sin_32_1[k];
+		k = (k + stride) & 31u;
 	}
-
-	*real /= 32.0;
-}
-
-void utils_fft32_bin1(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-	for (int i = 0;i < 32;i++) {
-		*real += real_in[i] * utils_tab_cos_32_1[i];
-		*imag -= real_in[i] * utils_tab_sin_32_1[i];
+	if (n) {
+		re /= (float)n;
+		im /= (float)n;
 	}
-	*real /= 32.0;
-	*imag /= 32.0;
-}
-
-void utils_fft32_bin2(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-	for (int i = 0;i < 32;i++) {
-		*real += real_in[i] * utils_tab_cos_32_2[i];
-		*imag -= real_in[i] * utils_tab_sin_32_2[i];
+	if (imag) {
+		*imag = im;
 	}
-	*real /= 32.0;
-	*imag /= 32.0;
-}
-
-void utils_fft16_bin0(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-
-	for (int i = 0;i < 16;i++) {
-		*real += real_in[i];
-	}
-
-	*real /= 16.0;
-}
-
-void utils_fft16_bin1(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-	for (int i = 0;i < 16;i++) {
-		*real += real_in[i] * utils_tab_cos_32_1[2 * i];
-		*imag -= real_in[i] * utils_tab_sin_32_1[2 * i];
-	}
-	*real /= 16.0;
-	*imag /= 16.0;
-}
-
-void utils_fft16_bin2(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-	for (int i = 0;i < 16;i++) {
-		*real += real_in[i] * utils_tab_cos_32_2[2 * i];
-		*imag -= real_in[i] * utils_tab_sin_32_2[2 * i];
-	}
-	*real /= 16.0;
-	*imag /= 16.0;
-}
-
-void utils_fft8_bin0(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-
-	for (int i = 0;i < 8;i++) {
-		*real += real_in[i];
-	}
-
-	*real /= 8.0;
-}
-
-void utils_fft8_bin1(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-	for (int i = 0;i < 8;i++) {
-		*real += real_in[i] * utils_tab_cos_32_1[4 * i];
-		*imag -= real_in[i] * utils_tab_sin_32_1[4 * i];
-	}
-	*real /= 8.0;
-	*imag /= 8.0;
-}
-
-void utils_fft8_bin2(float *real_in, float *real, float *imag) {
-	*real = 0.0;
-	*imag = 0.0;
-	for (int i = 0;i < 8;i++) {
-		*real += real_in[i] * utils_tab_cos_32_2[4 * i];
-		*imag -= real_in[i] * utils_tab_sin_32_2[4 * i];
-	}
-	*real /= 8.0;
-	*imag /= 8.0;
+	return re;
 }
 
 // A mapping of a samsung 30q cell for % remaining capacity vs. voltage from
@@ -635,26 +445,11 @@ uint16_t utils_median_filter_uint16_run(uint16_t *buffer,
 	return buffer_sorted[filter_len / 2];
 }
 
-const float utils_tab_sin_32_1[] = {
+// Quarter-wave-extended 32-point sine table so utils_tab_cos_32_1
+// (utils_tab_sin_32_1 + 8) indexes 0..31 without wrapping.
+const float utils_tab_sin_32_1[40] = {
 	0.000000, 0.195090, 0.382683, 0.555570, 0.707107, 0.831470, 0.923880, 0.980785,
 	1.000000, 0.980785, 0.923880, 0.831470, 0.707107, 0.555570, 0.382683, 0.195090,
 	0.000000, -0.195090, -0.382683, -0.555570, -0.707107, -0.831470, -0.923880, -0.980785,
-	-1.000000, -0.980785, -0.923880, -0.831470, -0.707107, -0.555570, -0.382683, -0.195090};
-
-const float utils_tab_sin_32_2[] = {
-	0.000000, 0.382683, 0.707107, 0.923880, 1.000000, 0.923880, 0.707107, 0.382683,
-	0.000000, -0.382683, -0.707107, -0.923880, -1.000000, -0.923880, -0.707107, -0.382683,
-	-0.000000, 0.382683, 0.707107, 0.923880, 1.000000, 0.923880, 0.707107, 0.382683,
-	0.000000, -0.382683, -0.707107, -0.923880, -1.000000, -0.923880, -0.707107, -0.382683};
-
-const float utils_tab_cos_32_1[] = {
-	1.000000, 0.980785, 0.923880, 0.831470, 0.707107, 0.555570, 0.382683, 0.195090,
-	0.000000, -0.195090, -0.382683, -0.555570, -0.707107, -0.831470, -0.923880, -0.980785,
 	-1.000000, -0.980785, -0.923880, -0.831470, -0.707107, -0.555570, -0.382683, -0.195090,
-	-0.000000, 0.195090, 0.382683, 0.555570, 0.707107, 0.831470, 0.923880, 0.980785};
-
-const float utils_tab_cos_32_2[] = {
-	1.000000, 0.923880, 0.707107, 0.382683, 0.000000, -0.382683, -0.707107, -0.923880,
-	-1.000000, -0.923880, -0.707107, -0.382683, -0.000000, 0.382683, 0.707107, 0.923880,
-	1.000000, 0.923880, 0.707107, 0.382683, 0.000000, -0.382683, -0.707107, -0.923880,
-	-1.000000, -0.923880, -0.707107, -0.382683, -0.000000, 0.382683, 0.707107, 0.923880};
+	0.000000, 0.195090, 0.382683, 0.555570, 0.707107, 0.831470, 0.923880, 0.980785};

@@ -30,13 +30,49 @@ extern "C" {
 /** LBM major version */
 #define LBM_MAJOR_VERSION 0u
 /** LBM minor version */
-#define LBM_MINOR_VERSION 41u
+#define LBM_MINOR_VERSION 42u
 /** LBM patch revision */
 #define LBM_PATCH_VERSION 0u
 
 #define LBM_VERSION_STRING STR(LBM_MAJOR_VERSION) "." STR(LBM_MINOR_VERSION) "." STR(LBM_PATCH_VERSION)
 
 /*! \page changelog Changelog
+
+Dec 18 2026: Version 0.42.0
+  - Bytecode: an optional bytecode VM (LBM_USE_BYTECODE). Bytecode is an
+    opaque immutable type made with (bytecode code consts [offset]), and
+    all bytecode is verified when it is created.
+  - lbmc: an offline compiler from LispBM to bytecode (utils/lbmc), with
+    a command line tool. Output is inline or split (.lisp + .lbc), and
+    compiled functions can be placed in the constant heap.
+  - bc-compile: on-device compilation of functions to bytecode
+    (LBM_USE_BC_COMPILER), and bc-lite-compile, a small on-device compiler
+    for a subset of LispBM (LBM_USE_BC_LITE).
+  - Fast path for fundamental operations in the evaluator.
+  - Reader speedup. Integer literals that do not fit an i are no longer
+    truncated.
+  - lbm_get_eval_state_requested function.
+  - Fixed bufget-i32 returning only 28 bits on 32-bit platforms.
+  - Fixed out of bounds access in bufget and bufset with negative indices.
+  - Fixed bufset-bits little-endian writing outside the field and
+    bufget-bits big-endian above 56 bits.
+  - Fixed the reader flags of a @const-start block being lost across a
+    dynamic load (first defun of the block ended up in RAM).
+  - Fixed crash when moving an empty lisp array to the constant heap, and
+    move-to-flash no longer copies already constant lists.
+  - Fixed image system silently failing on custom types and defrag mem.
+  - Fixed flatten of 0 byte bytearrays and unflatten not checking its
+    array allocation.
+  - Fixed tokenizer leaking a merror as a symbol when allocating an f64
+    failed.
+  - Fixes to trap in spawn-trap contexts, spawn-trap exit messages when
+    a context kills itself, and spawn reading past its arguments.
+  - Fixes to environments in recv (non-matching patterns) and match
+    (failing guards).
+  - Fixes in strmatch (read past end of string), bufcpy (overlapping
+    source and destination), lbm_print_value (string termination),
+    lbm_list_append (nil), rs-encode/rs-decode (writable array required)
+    and dm-alloc (size 0).
 
 Oct 16 2026: Version 0.41.0
   - Arithmetic now computes the maximum type to promote to before performing the

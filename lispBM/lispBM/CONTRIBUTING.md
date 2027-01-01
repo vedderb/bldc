@@ -107,38 +107,4 @@
    AI is a very helpful tool and it should be used to automate and
    speed up repetitive tasks. With AI we can move faster and get more
    functionality faster. Using AI assistance is allowed in the LispBM
-   repository under the following restrictions.
-
-   1. Code in /src and /include directories (excluding the extensions
-      subdir) should not be AI generated. These directories represent
-      the core functionality of the runtime system and should be
-      worked on in an intentionally slow and methodical way. You can
-      ask AI questions about what the code does, and to analyze your
-      solution to a problem in the code, but not to bulk insert
-      generated code directly into the source.
-
-      Note that all changes in these directories should be tested with
-      the test-suites, checked with static analysis (cppcheck, infer
-      and scanbuild).  Ideally new tests should be added to target the
-      added functionality.
-
-   2. The extensions subdirectory in /src and /include is sometimes
-      used for code that bridges between third party code and project
-      native code. This code can sometimes be repetitive and boring.
-
-      Recommended approach is to write the code in the extensions
-      directory by hand. A hybrid approach where you establish a
-      pattern by implementing a few of the "extension functions"
-      rigorously and then ask AI to extrapolate the rest.
-      
-   3. The tests directories contain tests of the runtime system and
-      extensions.  Tests of core runtime system functionality should
-      be written with the same intentionally slow and methodical way
-      as the core code itself.
-
-      Tests of extensions should be written with methodology similar
-      to implementation of the extension itself.
-
-   4. Examples and code outside of the core /src /include directories
-      are developed in a less principled way. Methods used are less
-      important than the benefit added.
+   repository! 

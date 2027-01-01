@@ -28,7 +28,11 @@
 #include "comm_can.h"
 #include "lispif.h"
 #include "lispbm.h"
+#include "lbm_bc_format.h"
+#include "eval_bc.h"
+#include "extensions/lbm_dyn_lib.h"
 #include "utils.h"
+#include "foc_raw.h" // Types of the raw drive in vesc_c_if.h
 #include "c_libs/vesc_c_if.h"
 #include "worker.h"
 #include "app.h"
@@ -54,11 +58,12 @@ void packet_reset(PACKET_STATE_t *state);
 void packet_process_byte(uint8_t rx_data, PACKET_STATE_t *state);
 void packet_send_packet(unsigned char *data, unsigned int len, PACKET_STATE_t *state);
 
-typedef struct {
+typedef struct lib_thd_info {
+	struct lib_thd_info *next;
+	thread_t *tp;
 	const char *name;
-	void *arg;
 	void (*func)(void*);
-	void *w_mem;
+	void *arg;
 } lib_thd_info;
 
 #define LIB_NUM_MAX		10
@@ -71,8 +76,39 @@ __attribute__((section(".libif"))) static volatile union {
 	char pad[2048];
 } cif;
 
-static thread_t* lib_running_threads[20];
-static size_t lib_running_threads_cnt = 0;
+static lib_thd_info *lib_threads = NULL;
+
+static bool can_reap(const thread_t *tp) {
+#if CH_CFG_USE_DYNAMIC == TRUE
+	// The terminal's "threads" command can still hold a registry reference.
+	return tp->p_state == CH_STATE_FINAL && tp->p_refs == 1;
+#else
+	return tp->p_state == CH_STATE_FINAL;
+#endif
+}
+
+void lispif_reap_lib_threads(void) {
+	while (__atomic_load_n(&lib_threads, __ATOMIC_RELAXED)) {
+		chSysLock();
+		lib_thd_info **link = &lib_threads;
+		while (*link && !can_reap((*link)->tp)) {
+			link = &(*link)->next;
+		}
+		lib_thd_info *t = *link;
+		if (!t) {
+			chSysUnlock();
+			return;
+		}
+		__atomic_store_n(link, t->next, __ATOMIC_RELAXED);
+#if CH_CFG_USE_REGISTRY == TRUE
+		REG_REMOVE(t->tp);
+#endif
+		chSysUnlock();
+
+		// lbm_free takes a mutex. The list can change while we free t.
+		lbm_free(t);
+	}
+}
 
 static void lib_sleep_ms(uint32_t ms) {
 	chThdSleepMilliseconds(ms);
@@ -88,12 +124,15 @@ static float lib_system_time(void) {
 
 static THD_FUNCTION(lib_thd, arg) {
 	lib_thd_info *t = (lib_thd_info*)arg;
+#if CH_CFG_USE_REGISTRY == TRUE
+	// Keep tp in the registry until reap so REG_REMOVE() patches any
+	// chRegNextThread() walker's p_newer before memory is freed.
+	chSysLock();
+	chThdGetSelfX()->p_flags |= CH_FLAG_MODE_MASK;
+	chSysUnlock();
+#endif
 	chRegSetThreadName(t->name);
 	t->func(t->arg);
-
-	// TODO: Lock system here?
-	lbm_free(t->w_mem);
-	lbm_free(t);
 }
 
 lib_thread lispif_spawn(void (*func)(void*), size_t stack_size, const char *name, void *arg) {
@@ -102,47 +141,67 @@ lib_thread lispif_spawn(void (*func)(void*), size_t stack_size, const char *name
 		return 0;
 	}
 
-	void *mem = lbm_malloc_reserve(stack_size);
-
-	if (mem) {
-		lib_thd_info *info = lbm_malloc_reserve(sizeof(lib_thd_info));
-
-		if (info) {
-			info->arg = arg;
-			info->func = func;
-			info->name = name;
-			info->w_mem = mem;
-
-			thread_t *thd = chThdCreateStatic(mem, stack_size, NORMALPRIO, lib_thd, info);
-
-			if (lib_running_threads_cnt < (sizeof(lib_running_threads) / sizeof(lib_running_threads[0]))) {
-				lib_running_threads[lib_running_threads_cnt++] = thd;
-			}
-
-			return (lib_thread)thd;
-		}
+	// The allocation is already word-aligned, so at most one word of padding is needed.
+	const size_t extra = sizeof(lib_thd_info) + MEM_ALIGN_SIZE - _Alignof(lib_thd_info);
+	size_t usable_size = MEM_ALIGN_PREV(stack_size);
+	if (usable_size < THD_WORKING_AREA_SIZE(0) || usable_size > SIZE_MAX - extra) {
+		return 0;
 	}
 
-	return 0;
+	lispif_reap_lib_threads();
+
+	lib_thd_info *info = lbm_malloc_reserve(usable_size + extra);
+	if (!info) {
+		return 0;
+	}
+
+	void *wsp = (void *)MEM_ALIGN_NEXT(info + 1);
+	info->name = name;
+	info->arg = arg;
+	info->func = func;
+	info->tp = chThdCreateStatic(wsp, usable_size, NORMALPRIO, lib_thd, info);
+
+	chSysLock();
+	info->next = lib_threads;
+	__atomic_store_n(&lib_threads, info, __ATOMIC_RELAXED);
+	chSysUnlock();
+
+	return info;
 }
 
 static void lib_request_terminate(lib_thread thd) {
-	chThdTerminate((thread_t*)thd);
-
 	int timeout = 2000;
-	while (!chThdTerminatedX((thread_t*)thd)) {
-		chThdSleepMilliseconds(1);
-		timeout--;
+	for (;;) {
+		// The event thread can reap the target while we sleep.
+		chSysLock();
+		thread_t *tp = NULL;
+		for (lib_thd_info *t = lib_threads; t; t = t->next) {
+			if (t == thd) {
+				tp = t->tp;
+				tp->p_flags |= CH_FLAG_TERMINATE;
+				break;
+			}
+		}
+		if (!tp || tp == chThdGetSelfX()) {
+			chSysUnlock();
+			return;
+		}
+		bool done = can_reap(tp);
+		chSysUnlock();
 
-		// Not terminating, reset using wdt to not start lbm after reboot.
-		if (timeout == 0) {
+		if (done) {
+			lispif_reap_lib_threads();
+			return;
+		}
+		chThdSleepMilliseconds(1);
+		if (--timeout == 0) {
+			// Not terminating, reset using wdt to not start lbm after reboot.
 			commands_printf_lisp("Not terminating, crashing...");
 			chThdSleepMilliseconds(20);
 			chSysLock();
 			for (;;) {__NOP();}
 		}
 	}
-
 }
 
 static bool lib_should_terminate(void) {
@@ -221,6 +280,13 @@ static bool get_gpio(VESC_PIN io, stm32_gpio_t **port, uint32_t *pin, bool *is_a
 		res = true;
 #endif
 		break;
+	case VESC_PIN_ADC3:
+#ifdef HW_ADC_EXT3_GPIO
+		*port = HW_ADC_EXT3_GPIO; *pin = HW_ADC_EXT3_PIN;
+		*is_analog = true;
+		res = true;
+#endif
+		break;
 	case VESC_PIN_HALL4:
 #ifdef HW_HALL_ENC_GPIO4
 		*port = HW_HALL_ENC_GPIO4; *pin = HW_HALL_ENC_PIN4;
@@ -256,6 +322,21 @@ static bool get_gpio(VESC_PIN io, stm32_gpio_t **port, uint32_t *pin, bool *is_a
 		*port = PIN_HW_2_GPIO; *pin = PIN_HW_2;
 		res = true;
 #endif
+		break;
+	case VESC_PIN_NRF_SWDIO:
+#ifdef NRF5x_SWDIO_GPIO
+		*port = NRF5x_SWDIO_GPIO; *pin = NRF5x_SWDIO_PIN;
+		res = true;
+#endif
+		break;
+	case VESC_PIN_NRF_SWCLK:
+#ifdef NRF5x_SWCLK_GPIO
+		*port = NRF5x_SWCLK_GPIO; *pin = NRF5x_SWCLK_PIN;
+		res = true;
+#endif
+		break;
+	case VESC_PIN_ENC_SIN:
+	case VESC_PIN_ENC_COS:
 		break;
 	}
 
@@ -363,9 +444,19 @@ static float lib_io_read_analog(VESC_PIN pin_vesc) {
 		res = ADC_VOLTS(ADC_IND_EXT);
 	} else if (pin_vesc == VESC_PIN_ADC2) {
 		res = ADC_VOLTS(ADC_IND_EXT2);
+	} else if (pin_vesc == VESC_PIN_ADC3) {
+		res = ADC_VOLTS(ADC_IND_EXT3);
+	} else if (pin_vesc == VESC_PIN_ENC_SIN) {
+		res = ENCODER_SIN_VOLTS;
+	} else if (pin_vesc == VESC_PIN_ENC_COS) {
+		res = ENCODER_COS_VOLTS;
 	}
 
 	return res;
+}
+
+static float lib_mc_get_input_voltage(void) {
+	return GET_INPUT_VOLTAGE();
 }
 
 static bool lib_io_get_st_pin(VESC_PIN vesc_pin, void **gpio, uint32_t *pin) {
@@ -417,6 +508,11 @@ static void wait_uart_tx_task(void *arg) {
 }
 
 static bool lib_uart_write(const uint8_t *data, uint32_t size) {
+	// sdWrite copies one byte before checking the count, so a zero count wraps around
+	if (size == 0) {
+		return true;
+	}
+
 	if (uart_cfg.cr3 & USART_CR3_HDSEL) {
 		HW_UART_DEV.usart->CR1 &= ~USART_CR1_RE;
 		sdWrite(&HW_UART_DEV, data, size);
@@ -451,8 +547,6 @@ static float lib_get_cfg_float(CFG_PARAM p) {
 		case CFG_PARAM_l_min_erpm: res = mcconf->l_min_erpm; break;
 		case CFG_PARAM_l_max_erpm: res = mcconf->l_max_erpm; break;
 		case CFG_PARAM_l_erpm_start: res = mcconf->l_erpm_start; break;
-		case CFG_PARAM_l_max_erpm_fbrake: res = mcconf->l_max_erpm_fbrake; break;
-		case CFG_PARAM_l_max_erpm_fbrake_cc: res = mcconf->l_max_erpm_fbrake_cc; break;
 		case CFG_PARAM_l_min_vin: res = mcconf->l_min_vin; break;
 		case CFG_PARAM_l_max_vin: res = mcconf->l_max_vin; break;
 		case CFG_PARAM_l_battery_cut_start: res = mcconf->l_battery_cut_start; break;
@@ -538,8 +632,6 @@ static bool lib_set_cfg_float(CFG_PARAM p, float value) {
 		case CFG_PARAM_l_min_erpm: mcconf->l_min_erpm = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_max_erpm: mcconf->l_max_erpm = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_erpm_start: mcconf->l_erpm_start = value; changed_mc = 1; res = true; break;
-		case CFG_PARAM_l_max_erpm_fbrake: mcconf->l_max_erpm_fbrake = value; changed_mc = 1; res = true; break;
-		case CFG_PARAM_l_max_erpm_fbrake_cc: mcconf->l_max_erpm_fbrake_cc = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_min_vin: mcconf->l_min_vin = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_max_vin: mcconf->l_max_vin = value; changed_mc = 1; res = true; break;
 		case CFG_PARAM_l_battery_cut_start: mcconf->l_battery_cut_start = value; changed_mc = 1; res = true; break;
@@ -652,7 +744,9 @@ static bool lib_eval_is_paused(void) {
 
 static lib_mutex lib_mutex_create(void) {
 	mutex_t *m = lbm_malloc_reserve(sizeof(mutex_t));
-	chMtxObjectInit(m);
+	if (m) {
+		chMtxObjectInit(m);
+	}
 	return (lib_mutex)m;
 }
 
@@ -666,7 +760,9 @@ static void lib_mutex_unlock(lib_mutex m) {
 
 static lib_semaphore lib_sem_create(void) {
 	semaphore_t *s = lbm_malloc_reserve(sizeof(semaphore_t));
-	chSemObjectInit(s, 0);
+	if (s) {
+		chSemObjectInit(s, 0);
+	}
 	return (lib_semaphore)s;
 }
 
@@ -1090,6 +1186,35 @@ lbm_value ext_load_native_lib(lbm_value *args, lbm_uint argn) {
 		// 7.00
 		cif.cif.foc_set_fw_override = mcpwm_foc_set_fw_override;
 
+#ifdef LBM_USE_BYTECODE
+		cif.cif.lbm_bc_format = LBM_BC_FORMAT_VERSION;
+		cif.cif.lbm_bc_create = lbm_bc_create;
+#endif
+		cif.cif.lbm_global_env_lookup = lbm_global_env_lookup;
+		cif.cif.lbm_create_lisp_array = lbm_heap_allocate_lisp_array;
+		cif.cif.lbm_get_name_by_symbol = lbm_get_name_by_symbol;
+		cif.cif.lbm_dyn_lib_find = lbm_dyn_lib_find;
+
+		// 8.00
+		cif.cif.foc_set_id_override = mcpwm_foc_set_id_override;
+		cif.cif.foc_get_id_raw = mcpwm_foc_get_id;
+		cif.cif.foc_get_iq_raw = mcpwm_foc_get_iq;
+		cif.cif.foc_update_openloop_phase = mc_interface_update_openloop_phase;
+		cif.cif.mc_isr_motor = mcpwm_foc_isr_motor;
+		cif.cif.foc_get_vd_raw = mcpwm_foc_get_vd_raw;
+		cif.cif.foc_get_vq_raw = mcpwm_foc_get_vq_raw;
+		cif.cif.foc_raw_info = foc_raw_info;
+		cif.cif.foc_raw_start = foc_raw_start;
+		cif.cif.foc_raw_set = foc_raw_set;
+		cif.cif.foc_raw_state = foc_raw_state;
+		cif.cif.foc_raw_stop = foc_raw_stop;
+		cif.cif.mc_get_phase_currents = mc_interface_get_phase_currents;
+		cif.cif.mc_get_phase_voltages = mc_interface_get_phase_voltages;
+		cif.cif.foc_get_phase = mcpwm_foc_get_phase;
+		cif.cif.mc_get_state = mc_interface_get_state;
+		cif.cif.set_command_handler = commands_set_command_handler;
+		cif.cif.mc_get_input_voltage = lib_mc_get_input_voltage;
+
 		lib_init_done = true;
 	}
 
@@ -1164,13 +1289,14 @@ void lispif_stop_lib(void) {
 		}
 	}
 
-	for (size_t i = 0;i < lib_running_threads_cnt;i++) {
-		if (!chThdTerminatedX(lib_running_threads[i])) {
-			lib_request_terminate(lib_running_threads[i]);
+	for (;;) {
+		// Only pass the handle. lib_request_terminate looks it up under the lock.
+		lib_thd_info *t = __atomic_load_n(&lib_threads, __ATOMIC_RELAXED);
+		if (!t) {
+			return;
 		}
+		lib_request_terminate(t);
 	}
-
-	lib_running_threads_cnt = 0;
 }
 
 float lispif_get_ppm(void) {

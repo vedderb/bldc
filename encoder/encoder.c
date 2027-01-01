@@ -32,6 +32,7 @@
 #include "mc_interface.h"
 #include "mempools.h"
 #include "terminal.h"
+#include "timer.h"
 #include "app.h"
 
 #include <math.h>
@@ -46,7 +47,8 @@ typedef enum {
 } routine_rate_t;
 
 volatile routine_rate_t m_routine_rate = routine_rate_1k;
-static encoder_type_t m_encoder_type_now = ENCODER_TYPE_NONE;
+// Not static so that encoder_is_configured can be inlined
+FOC_CCMRAM encoder_type_t m_encoder_type_now;
 static float m_enc_custom_pos = 0.0;
 
 static THD_WORKING_AREA(routine_thread_wa, 256);
@@ -62,6 +64,27 @@ static void timer_start(routine_rate_t rate);
 static float (*m_enc_custom_read_deg)(void) = NULL;
 static bool (*m_enc_custom_fault)(void) = NULL;
 static char* (*m_enc_custom_print_info)(void) = NULL;
+
+static void sincos_update_config(volatile mc_configuration *conf) {
+	ENCSINCOS_config_t *cfg = &encoder_cfg_sincos;
+	const float filter_constant = conf->m_encoder_sincos_filter_constant;
+	float sph, cph;
+	sincosf(DEG2RAD_f(conf->m_encoder_sincos_phase_correction), &sph, &cph);
+
+	const float s_gain = 1.0f / conf->m_encoder_sin_amp;
+	const float c_gain = 1.0f / conf->m_encoder_cos_amp;
+	cfg->s_adc_gain = (s_gain * (float)(V_REG / 4096.0)) * filter_constant;
+	cfg->c_adc_gain = (c_gain * (float)(V_REG / 4096.0)) * filter_constant;
+	cfg->s_ofs_gain = (conf->m_encoder_sin_offset * s_gain) * filter_constant;
+	cfg->c_ofs_gain = (conf->m_encoder_cos_offset * c_gain) * filter_constant;
+	cfg->one_minus_fc = 1.0f - filter_constant;
+	cfg->cph_inv = 1.0 / cph;
+	cfg->tph = sph / cph;
+	const float lag_div = filter_constant * conf->foc_encoder_ratio;
+	const float delay_comp = lag_div != 0.0f ?
+			(1.0f - filter_constant) / lag_div * (conf->foc_encoder_inverted ? -1.0f : 1.0f) : 0.0f;
+	cfg->delay_comp_tick = delay_comp * (float)(180.0 / (M_PI * TIMER_HZ));
+}
 
 bool encoder_init(volatile mc_configuration *conf) {
 	bool res = false;
@@ -203,14 +226,7 @@ bool encoder_init(volatile mc_configuration *conf) {
 	case SENSOR_PORT_MODE_SINCOS: {
 		SENSOR_PORT_5V();
 
-		encoder_cfg_sincos.s_gain = 1.0 / conf->m_encoder_sin_amp;
-		encoder_cfg_sincos.s_offset = conf->m_encoder_sin_offset;
-		encoder_cfg_sincos.c_gain = 1.0 /conf->m_encoder_cos_amp;
-		encoder_cfg_sincos.c_offset =  conf->m_encoder_cos_offset;
-		encoder_cfg_sincos.filter_constant = conf->m_encoder_sincos_filter_constant;
-		encoder_cfg_sincos.ratio = conf->foc_encoder_ratio;
-		encoder_cfg_sincos.delay_comp_sign = conf->foc_encoder_inverted ? -1.0 : 1.0;
-		sincosf(DEG2RAD_f(conf->m_encoder_sincos_phase_correction), &encoder_cfg_sincos.sph, &encoder_cfg_sincos.cph);
+		sincos_update_config(conf);
 
 		if (!enc_sincos_init(&encoder_cfg_sincos)) {
 			m_encoder_type_now = ENCODER_TYPE_NONE;
@@ -368,14 +384,7 @@ bool encoder_init(volatile mc_configuration *conf) {
 void encoder_update_config(volatile mc_configuration *conf) {
 	switch (conf->m_sensor_port_mode) {
 	case SENSOR_PORT_MODE_SINCOS: {
-		encoder_cfg_sincos.s_gain = 1.0 / conf->m_encoder_sin_amp;
-		encoder_cfg_sincos.s_offset = conf->m_encoder_sin_offset;
-		encoder_cfg_sincos.c_gain = 1.0 /conf->m_encoder_cos_amp;
-		encoder_cfg_sincos.c_offset =  conf->m_encoder_cos_offset;
-		encoder_cfg_sincos.filter_constant = conf->m_encoder_sincos_filter_constant;
-		encoder_cfg_sincos.ratio = conf->foc_encoder_ratio;
-		encoder_cfg_sincos.delay_comp_sign = conf->foc_encoder_inverted ? -1.0 : 1.0;
-		sincosf(DEG2RAD_f(conf->m_encoder_sincos_phase_correction), &encoder_cfg_sincos.sph, &encoder_cfg_sincos.cph);
+		sincos_update_config(conf);
 	} break;
 
 	case SENSOR_PORT_MODE_ABI:
@@ -403,6 +412,11 @@ void encoder_update_config(volatile mc_configuration *conf) {
 
 	case SENSOR_PORT_MODE_AMT22: {
 		spi_bb_init(&(encoder_cfg_amt22.sw_spi));
+		break;
+	}
+
+	case SENSOR_PORT_MODE_BISSC: {
+		encoder_cfg_bissc.enc_res = conf->m_encoder_counts;
 		break;
 	}
 
@@ -584,10 +598,6 @@ void encoder_set_deg(float deg) {
 	}
 }
 
-encoder_type_t encoder_is_configured(void) {
-	return m_encoder_type_now;
-}
-
 bool encoder_index_found(void) {
 	if (m_encoder_type_now == ENCODER_TYPE_ABI) {
 		return encoder_cfg_ABI.state.index_found;
@@ -636,7 +646,10 @@ float encoder_get_error_rate(void) {
 		res = encoder_cfg_as504x.state.spi_error_rate;
 		break;
 	case ENCODER_TYPE_MT6816:
-		res = encoder_cfg_mt6816.state.encoder_no_magnet_error_rate;
+		res = encoder_cfg_mt6816.state.spi_error_rate;
+		if (encoder_cfg_mt6816.state.encoder_no_magnet_error_rate > res) {
+			res = encoder_cfg_mt6816.state.encoder_no_magnet_error_rate;
+		}
 		break;
 	case ENCODER_TYPE_MT6835:
 		res = encoder_cfg_mt6835.state.spi_error_rate;
@@ -692,6 +705,24 @@ void encoder_check_faults(volatile mc_configuration *m_conf, bool is_second_moto
 			mcpwm_foc_is_using_encoder();
 
 	if (is_foc_encoder) {
+#ifndef HW_SPI_DEV
+		// This hardware has no SPI for these encoders, so encoder_init did not start them and
+		// there is no angle.
+		switch (m_conf->m_sensor_port_mode) {
+		case SENSOR_PORT_MODE_MT6816_SPI_HW:
+		case SENSOR_PORT_MODE_MT6835_SPI_HW:
+		case SENSOR_PORT_MODE_TLE5012_SSC_HW:
+		case SENSOR_PORT_MODE_AS5x47U_SPI:
+		case SENSOR_PORT_MODE_BISSC:
+		case SENSOR_PORT_MODE_MA782:
+			mc_interface_fault_stop(FAULT_CODE_ENCODER_SPI, is_second_motor, false);
+			break;
+
+		default:
+			break;
+		}
+#endif
+
 		switch (m_conf->m_sensor_port_mode) {
 		case SENSOR_PORT_MODE_AS5047_SPI:
 			if (encoder_cfg_as504x.state.spi_error_rate > 0.05) {
@@ -713,6 +744,9 @@ void encoder_check_faults(volatile mc_configuration *m_conf, bool is_second_moto
 			break;
 
 		case SENSOR_PORT_MODE_MT6816_SPI_HW:
+			if (encoder_cfg_mt6816.state.spi_error_rate > 0.05) {
+				mc_interface_fault_stop(FAULT_CODE_ENCODER_SPI, is_second_motor, false);
+			}
 			if (encoder_cfg_mt6816.state.encoder_no_magnet_error_rate > 0.05) {
 				mc_interface_fault_stop(FAULT_CODE_ENCODER_NO_MAGNET, is_second_motor, false);
 			}
@@ -818,28 +852,41 @@ void encoder_check_faults(volatile mc_configuration *m_conf, bool is_second_moto
 			float current_rpm = mc_interface_get_rpm();
 			float ol_erpm = m_conf->foc_openloop_rpm;
 			float stable_observer_threshold = ol_erpm * 1.1f;
-			static systime_t fault_start_time = 0;
+			static systime_t fault_start_times[2] = {0};
+			systime_t *fault_start_time = &fault_start_times[is_second_motor];
 			if (fabsf(current_rpm) > stable_observer_threshold) {
 				float obs = mcpwm_foc_get_phase_observer();
 				float enc = mcpwm_foc_get_phase_encoder();
 				float gap = fabsf(utils_angle_difference(obs, enc));
 				if (gap > 15.0f) {
-					if (fault_start_time == 0){
-						fault_start_time = chVTGetSystemTime();
+					if (*fault_start_time == 0){
+						*fault_start_time = chVTGetSystemTime();
 					}
-					uint32_t elapsed_ms = ST2MS(chVTTimeElapsedSinceX(fault_start_time));
+					uint32_t elapsed_ms = ST2MS(chVTTimeElapsedSinceX(*fault_start_time));
 					if (elapsed_ms > 500) {
-						fault_start_time = 0;
+						*fault_start_time = 0;
 						mc_interface_fault_stop(FAULT_CODE_ENCODER_SLIP, is_second_motor, false);
 					}
 				} else {
-					fault_start_time = 0;
+					*fault_start_time = 0;
 				}
 			} else {
-				fault_start_time = 0;
+				*fault_start_time = 0;
 			}
 		}
 	}
+}
+
+static __attribute__((noinline)) void print_resolver_err(const char *label, const char *detail,
+		uint32_t cnt, float rate, float peak) {
+	if (detail) {
+		commands_printf("%s (%s%c error): errors: %d, error rate: %.3f %%",
+				label, detail, 0xB0, cnt, (double)(rate * 100.0f));
+	} else {
+		commands_printf("%s: errors: %d, error rate: %.3f %%",
+				label, cnt, (double)(rate * 100.0f));
+	}
+	commands_printf("%s peak error rate: %.3f %%", label, (double)(peak * 100.0f));
 }
 
 static void terminal_encoder(int argc, const char **argv) {
@@ -874,6 +921,10 @@ static void terminal_encoder(int argc, const char **argv) {
 		break;
 
 	case SENSOR_PORT_MODE_MT6816_SPI_HW:
+		commands_printf("SPI encoder value: %d, errors: %d, error rate: %.3f %%",
+				encoder_cfg_mt6816.state.spi_val,
+				encoder_cfg_mt6816.state.spi_error_cnt,
+				(double)(encoder_cfg_mt6816.state.spi_error_rate * 100.0));
 		commands_printf("Low flux error (no magnet): errors: %d, error rate: %.3f %%",
 				encoder_cfg_mt6816.state.encoder_no_magnet_error_cnt,
 				(double)(encoder_cfg_mt6816.state.encoder_no_magnet_error_rate * 100.0));
@@ -927,31 +978,26 @@ static void terminal_encoder(int argc, const char **argv) {
 				(double)(encoder_cfg_ad2s1205.state.spi_error_rate * 100.0));
 		commands_printf("SPI encoder peak error rate: %.3f %%",
 					(double)encoder_cfg_ad2s1205.state.resolver_SPI_peak_error_rate * (double)100.0);
-		commands_printf("Resolver Loss Of Tracking (>5%c error): errors: %d, error rate: %.3f %%", 0xB0,
+		print_resolver_err("Resolver Loss Of Tracking", ">5",
 				encoder_cfg_ad2s1205.state.resolver_loss_of_tracking_error_cnt,
-				(double)(encoder_cfg_ad2s1205.state.resolver_loss_of_tracking_error_rate * 100.0));
-		commands_printf("Resolver Loss Of Tracking peak error rate: %.3f %%",
-				(double)encoder_cfg_ad2s1205.state.resolver_LOT_peak_error_rate * (double)100.0);
-		commands_printf("Resolver Degradation Of Signal (>33%c error): errors: %d, error rate: %.3f %%", 0xB0,
+				encoder_cfg_ad2s1205.state.resolver_loss_of_tracking_error_rate,
+				encoder_cfg_ad2s1205.state.resolver_LOT_peak_error_rate);
+		print_resolver_err("Resolver Degradation Of Signal", ">33",
 				encoder_cfg_ad2s1205.state.resolver_degradation_of_signal_error_cnt,
-				(double)(encoder_cfg_ad2s1205.state.resolver_degradation_of_signal_error_rate * 100.0));
-		commands_printf("Resolver Degradation Of Signal peak error rate: %.3f %%",
-				(double)encoder_cfg_ad2s1205.state.resolver_DOS_peak_error_rate * (double)100.0);
-		commands_printf("Resolver Loss Of Signal (>57%c error): errors: %d, error rate: %.3f %%", 0xB0,
+				encoder_cfg_ad2s1205.state.resolver_degradation_of_signal_error_rate,
+				encoder_cfg_ad2s1205.state.resolver_DOS_peak_error_rate);
+		print_resolver_err("Resolver Loss Of Signal", ">57",
 				encoder_cfg_ad2s1205.state.resolver_loss_of_signal_error_cnt,
-				(double)(encoder_cfg_ad2s1205.state.resolver_loss_of_signal_error_rate * 100.0));
-		commands_printf("Resolver Loss Of Signal peak error rate: %.3f %%",
-				(double)encoder_cfg_ad2s1205.state.resolver_LOS_peak_error_rate * (double)100.0);
-		commands_printf("Resolver SPI empty packet: errors: %d, error rate: %.3f %%",
+				encoder_cfg_ad2s1205.state.resolver_loss_of_signal_error_rate,
+				encoder_cfg_ad2s1205.state.resolver_LOS_peak_error_rate);
+		print_resolver_err("Resolver SPI empty packet", NULL,
 				encoder_cfg_ad2s1205.state.resolver_void_packet_cnt,
-				(double)encoder_cfg_ad2s1205.state.resolver_void_packet_error_rate * (double)100.0);
-		commands_printf("Resolver SPI empty packet peak error rate: %.3f %%",
-				(double)encoder_cfg_ad2s1205.state.resolver_VOIDspi_peak_error_rate * (double)100.0);
-		commands_printf("Resolver angle velocity readings: errors: %d, error rate: %.3f %%",
+				encoder_cfg_ad2s1205.state.resolver_void_packet_error_rate,
+				encoder_cfg_ad2s1205.state.resolver_VOIDspi_peak_error_rate);
+		print_resolver_err("Resolver angle velocity readings", NULL,
 				encoder_cfg_ad2s1205.state.resolver_vel_packet_cnt,
-				(double)encoder_cfg_ad2s1205.state.resolver_vel_packet_error_rate * (double)100.0);
-		commands_printf("Resolver angle velocity readings peak error rate: %.3f %%",
-				(double)encoder_cfg_ad2s1205.state.resolver_VELread_peak_error_rate * (double)100.0);
+				encoder_cfg_ad2s1205.state.resolver_vel_packet_error_rate,
+				encoder_cfg_ad2s1205.state.resolver_VELread_peak_error_rate);
 		commands_printf("\n");
 
 		break;
@@ -1015,7 +1061,7 @@ static void terminal_encoder(int argc, const char **argv) {
 
 	case SENSOR_PORT_MODE_CUSTOM_ENCODER:
 		if (m_enc_custom_print_info) {
-			commands_printf("%s", m_enc_custom_print_info);
+			commands_printf("%s", m_enc_custom_print_info());
 		}
 		break;
 
@@ -1038,8 +1084,14 @@ static void terminal_encoder(int argc, const char **argv) {
 
 static void terminal_encoder_clear_errors(int argc, const char **argv) {
 	(void)argc; (void)argv;
-	encoder_reset_errors();
-	commands_printf("Done!\n");
+
+	if (m_encoder_type_now == ENCODER_TYPE_TS5700N8501 ||
+			m_encoder_type_now == ENCODER_TYPE_AD2S1205_SPI) {
+		encoder_reset_errors();
+		commands_printf("Done!\n");
+	} else {
+		commands_printf("Only the TS5700N8501 and the AD2S1205 have errors that can be cleared.\n");
+	}
 }
 
 static void terminal_encoder_clear_multiturn(int argc, const char **argv) {

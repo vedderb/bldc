@@ -31,21 +31,18 @@
 #include "stm32f4xx_conf.h"
 #include "lbm_prof.h"
 #include "utils.h"
-
-#define LBM_MEMORY_SIZE_28K LBM_MEMORY_SIZE_64BYTES_TIMES_X(448)
-#define LBM_MEMORY_BITMAP_SIZE_28K LBM_MEMORY_BITMAP_SIZE(448)
+#include "timeout.h"
 
 #ifndef EXTENSION_STORAGE_SIZE
 #define EXTENSION_STORAGE_SIZE		332
 #endif
 
-#ifndef ADC_SAMPLE_MAX_LEN
-#define ADC_SAMPLE_MAX_LEN			1000 // 20 byte per sample
-#endif
-
-#define HEAP_SIZE					(((1024 * 24 + (1000 - ADC_SAMPLE_MAX_LEN) * 20) - (EXTENSION_STORAGE_SIZE * sizeof(lbm_extension_t))) / sizeof(lbm_cons_t))
-#define LISP_MEM_SIZE				LBM_MEMORY_SIZE_28K
-#define LISP_MEM_BITMAP_SIZE		LBM_MEMORY_BITMAP_SIZE_28K
+// The heap and the extensions are in the core coupled RAM (.ram4), with the state of the motors
+// and some thread stacks. The memory is in the main RAM, as the DMA of native libs reaches only that.
+#define HEAP_SIZE					(((1024 * 24 - 128) - (EXTENSION_STORAGE_SIZE * sizeof(lbm_extension_t))) / sizeof(lbm_cons_t))
+#define LISP_MEM_BLOCKS				662 // Of 64 bytes
+#define LISP_MEM_SIZE				LBM_MEMORY_SIZE_64BYTES_TIMES_X(LISP_MEM_BLOCKS)
+#define LISP_MEM_BITMAP_SIZE		LBM_MEMORY_BITMAP_SIZE(LISP_MEM_BLOCKS)
 #define GC_STACK_SIZE				160
 #define PRINT_STACK_SIZE			128
 #define EXT_LOAD_CALLBACK_LEN		20
@@ -67,9 +64,9 @@ static int image_max_ind = 0;
 
 static thread_t *eval_tp = 0;
 static THD_FUNCTION(eval_thread, arg);
-__attribute__((section(".ram4"))) static THD_WORKING_AREA(eval_thread_wa, 2048);
+__attribute__((section(".ram4"))) static THD_WORKING_AREA(eval_thread_wa, 2560);
 static volatile bool lisp_thd_running = false;
-static mutex_t lbm_mutex;
+static MUTEX_DECL(lbm_mutex);
 
 static lbm_cid repl_cid = -1;
 static lbm_cid main_cid = -1;
@@ -102,8 +99,6 @@ void lispif_init(void) {
 #else
 	lbm_set_eval_step_quota(50);
 #endif
-
-	chMtxObjectInit(&lbm_mutex);
 }
 
 int lispif_get_restart_cnt(void) {
@@ -136,6 +131,25 @@ static void print_ctx_info(eval_context_t *ctx, void *arg1, void *arg2) {
 	commands_printf_lisp("Stack SP: %u",  ctx->K.sp);
 	commands_printf_lisp("Stack SP max: %u", lbm_get_max_stack(&ctx->K));
 	commands_printf_lisp("Result%s: %s", print_ret ? "" : " (trunc)", output);
+}
+
+static uint8_t *stats_buffer;
+static int32_t stats_ind;
+
+// Looking up the name of a symbol is slow, so go through the names instead of the variables.
+static void stats_vt_it(const char *name) {
+	lbm_uint id;
+	lbm_value value;
+
+	if (stats_ind > 300 || (name[0] != 'v' && name[0] != 'V') || (name[1] != 't' && name[1] != 'T')) {
+		return;
+	}
+
+	if (lbm_get_symbol_by_name(name, &id) && lbm_global_env_lookup(&value, lbm_enc_sym(id)) && lbm_is_number(value)) {
+		strcpy((char*)(stats_buffer + stats_ind), name);
+		stats_ind += strlen(name) + 1;
+		buffer_append_float32_auto(stats_buffer, lbm_dec_as_float(value), &stats_ind);
+	}
 }
 
 static void sym_it(const char *str) {
@@ -246,9 +260,17 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 		// Result. Currently unused
 		send_buffer_global[ind++] = '\0';
 
+		bool was_paused = lbm_get_eval_state_requested() == EVAL_CPS_STATE_PAUSED;
 		if (pause_eval(0, 2000)) {
+			if (!print_all) {
+				stats_buffer = send_buffer_global;
+				stats_ind = ind;
+				lbm_symrepr_name_iterator(stats_vt_it);
+				ind = stats_ind;
+			}
+
 			lbm_value *glob_env = lbm_get_global_env();
-			for (int i = 0; i < GLOBAL_ENV_ROOTS; i ++) {
+			for (int i = 0; print_all && i < GLOBAL_ENV_ROOTS; i ++) {
 				if (ind > 300) {
 					break;
 				}
@@ -259,13 +281,9 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 					if (lbm_type_of(lbm_car(key_val)) == LBM_TYPE_SYMBOL && lbm_is_number(lbm_cdr(key_val))) {
 						const char *name = lbm_get_name_by_symbol(lbm_dec_sym(lbm_car(key_val)));
 
-						if (print_all ||
-								((name[0] == 'v' || name[0] == 'V') &&
-										(name[1] == 't' || name[1] == 'T'))) {
-							strcpy((char*)(send_buffer_global + ind), name);
-							ind += strlen(name) + 1;
-							buffer_append_float32_auto(send_buffer_global, lbm_dec_as_float(lbm_cdr(key_val)), &ind);
-						}
+						strcpy((char*)(send_buffer_global + ind), name);
+						ind += strlen(name) + 1;
+						buffer_append_float32_auto(send_buffer_global, lbm_dec_as_float(lbm_cdr(key_val)), &ind);
 					}
 
 					if (ind > 300) {
@@ -277,7 +295,9 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 			}
 		}
 
-		lbm_continue_eval();
+		if (!was_paused) {
+			lbm_continue_eval();
+		}
 
 		reply_func(send_buffer_global, ind);
 		mempools_free_packet_buffer(send_buffer_global);
@@ -408,6 +428,7 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 				commands_printf_lisp("Sleep:\t%u\t%f%%\n", num_sleep, (double)(100.0 * ((float)num_sleep / (float)tot_samples)));
 				commands_printf_lisp("Total:\t%u samples\n", tot_samples);
 			} else if (strncmp(str, ":env", 4) == 0) {
+				bool was_paused = lbm_get_eval_state_requested() == EVAL_CPS_STATE_PAUSED;
 				if (pause_eval(0, 1000)) {
 					lbm_value *glob_env = lbm_get_global_env();
 					char output[128];
@@ -421,15 +442,22 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 						}
 					}
 				}
+				if (!was_paused) {
+					lbm_continue_eval();
+				}
 			} else if (strncmp(str, ":ctxs", 5) == 0) {
 				commands_printf_lisp("****** Running contexts ******");
 				lbm_running_iterator(print_ctx_info, NULL, NULL);
 				commands_printf_lisp("****** Blocked contexts ******");
 				lbm_blocked_iterator(print_ctx_info, NULL, NULL);
 			} else if (strncmp(str, ":symbols", 8) == 0) {
+				bool was_paused = lbm_get_eval_state_requested() == EVAL_CPS_STATE_PAUSED;
 				if (pause_eval(0, 1000)) {
 					lbm_symrepr_name_iterator(sym_it);
 					commands_printf_lisp(" ");
+				}
+				if (!was_paused) {
+					lbm_continue_eval();
 				}
 			} else if (strncmp(str, ":reset", 6) == 0) {
 				lispif_unlock_lbm();
@@ -443,10 +471,13 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 			} else if (strncmp(str, ":continue", 9) == 0) {
 				lbm_continue_eval();
 			} else if (strncmp(str, ":undef", 6) == 0) {
+				bool was_paused = lbm_get_eval_state_requested() == EVAL_CPS_STATE_PAUSED;
 				if (pause_eval(30, 1000)) {
 					char *sym = str + 7;
 					commands_printf_lisp("undefining: %s", sym);
 					commands_printf_lisp("%s", lbm_undefine(sym) ? "Cleared bindings" : "No definition found");
+				}
+				if (!was_paused) {
 					lbm_continue_eval();
 				}
 			} else if (strncmp(str, ":verb", 5) == 0) {
@@ -470,7 +501,6 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 						lbm_create_string_char_channel(&string_tok_state, &string_tok, repl_buffer);
 						repl_cid = lbm_load_and_eval_expression(&string_tok);
 						repl_cid_for_buffer = repl_cid;
-						lbm_continue_eval();
 
 						if (reply_func != NULL) {
 							repl_time = chVTGetSystemTimeX();
@@ -483,6 +513,7 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 				} else {
 					commands_printf_lisp("Could not pause");
 				}
+				lbm_continue_eval();
 			}
 			lispif_unlock_lbm();
 		} else {
@@ -519,7 +550,7 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 
 		if (offset_last == offset) {
 			buffer_append_int16(send_buffer, result_last, &send_ind);
-			reply_func(send_buffer, ind);
+			reply_func(send_buffer, send_ind);
 			break;
 		}
 
@@ -529,7 +560,7 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 			result_last = -1;
 			offset_last = -1;
 			buffer_append_int16(send_buffer, result_last, &send_ind);
-			reply_func(send_buffer, ind);
+			reply_func(send_buffer, send_ind);
 			break;
 		}
 
@@ -550,7 +581,7 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 					offset_last = -1;
 					buffer_append_int16(send_buffer, result_last, &send_ind);
 					commands_printf_lisp("Reader not closing");
-					reply_func(send_buffer, ind);
+					reply_func(send_buffer, send_ind);
 					break;
 				}
 			}
@@ -558,12 +589,13 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 			lispif_lock_lbm();
 
 			if (!pause_eval(30, 1000)) {
+				lbm_continue_eval();
 				lispif_unlock_lbm();
 				result_last = -3;
 				offset_last = -1;
 				buffer_append_int16(send_buffer, result_last, &send_ind);
 				commands_printf_lisp("Could not pause");
-				reply_func(send_buffer, ind);
+				reply_func(send_buffer, send_ind);
 				break;
 			}
 
@@ -571,12 +603,13 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 			string_tok_valid = true;
 
 			if (lbm_load_and_eval_program(&buffered_string_tok, "main-s") <= 0) {
+				lbm_continue_eval();
 				lispif_unlock_lbm();
 				result_last = -4;
 				offset_last = -1;
 				buffer_append_int16(send_buffer, result_last, &send_ind);
 				commands_printf_lisp("Could not start eval");
-				reply_func(send_buffer, ind);
+				reply_func(send_buffer, send_ind);
 				break;
 			}
 
@@ -588,7 +621,7 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 			result_last = -15;
 			buffer_append_int16(send_buffer, result_last, &send_ind);
 			commands_printf_lisp("Tokenizer Invalid");
-			reply_func(send_buffer, ind);
+			reply_func(send_buffer, send_ind);
 			break;
 		}
 
@@ -600,7 +633,7 @@ void lispif_process_cmd(unsigned char *data, unsigned int len,
 			if (ch_res == CHANNEL_SUCCESS) {
 				ind++;
 				written++;
-				timeout = 0;
+				timeout = 1500;
 			} else if (ch_res == CHANNEL_READER_CLOSED) {
 				break;
 			} else {
@@ -713,6 +746,9 @@ bool lispif_restart(bool print, bool load_code) {
 
 		lispif_stop();
 
+		// The memory that it is allocated from is cleared in lbm_init
+		repl_buffer = 0;
+
 		int code_chars = 0;
 		if (code_data) {
 			code_chars = strnlen(code_data, code_len);
@@ -767,7 +803,7 @@ bool lispif_restart(bool print, bool load_code) {
 		if (lbm_get_symbol_by_name("main", &main_sym)) {
 			lbm_value binding;
 			if (lbm_global_env_lookup(&binding, lbm_enc_sym(main_sym))) {
-				if (lbm_is_cons(binding) && lbm_car(binding) == ENC_SYM_CLOSURE) {
+				if ((lbm_is_cons(binding) && lbm_car(binding) == ENC_SYM_CLOSURE) || lbm_is_bytecode(binding)) {
 					code_data = "(main)";
 					main_found = true;
 				}
@@ -810,11 +846,6 @@ bool lispif_restart(bool print, bool load_code) {
 		res = true;
 	}
 
-	if (repl_buffer) {
-		lbm_free(repl_buffer);
-		repl_buffer = 0;
-	}
-
 	return res;
 }
 
@@ -854,17 +885,7 @@ static bool image_write(uint32_t w, int32_t ix, bool const_heap) {
 		return false;
 	}
 
-	FLASH_Unlock();
-	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
-			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
-	FLASH_ProgramWord((uint32_t)(image_ptr + ix), w);
-	FLASH_Lock();
-
-	if (image_ptr[ix] != w) {
-		return false;
-	}
-
-	return true;
+	return timeout_flash_program_word((uint32_t)(image_ptr + ix), w) && image_ptr[ix] == w;
 }
 
 static THD_FUNCTION(eval_thread, arg) {

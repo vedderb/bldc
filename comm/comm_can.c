@@ -51,6 +51,10 @@
 #define RX_FRAMES_SIZE	50
 #define RX_BUFFER_NUM	3
 #define RX_BUFFER_SIZE	PACKET_MAX_PL_LEN
+#define TX_TIMEOUT_MS	5
+// A lost fragment loses the whole packet, and a long packet from another
+// device can keep the bus busy for more than 20 ms at 500k.
+#define TX_TIMEOUT_FRAGMENT_MS	30
 
 #if CAN_ENABLE
 
@@ -186,14 +190,14 @@ void comm_can_init(void) {
 
 	canard_driver_init();
 
+	process_tp = chThdCreateStatic(cancom_process_thread_wa, sizeof(cancom_process_thread_wa), NORMALPRIO,
+			cancom_process_thread, NULL);
 	chThdCreateStatic(cancom_read_thread_wa, sizeof(cancom_read_thread_wa), NORMALPRIO + 1,
 			cancom_read_thread, NULL);
 	chThdCreateStatic(cancom_status_thread_wa, sizeof(cancom_status_thread_wa), NORMALPRIO,
 			cancom_status_thread, NULL);
 	chThdCreateStatic(cancom_status_thread_2_wa, sizeof(cancom_status_thread_2_wa), NORMALPRIO,
 			cancom_status_thread_2, NULL);
-	chThdCreateStatic(cancom_process_thread_wa, sizeof(cancom_process_thread_wa), NORMALPRIO,
-			cancom_process_thread, NULL);
 #ifdef HW_HAS_DUAL_MOTORS
 	chThdCreateStatic(cancom_status_internal_thread_wa, sizeof(cancom_status_internal_thread_wa),
 			NORMALPRIO, cancom_status_internal_thread, NULL);
@@ -311,10 +315,14 @@ msg_t comm_can_transmit_eid_replace(uint32_t id, const uint8_t *data, uint8_t le
 	txmsg.DLC = len;
 	memcpy(txmsg.data8, data, len);
 
+	uint32_t cmd = id >> 8;
+	bool is_fragment = cmd >= CAN_PACKET_FILL_RX_BUFFER && cmd <= CAN_PACKET_PROCESS_RX_BUFFER;
+	int timeout_ms = is_fragment ? TX_TIMEOUT_FRAGMENT_MS : TX_TIMEOUT_MS;
+
 	chMtxLock(&can_mtx);
 #ifdef HW_CAN2_DEV
 	if (interface == 0) {
-		for (int i = 0;i < 10;i++) {
+		for (int i = 0;i < timeout_ms * 2;i++) {
 			msg_t ok = canTransmit(&HW_CAN_DEV, CAN_ANY_MAILBOX, &txmsg, TIME_IMMEDIATE);
 			msg_t ok2 = canTransmit(&HW_CAN2_DEV, CAN_ANY_MAILBOX, &txmsg, TIME_IMMEDIATE);
 			if (ok == MSG_OK || ok2 == MSG_OK) {
@@ -324,13 +332,13 @@ msg_t comm_can_transmit_eid_replace(uint32_t id, const uint8_t *data, uint8_t le
 			chThdSleepMicroseconds(500);
 		}
 	} else if (interface == 1) {
-		ret = canTransmit(&HW_CAN_DEV, CAN_ANY_MAILBOX, &txmsg, MS2ST(5));
+		ret = canTransmit(&HW_CAN_DEV, CAN_ANY_MAILBOX, &txmsg, MS2ST(timeout_ms));
 	} else if (interface == 2) {
-		ret = canTransmit(&HW_CAN2_DEV, CAN_ANY_MAILBOX, &txmsg, MS2ST(5));
+		ret = canTransmit(&HW_CAN2_DEV, CAN_ANY_MAILBOX, &txmsg, MS2ST(timeout_ms));
 	}
 #else
 	(void)interface;
-	ret = canTransmit(&HW_CAN_DEV, CAN_ANY_MAILBOX, &txmsg, MS2ST(5));
+	ret = canTransmit(&HW_CAN_DEV, CAN_ANY_MAILBOX, &txmsg, MS2ST(timeout_ms));
 #endif
 	chMtxUnlock(&can_mtx);
 #else
@@ -786,7 +794,7 @@ void comm_can_conf_foc_erpms(uint8_t controller_id,
 
 int comm_can_detect_all_foc_res(unsigned int index) {
 	if (index < detect_all_foc_res_index) {
-		return detect_all_foc_res[detect_all_foc_res_index];
+		return detect_all_foc_res[index];
 	} else {
 		return -999;
 	}
@@ -1371,7 +1379,6 @@ static THD_FUNCTION(cancom_process_thread, arg) {
 	(void)arg;
 
 	chRegSetThreadName("CAN process");
-	process_tp = chThdGetSelfX();
 
 	for(;;) {
 		chEvtWaitAny((eventmask_t)1);
@@ -1620,16 +1627,18 @@ static void decode_msg(uint32_t eid, uint8_t *data8, int len, bool is_replaced) 
 			timeout_reset();
 			break;
 
-		case CAN_PACKET_SET_CURRENT:
+		case CAN_PACKET_SET_CURRENT: {
 			ind = 0;
+			float current = buffer_get_float32(data8, 1e3, &ind);
+
 			if (len >= 6) {
 				mc_interface_set_current_off_delay(buffer_get_float16(data8, 1e3, &ind));
 			}
 
-			mc_interface_set_current(buffer_get_float32(data8, 1e3, &ind));
+			mc_interface_set_current(current);
 
 			timeout_reset();
-			break;
+		} break;
 
 		case CAN_PACKET_SET_CURRENT_BRAKE:
 			ind = 0;
@@ -1963,6 +1972,7 @@ static void decode_msg(uint32_t eid, uint8_t *data8, int len, bool is_replaced) 
 					mcconf->foc_sl_erpm != foc_sl_erpm) {
 				mcconf->foc_openloop_rpm = foc_openloop_rpm;
 				mcconf->foc_sl_erpm = foc_sl_erpm;
+				utils_truncate_number_abs(&mcconf->foc_sl_erpm_start, mcconf->foc_sl_erpm * 0.9);
 
 				if (cmd == CAN_PACKET_CONF_STORE_FOC_ERPMS) {
 					conf_general_store_mc_configuration(mcconf,
@@ -1978,7 +1988,7 @@ static void decode_msg(uint32_t eid, uint8_t *data8, int len, bool is_replaced) 
 		case CAN_PACKET_POLL_TS5700N8501_STATUS: {
 			comm_can_transmit_eid_replace(app_get_configuration()->controller_id |
 					((uint32_t)CAN_PACKET_POLL_TS5700N8501_STATUS << 8),
-					enc_ts5700n8501_get_raw_status(&encoder_cfg_TS5700N8501), 8, true, 0);
+					enc_ts5700n8501_get_raw_status(&encoder_cfg_TS5700N8501), 8, false, 0);
 		} break;
 
 		case CAN_PACKET_CONF_BATTERY_CUT:
@@ -2015,7 +2025,7 @@ static void decode_msg(uint32_t eid, uint8_t *data8, int len, bool is_replaced) 
 			int32_t index = 0;
 			buffer_append_int32(buffer, (int32_t)(encoder_read_deg() * 100000.0), &index);
 			comm_can_transmit_eid_replace(app_get_configuration()->controller_id |
-					((uint32_t)CAN_PACKET_POLL_ROTOR_POS << 8), (uint8_t*)buffer, 4, true, 0);
+					((uint32_t)CAN_PACKET_POLL_ROTOR_POS << 8), (uint8_t*)buffer, 4, false, 0);
 		} break;
 
 		default:

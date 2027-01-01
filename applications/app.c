@@ -58,8 +58,10 @@ void app_set_configuration(app_configuration *conf) {
 	}
 
 #if CAN_ENABLE
-	if (conf->can_baud_rate != appconf.can_baud_rate)  {
+	static bool can_baud_set = false;
+	if (!can_baud_set || conf->can_baud_rate != appconf.can_baud_rate)  {
 		comm_can_set_baud(conf->can_baud_rate, 0);
+		can_baud_set = true;
 	}
 #endif
 

@@ -40,6 +40,8 @@ void commands_fwd_can_frame(int len, unsigned char *data, uint32_t id, bool is_e
 disp_pos_mode commands_get_disp_pos_mode(void);
 bool commands_set_app_data_handler(void(*func)(unsigned char *data, unsigned int len));
 void commands_set_hw_data_handler(void(*func)(unsigned char *data, unsigned int len));
+bool commands_set_command_handler(void(*func)(unsigned char *data, unsigned int len,
+		void(*reply_func)(unsigned char *data, unsigned int len)));
 void commands_send_app_data(unsigned char *data, unsigned int len);
 void commands_send_hw_data(unsigned char *data, unsigned int len);
 void commands_send_gpd_buffer_notify(void);

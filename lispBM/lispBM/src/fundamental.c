@@ -27,6 +27,9 @@
 #include "fundamental.h"
 #include "lbm_defrag_mem.h"
 #include "print.h" // printable string?
+#ifdef LBM_USE_BYTECODE
+#include "eval_bc.h"
+#endif
 
 #include <stdio.h>
 #include <math.h>
@@ -213,6 +216,10 @@ bool struct_eq(lbm_value a, lbm_value b, int rlevel) {
         break;
       }
       res =  array_struct_equality(a, b, rlevel+1); break;
+    case LBM_TYPE_BYTECODE: /* fall through */
+    case LBM_TYPE_CONT_STACK:
+      // Opaque: equal only to themselves.
+      res = (a == b); break;
     }
   }
   return res;
@@ -1102,6 +1109,8 @@ static lbm_value fundamental_type_of(lbm_value *args, lbm_uint nargs) {
     case LBM_TYPE_LISPARRAY: res = ENC_SYM_TYPE_LISPARRAY; break;
     case LBM_TYPE_DEFRAG_MEM: res = ENC_SYM_TYPE_DEFRAG_MEM; break;
     case LBM_TYPE_CUSTOM: res = ENC_SYM_TYPE_CUSTOM; break;
+    case LBM_TYPE_BYTECODE: res = ENC_SYM_TYPE_BYTECODE; break;
+    case LBM_TYPE_CONT_STACK: res = ENC_SYM_TYPE_CONT_STACK; break;
     }
   }
   return res;
@@ -1307,6 +1316,38 @@ static lbm_value fundamental_is_constant(lbm_value *args, lbm_uint argn) {
   return res;
 }
 
+// (bytecode code consts) or (bytecode code consts offset): a bytecode
+// object from the chunk in the byte array code (at offset) and the
+// constants in the lisp array consts (or nil).
+static lbm_value fundamental_bytecode(lbm_value *args, lbm_uint argn) {
+#ifdef LBM_USE_BYTECODE
+  if (argn < 2 || argn > 3) return ENC_SYM_TERROR;
+  if (!lbm_is_array_r(args[0])) return ENC_SYM_TERROR;
+  const lbm_value *kdata = NULL;
+  lbm_uint nconsts = 0;
+  if (!lbm_is_symbol_nil(args[1])) {
+    if (!lbm_is_lisp_array_r(args[1])) return ENC_SYM_TERROR;
+    lbm_array_header_t *kh = (lbm_array_header_t*)lbm_car(args[1]);
+    kdata = (const lbm_value*)kh->data;
+    nconsts = kh->size / sizeof(lbm_value);
+  }
+  lbm_array_header_t *h = (lbm_array_header_t*)lbm_car(args[0]);
+  lbm_uint off = 0;
+  bool has_offset = argn == 3;
+  if (has_offset) {
+    if (lbm_type_of(args[2]) != LBM_TYPE_I || lbm_dec_i(args[2]) < 0) return ENC_SYM_TERROR;
+    off = (lbm_uint)lbm_dec_i(args[2]);
+  }
+  if (off > h->size) return ENC_SYM_EERROR;
+  return lbm_bc_create((const uint8_t*)h->data + off, h->size - off, has_offset,
+                       lbm_is_constant(args[0]), kdata, nconsts);
+#else
+  (void) args;
+  (void) argn;
+  return ENC_SYM_EERROR;
+#endif
+}
+
 static lbm_value fundamental_member(lbm_value *args, lbm_uint argn) {
   lbm_value res = ENC_SYM_TERROR;
   if (argn == 2 && lbm_is_list(args[1])) {
@@ -1399,5 +1440,9 @@ const fundamental_fun fundamental_table[] =
    fundamental_array,
    fundamental_is_string,
    fundamental_is_constant,
-   fundamental_member
+   fundamental_member,
+   fundamental_bytecode
   };
+
+const lbm_uint lbm_num_fundamentals =
+  sizeof(fundamental_table) / sizeof(fundamental_table[0]);

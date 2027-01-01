@@ -25,9 +25,13 @@
 #include "datatypes.h"
 #include "encoder/encoder_datatype.h"
 
+struct motor_all_state_s;
+
 // Functions
 bool enc_sincos_init(ENCSINCOS_config_t *cfg);
 void enc_sincos_deinit(ENCSINCOS_config_t *cfg);
 float enc_sincos_read_deg(ENCSINCOS_config_t *cfg);
+float enc_sincos_read_deg_speed(ENCSINCOS_config_t *cfg, float speed_rad_s);
+void enc_sincos_read_phase_fast(ENCSINCOS_config_t *cfg, struct motor_all_state_s *motor_now);
 
 #endif /* ENC_SINCOS_H_ */

@@ -1410,6 +1410,37 @@ Run FOC in open loop in phase mode. Phase is the electrical position of the open
 
 ---
 
+#### foc-set-id-override
+
+| Platforms | Firmware |
+|---|---|
+| ESC | 8.00+ |
+
+```clj
+(foc-set-id-override id)
+```
+
+Set the d axis current to id in A in place of MTPA, for example to find the current angle with the most torque on a dyno. With nil MTPA is used again. The q axis current is the one set with set-current and the other current commands, so for a total current I it has to be set to sqrt(I^2 - id^2). When the total current is above the motor current limit, the q axis current is reduced. Field weakening is off while the override is active. The override stays active after the script stops, so set it to nil when done.
+
+```clj
+; Sweep the current angle from 0 to 70 degrees at 100 A, two seconds per step, to read the torque on the dyno
+(looprange i 0 15 {
+        (var ang (* i 5))
+        (var id (* -100.0 (sin (deg2rad ang))))
+        (foc-set-id-override id)
+        (print ang)
+        ; set-current is repeated as it times out
+        (looprange j 0 200 {
+                (set-current (sqrt (- 10000.0 (* id id))))
+                (sleep 0.01)
+        })
+})
+(set-current 0)
+(foc-set-id-override nil)
+```
+
+---
+
 #### set-kill-sw
 
 | Platforms | Firmware |
@@ -1826,6 +1857,20 @@ Get MOSFET temperature. The argument optFet can be used to select senor 1 to 3. 
 ```
 
 Get motor temperature.
+
+---
+
+#### get-temp-mot-est
+
+| Platforms | Firmware |
+|---|---|
+| ESC | 8.00+ |
+
+```clj
+(get-temp-mot-est)
+```
+
+Get the motor temperature that is estimated from the winding resistance. The estimate runs with every temperature sensor type, so it can be compared to a sensor. It is one standard deviation on the low side, so the winding is most likely hotter. What it learns about the motor is stored with the backup data, see [store-backup](#store-backup).
 
 ---
 
@@ -4148,11 +4193,9 @@ The following selection of app and motor parameters can be read and set from Lis
 'bms-vmax-limit-start   ; VCell where regen current starts to get reduced
 'bms-vmax-limit-end     ; VCell above which regen current is not allowed
 
-'motor-type             ; Motor Type
-                        ;    0: BLDC (6-step commutation)
+'motor-type             ; Motor Type. Before FW 8.00 FOC was 2 and 0 was BLDC, 2 still runs as FOC
+                        ;    0: FOC (Field Oriented Control)
                         ;    1: DC (DC motor on phase A and C)
-                        ;    2: FOC (Field Oriented Control)
-                        ;    3: GPD (General Purpose Drive)
 'm-invert-direction     ; Invert motor direction, 0 or 1
 'm-out-aux-mode         ; AUX-pin output mode. Options:
                         ;    0:  OUT_AUX_MODE_OFF
@@ -4178,6 +4221,7 @@ The following selection of app and motor parameters can be read and set from Lis
                         ;    6:  TEMP_SENSOR_PTCX
                         ;    7:  TEMP_SENSOR_PT1000
                         ;    8:  TEMP_SENSOR_DISABLED
+                        ;    9:  TEMP_SENSOR_ESTIMATE (Added in FW 8.00)
 'foc-sensor-mode        ; FOC sensor mode
                         ;    0: FOC_SENSOR_MODE_SENSORLESS
                         ;    1: FOC_SENSOR_MODE_ENCODER
@@ -4188,6 +4232,8 @@ The following selection of app and motor parameters can be read and set from Lis
                         ;    6: FOC_SENSOR_MODE_HFI_V3
                         ;    7: FOC_SENSOR_MODE_HFI_V4
                         ;    8: FOC_SENSOR_MODE_HFI_V5
+                        ;    9: FOC_SENSOR_MODE_ENCODER_AB
+                        ;   10: FOC_SENSOR_MODE_LC_HFI, sensorless in firmware without LC-HFI
 'foc-encoder-offset     ; Encoder zero and motor zero offset (FW 6.06+)
 'foc-encoder-inverted   ; Encoder vs motor direction inverted (FW 6.06+)
 'foc-encoder-ratio      ; Ratio between electrical and encoder turns (FW 6.06+)
@@ -4235,13 +4281,10 @@ The following selection of app and motor parameters can be read and set from Lis
                         ;    1 : FOC_OBSERVER_MXLEMMING
                         ;    2 : FOC_OBSERVER_ORTEGA_LAMBDA_COMP
                         ;    3 : FOC_OBSERVER_MXLEMMING_LAMBDA_COMP
-                        ;    4 : FOC_OBSERVER_MXV
-                        ;    5 : FOC_OBSERVER_MXV_LAMBDA_COMP
-                        ;    6 : FOC_OBSERVER_MXV_LAMBDA_COMP
+                        ;    4 : FOC_OBSERVER_SATURATED_FLUX, the default. Firmware without it uses 3.
 'foc-mtpa-mode          ; Maximum Torque per Amp (MTPA) Mode (FW 6.06)
                         ;    0 : MTPA_MODE_OFF
-                        ;    1 : MTPA_MODE_IQ_TARGET
-                        ;    2 : MTPA_MODE_IQ_MEASURED
+                        ;    1 : MTPA_MODE_IQ_MEASURED
 'foc-hfi-amb-mode       ; HFI Ambiguity Resolve Mode (FW 6.06)
                         ;    0 : Six Vector
                         ;    1 : ID Single Pulse
@@ -4283,6 +4326,30 @@ The following selection of app and motor parameters can be read and set from Lis
 'foc-short-ls-on-zero-duty ; Short low-side FETs on 0 duty (Added in FW 6.05)
 'foc-overmod-factor     ; FOC overmodulation factor (Added in FW 6.06)
 'foc-mag-vd-max         ; FOC maximum D axis modulation (Added in FW 7.00)
+'foc-1dof-mode          ; Voltage angle control at the voltage limit (Added in FW 8.00)
+                        ;    0: Disabled
+                        ;    1: MTPV from the motor model
+                        ;    2: MTPV from the measured flux
+                        ;    3: MTPV with extremum seeking
+                        ;    Modes 1-3 replace field weakening and limit their field
+                        ;    weakening current to foc-fw-current-max
+'foc-1dof-angle-margin  ; Margin below the model-based MTPV angle in degrees (Added in FW 8.00)
+'foc-1dof-damping       ; 1-DOF damping, virtual resistance relative to speed * Ld (Added in FW 8.00)
+'foc-sat-comp-mode      ; Saturation compensation, bits of what uses the saturation model of the
+                        ; foc-sat parameters below (Added in FW 8.00)
+                        ;    Bit 0: Observer
+                        ;    Bit 1: MTPA
+                        ;    Bit 2: Current controller decoupling
+                        ;    Bit 3: Current controller Kp of each axis from its incremental inductance
+'foc-sat-lq0            ; Saturation model Lq at zero current in H, 0 is that of the motor inductance (Added in FW 8.00)
+'foc-sat-ld0            ; Saturation model Ld at zero current in H, 0 is that of the motor inductance (Added in FW 8.00)
+'foc-sat-lq-floor       ; Saturation model part of Lq that does not saturate (Added in FW 8.00)
+'foc-sat-iq             ; Saturation model q axis current in A, where the saturating part of Lq halves, 0 is off (Added in FW 8.00)
+'foc-sat-iqx            ; Saturation model d axis current in A where foc-sat-iq has halved, 0 is off (Added in FW 8.00)
+'foc-sat-ix             ; Saturation model cross saturation current in A, the id where the saturating part of Lq halves, 0 is off (Added in FW 8.00)
+'foc-sat-ixx            ; Saturation model quadratic cross saturation current in A, negative subtracts its term, 0 is off (Added in FW 8.00)
+'foc-sat-id             ; Saturation model d axis current in A, where Ld halves, 0 is off (Added in FW 8.00)
+'foc-sat-idd            ; Saturation model quadratic d axis current in A, negative subtracts its term, 0 is off (Added in FW 8.00)
 'min-speed              ; Minimum speed in meters per second (a negative value)
 'max-speed              ; Maximum speed in meters per second
 'app-to-use             ; App to use
@@ -5082,14 +5149,14 @@ While-loop that starts in a new thread. The argument stack is the stack-size of 
 Example that forever prints "Hello World" every two seconds:
 
 ```clj
-(loopwhile-thd 100 t {
+(loopwhile-thd 150 t {
         (print "Hello World")
         (sleep 2)
 })
 
 ; The above is equivalent to the following code
 
-(spawn 100 (fn () (loopwhile t {
+(spawn 150 (fn () (loopwhile t {
                 (print "Hello World")
                 (sleep 2)
 })))
@@ -5104,8 +5171,8 @@ From firmware 6.06 it is possible to give the thread a name and/or a stack size.
         (sleep 2)
 })
 
-; No name and stack size 100
-(loopwhile-thd 100 t {
+; No name and stack size 150
+(loopwhile-thd 150 t {
         (print "Hello Worl2")
         (sleep 2)
 })
@@ -5116,8 +5183,8 @@ From firmware 6.06 it is possible to give the thread a name and/or a stack size.
         (sleep 2)
 })
 
-; Name ThdTest2 and stack size 100
-(loopwhile-thd ("ThdTest2" 100) t {
+; Name ThdTest2 and stack size 150
+(loopwhile-thd ("ThdTest2" 150) t {
         (print "Hello World4")
         (sleep 2)
 })
@@ -6578,13 +6645,13 @@ Mutexes can be used to lock resources from other contexts. Example:
         (mutex-unlock mtx)
 })
 
-(spawn 100 print-numbers)
+(spawn 150 print-numbers)
 (sleep 0.1)
-(spawn 100 print-numbers)
+(spawn 150 print-numbers)
 (sleep 0.1)
-(spawn 100 print-numbers)
+(spawn 150 print-numbers)
 (sleep 0.1)
-(spawn 100 print-numbers)
+(spawn 150 print-numbers)
 ```
 
 ---

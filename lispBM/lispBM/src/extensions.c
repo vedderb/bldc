@@ -86,7 +86,7 @@ bool lbm_clr_extension(lbm_uint sym_id) {
 }
 
 bool lbm_lookup_extension_id(char *sym_str, lbm_uint *ix) {
-  for (lbm_uint i = 0; i < ext_max; i ++) {
+  for (lbm_uint i = 0; i < next_extension_ix; i ++) {
     if(extension_table[i].name) {
       if (str_eq(extension_table[i].name, sym_str)) {
         *ix = i + EXTENSION_SYMBOLS_START;
@@ -111,7 +111,8 @@ bool lbm_add_extension(const char *sym_str, extension_fptr ext) {
   if (lbm_get_symbol_by_name(sym_str, &symbol)) {
     if (lbm_is_extension(lbm_enc_sym(symbol))) {
       // update the extension entry.
-      extension_table[SYMBOL_IX(symbol)].fptr = ext;
+      lbm_uint sym_ix = SYMBOL_IX(symbol);
+      extension_table[sym_ix].fptr = ext;
       return true;
     }
     return false;
@@ -188,19 +189,15 @@ size_t strlen_max(const char *s, size_t maxlen) {
 bool strmatch(const char *str1, const char *str2) {
   size_t len = strlen(str1);
 
-  if (str2[len] != ' ') {
-    return false;
-  }
-
-  bool same = true;
-  for (unsigned int i = 0;i < len;i++) {
+  // Most entries differ in the first character, so an inline loop
+  // is faster than strncmp. A shorter str2 differs at its terminator,
+  // so str2[len] is only read after a full match.
+  for (size_t i = 0; i < len; i++) {
     if (str1[i] != str2[i]) {
-      same = false;
-      break;
+      return false;
     }
   }
-
-  return same;
+  return str2[len] == ' ';
 }
 
 

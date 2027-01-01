@@ -108,8 +108,8 @@
 (debug_test r12 12)
 
 ;; Test bufget-i32 with little-endian vs big-endian  
-(define r13 (and (= (bufget-i32 get-buf 0 'little-endian) 0x78563412)
-                (= (bufget-i32 get-buf 0) 0x12345678)))
+(define r13 (and (= (bufget-i32 get-buf 0 'little-endian) 0x78563412i32)
+                (= (bufget-i32 get-buf 0) 0x12345678i32)))
 (debug_test r13 13)
 
 ;; Test bufget-u16 with little-endian vs big-endian

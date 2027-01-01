@@ -47,7 +47,7 @@ static lbm_value ext_rs_encoded_size(lbm_value *args, lbm_uint argn) {
 static lbm_value ext_rs_encode(lbm_value *args, lbm_uint argn) {
   lbm_value res = ENC_SYM_TERROR;
   if (argn == 2 &&
-      lbm_is_array_r(args[0]) &&
+      lbm_is_array_rw(args[0]) &&
       lbm_is_number(args[1])) {
     lbm_array_header_t *arr = (lbm_array_header_t*)lbm_car(args[0]);
     int nroots      = (int)lbm_dec_as_i32(args[1]);
@@ -66,7 +66,7 @@ static lbm_value ext_rs_encode(lbm_value *args, lbm_uint argn) {
 static lbm_value ext_rs_decode(lbm_value *args, lbm_uint argn) {
   lbm_value res = ENC_SYM_TERROR;
   if (argn == 2 &&
-      lbm_is_array_r(args[0]) &&
+      lbm_is_array_rw(args[0]) &&
       lbm_is_number(args[1])) {
     lbm_array_header_t *arr     = (lbm_array_header_t*)lbm_car(args[0]);
     int                 nroots  = (int)lbm_dec_as_i32(args[1]);

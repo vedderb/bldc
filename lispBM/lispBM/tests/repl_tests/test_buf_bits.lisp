@@ -142,6 +142,46 @@
   ok
 })
 
+;; a little-endian write must leave the bits next to the field alone, also
+;; when the value has bits above the field, as every negative number has
+(defun check-le-neighbours () {
+  (var ok t)
+  (loopforeach pos (range 0 32)
+    (loopforeach len (range 1 33)
+      (let ((d (bufcreate 8))
+            (field (shl (mask64 len) pos)))
+        {
+          (bufset-bits-i d pos len -1 'little-endian)
+          (if (not (= (bufget-bits-u d 0 64 'little-endian) field)) (setq ok nil))
+          (bufset-bits-u d pos len 0xFFFFFFFFFFFFFFFFu64 'little-endian)
+          (if (not (= (bufget-bits-u d 0 64 'little-endian) field)) (setq ok nil))
+        })))
+  ok
+})
+
+;; big-endian fields of more than 56 bits
+(defun check-be-wide () {
+  (var ok t)
+  (loopforeach len (range 57 65)
+    (loopforeach pos (range 0 (- 65 len))
+      (let ((d (bufcreate 8))
+            (val (mask64 len)))
+        {
+          (bufset-bits-u d pos len val)
+          (if (not (= (bufget-bits-u d pos len) val)) (setq ok nil))
+          (if (not (= (bufget-bits-i d pos len) -1)) (setq ok nil))
+        })))
+  ok
+})
+
+;; a write that does not fit must not change the buffer
+(defun check-oob-no-write () {
+  (var d (bufcreate 2))
+  (trap (bufset-bits-u d 12 8 0xFF 'little-endian))
+  (trap (bufset-bits-u d 12 8 0xFF))
+  (and (= (bufget-u8 d 0) 0) (= (bufget-u8 d 1) 0))
+})
+
 (if (and (check-types)
          (check-no-width-truncation)
          (check-sign-extension)
@@ -149,6 +189,9 @@
          (check-oob)
          (check-wide-value-set)
          (check-f32)
-         (check-value-list))
+         (check-value-list)
+         (check-le-neighbours)
+         (check-be-wide)
+         (check-oob-no-write))
     (print "SUCCESS")
   (print "FAILURE"))

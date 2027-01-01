@@ -41,7 +41,7 @@ void app_custom_stop(void)
         stop_now = true;
 
         if (is_running) {
-		chEvtSignalI(dpv_tp, (eventmask_t) 1);
+		chEvtSignal(dpv_tp, (eventmask_t) 1);
 		mc_interface_release_motor();
         }
 
@@ -132,7 +132,7 @@ static THD_FUNCTION(dpv_thread, arg) {
 	}
   	ramp_time = fabsf(motorSpeed) > fabsf(motorSpeed_val_ramp) ? 5.0 : 0.5;
     	if (fabsf(motorSpeed) > 0.01) {
-        	ramp_time = fminf(3.0, 3.0);
+        	ramp_time = 3.0;
         }
    	if (ramp_time > 0.01) {
 		const float ramp_step = (float)ST2MS(chVTTimeElapsedSinceX(last_time)) / (ramp_time * 1000.0);

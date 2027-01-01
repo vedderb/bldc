@@ -111,6 +111,13 @@ typedef enum {
 	FAULT_CODE_PHASE_FILTER,
 } mc_fault_code;
 
+typedef enum {
+	MC_STATE_OFF = 0,
+	MC_STATE_DETECTING,
+	MC_STATE_RUNNING,
+	MC_STATE_FULL_BRAKE,
+} mc_state;
+
 typedef union {
 	uint32_t as_u32;
 	int32_t as_i32;
@@ -224,7 +231,13 @@ typedef enum {
 	VESC_PIN_HALL6,
 	VESC_PIN_PPM,
 	VESC_PIN_HW_1,
-	VESC_PIN_HW_2,	
+	VESC_PIN_HW_2,
+	VESC_PIN_NRF_SWDIO,
+	VESC_PIN_NRF_SWCLK,
+	VESC_PIN_ADC3,
+	// The inputs of the sin/cos encoder, for io_read_analog only
+	VESC_PIN_ENC_SIN,
+	VESC_PIN_ENC_COS,
 } VESC_PIN;
 
 typedef enum {
@@ -248,8 +261,8 @@ typedef enum {
 	CFG_PARAM_l_min_erpm,
 	CFG_PARAM_l_max_erpm,
 	CFG_PARAM_l_erpm_start,
-	CFG_PARAM_l_max_erpm_fbrake,
-	CFG_PARAM_l_max_erpm_fbrake_cc,
+	CFG_PARAM_l_max_erpm_fbrake, // Removed: reads 0, set does nothing
+	CFG_PARAM_l_max_erpm_fbrake_cc, // Removed: reads 0, set does nothing
 	CFG_PARAM_l_min_vin,
 	CFG_PARAM_l_max_vin,
 	CFG_PARAM_l_battery_cut_start,
@@ -312,6 +325,52 @@ typedef struct {
 	bool is_rev; // True if the remote is in the reverse state (can be toggled on e.g the wand)
 	float age_s; // Age of last update in seconds
 } remote_state;
+
+#ifdef IS_VESC_LIB
+// Raw drive of the bridge, see foc_raw_start below and motor/foc_raw.h in the firmware
+typedef struct {
+	float dt; // Seconds between two V0 samples
+	float ld, lq; // Inductances that the firmware uses
+	float amps_per_count; // Resolution of the current samples
+	float span; // Largest voltage vector that foc_raw_set takes, over the bus voltage
+	uint32_t top; // Timer counts of the PWM period
+	uint32_t settle; // Counts that the shunt amplifiers need at each end of a period
+	bool phase_shunts; // The currents are also sampled at V7
+	bool phase_volts; // The samples have the voltages at the phases
+} foc_raw_info_t;
+
+typedef struct {
+	const float *currents; // Phase currents in A, NULL at V7 on low-side shunts
+	float bus; // Input voltage of this sample
+	float v_bus; // Filtered input voltage, which foc_raw_set uses
+	float applied[2]; // Alpha and beta volts of the compares in force at this sample
+	uint32_t tick; // Samples since the start, even at V0
+	bool v7;
+	// Alpha and beta volts at the phases, after the bridge, from the phase filters
+	float measured[2];
+} foc_raw_sample_t;
+
+// The state of the drive, and the codes that end it. The callback returns
+// FOC_RAW_RUNNING to go on, or any other code to end the drive with it.
+enum {
+	FOC_RAW_DONE, // Ended by the callback, or never started
+	FOC_RAW_RUNNING,
+	FOC_RAW_STOPPED, // foc_raw_stop
+	FOC_RAW_NOT_IDLE, // The motor runs or moves, or the bridge is in use
+	FOC_RAW_TIMING, // An interrupt came late, or had too little time left
+	FOC_RAW_LIMIT, // A current or voltage out of its limits
+	FOC_RAW_FAULT, // A fault, the kill switch, the app timeout or a changed motor state
+	FOC_RAW_TIMEOUT, // foc_raw_state was not called for FOC_RAW_ALIVE_MS
+	FOC_RAW_CONFIG, // The configuration does not allow the drive
+	FOC_RAW_USER = 16 // First code of the callback
+};
+
+#define FOC_RAW_EARLY 1 // Shift the edges early, for the settling of low-side shunts
+#define FOC_RAW_ZERO 2 // All phases low
+#define FOC_RAW_ALIVE_MS 100
+
+typedef int (*foc_raw_cb_t)(void *arg, const foc_raw_sample_t *s);
+#endif
 
 /*
  * Function pointer struct. Always add new function pointers to the end in order to not
@@ -674,6 +733,69 @@ typedef struct {
 
 	// Functions below were added in firmware 7.00
 	void (*foc_set_fw_override)(float current);
+
+	// For libraries that generate LispBM bytecode. lbm_bc_format is 0 when
+	// the firmware has no bytecode support.
+	uint32_t lbm_bc_format;
+	bool (*lbm_global_env_lookup)(lbm_value *res, lbm_value sym);
+	int (*lbm_create_lisp_array)(lbm_value *value, lbm_uint num_elt);
+	const char* (*lbm_get_name_by_symbol)(lbm_uint sym);
+	bool (*lbm_dyn_lib_find)(const char *name, const char **code);
+	lbm_value (*lbm_bc_create)(const uint8_t *chunk, lbm_uint avail, bool has_offset,
+			bool is_const, const lbm_value *consts, lbm_uint nconsts);
+
+	// Functions below were added in firmware 8.00
+	// Sets id in place of MTPA and field weakening until disabled, iq as usual with mc_set_current
+	void (*foc_set_id_override)(bool enabled, float id);
+	// Unfiltered d and q axis currents of the last control cycle, unlike foc_get_id and foc_get_iq
+	float (*foc_get_id_raw)(void);
+	float (*foc_get_iq_raw)(void);
+	// Changes the current and phase of an open loop phase command that foc_set_openloop_phase started.
+	// Never starts the motor, and is safe to call from the PWM callback.
+	void (*foc_update_openloop_phase)(float current, float phase);
+	// The motor of the running control loop interrupt, 1 or 2, or 0 outside of it and on hardware with one
+	// motor. On hardware with two motors the PWM callback runs for both.
+	int (*mc_isr_motor)(void);
+	// The d and q axis voltages that the last control cycle set, without the dead time compensation and
+	// without the filter that foc_get_vd and foc_get_vq have at low speed for the observer.
+	float (*foc_get_vd_raw)(void);
+	float (*foc_get_vq_raw)(void);
+
+	// Raw drive of the bridge, for measurements on a motor at rest. A callback in the ADC interrupt
+	// of the motor sets the voltage of each half period. The firmware ends the drive on a fault, the
+	// kill switch, the app timeout, a late interrupt, a current or voltage out of its limits, or when
+	// the thread that started it stops calling foc_raw_state for FOC_RAW_ALIVE_MS.
+	// The motor of the calling thread. False when it cannot have the drive.
+	bool (*foc_raw_info)(foc_raw_info_t *info);
+	// From a thread: take the bridge of the motor of that thread when it is at rest and the other
+	// motor is off, with current as the largest current of the drive. Returns FOC_RAW_RUNNING, or
+	// the code of what stopped it. From the next V0 sample on cb runs at each V0 and V7 until the
+	// drive ends. Commands to the motor are locked out until the state that ends it is read. Call
+	// foc_raw_start, foc_raw_state and foc_raw_stop from the same thread.
+	int (*foc_raw_start)(foc_raw_cb_t cb, void *arg, float current);
+	// From the callback: the alpha and beta volts for the next half period, with the flags
+	// FOC_RAW_EARLY and FOC_RAW_ZERO. On false the drive has ended and the callback must return.
+	bool (*foc_raw_set)(float alpha, float beta, int flags);
+	// From the thread, at least every FOC_RAW_ALIVE_MS while the drive runs.
+	int (*foc_raw_state)(void);
+	// End the drive. It has left the bridge on return.
+	void (*foc_raw_stop)(void);
+
+	// The last ADC sample, also from the PWM callback: the three phase currents in A, or in ADC
+	// counts less their offsets when raw, and the three phase voltages in V.
+	void (*mc_get_phase_currents)(float *curr, bool raw);
+	void (*mc_get_phase_voltages)(float *volts);
+	// Motor phase in degrees, 0 to 360
+	float (*foc_get_phase)(void);
+	mc_state (*mc_get_state)(void);
+	// Handler of the commands that the firmware does not handle, such as COMM_SAMPLE_PRINT of the
+	// Sampled Data page of VESC Tool: the packet with its id first, and the function that replies to
+	// where it came from. There is one handler. NULL removes it.
+	bool (*set_command_handler)(void (*func)(unsigned char *data, unsigned int len,
+			void (*reply_func)(unsigned char *data, unsigned int len)));
+	// The input voltage of the last ADC sample, also from the PWM callback. mc_get_input_voltage_filtered
+	// is too slow for the ripple.
+	float (*mc_get_input_voltage)(void);
 } vesc_c_if;
 
 typedef struct {
@@ -689,7 +811,7 @@ typedef struct {
 #define VESC_IF		((vesc_c_if*)(0x1000F800))
 
 // Put this at the beginning of your source file
-#define HEADER		volatile int __attribute__((__section__(".program_ptr"))) prog_ptr;
+#define HEADER		volatile int __attribute__((__section__(".program_ptr"), visibility("hidden"))) prog_ptr;
 
 // Init function
 #define INIT_FUN	bool __attribute__((__section__(".init_fun"))) init
@@ -703,7 +825,7 @@ typedef struct {
 // The argument that was set in the init function (same as the one you get in stop_fun)
 #define ARG			(*VESC_IF->get_arg(PROG_ADDR))
 
-extern volatile int prog_ptr;
+extern volatile int prog_ptr __attribute__((visibility("hidden")));
 
 #endif  // VESC_C_IF_H
 
