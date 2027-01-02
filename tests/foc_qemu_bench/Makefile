@@ -107,6 +107,7 @@ SRCS := \
 	$(ROOT_DIR)/motor/foc_math.c \
 	$(ROOT_DIR)/motor/foc_1dof.c \
 	$(ROOT_DIR)/motor/foc_flux.c \
+	$(ROOT_DIR)/motor/battery.c \
 	$(ROOT_DIR)/motor/foc_temp.c \
 	$(ROOT_DIR)/motor/foc_raw.c \
 	$(ROOT_DIR)/motor/hfi_foc.c \
