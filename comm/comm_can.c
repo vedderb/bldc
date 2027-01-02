@@ -1213,6 +1213,10 @@ CANRxFrame *comm_can_get_rx_frame(int interface) {
 		}
 	}
 #endif
+	// Classic CAN payloads are at most 8 bytes; STM32 bxCAN passes raw DLC 9..15.
+	if (res && res->DLC > 8) {
+		res->DLC = 8;
+	}
 	chMtxUnlock(&can_rx_mtx);
 #else
 	(void)interface;
