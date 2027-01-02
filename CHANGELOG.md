@@ -1,5 +1,5 @@
 ### 8.00
-#### TBD
+#### Beta, release TBD
 * LC-HFI: sensorless from standstill. Tracks the rotor at standstill and low speed with a high frequency carrier that is calibrated for the motor under load, which the Sensorless Setup package does. Uses the back-EMF as soon as there is some, which makes it quieter, and then hands over to the observer.
 * Saturated flux observer, which is the default observer now. It uses a model of how the iron saturates with the current, as a fixed inductance gives an angle error under load. It also adapts the resistance and the magnet flux while running, and the current controller uses its flux model. The Sensorless Setup package calibrates it without an encoder or a test bench. It works much better than the older observers on the many different motors that it was tested on, handles higher ERPM and starts propellers much better, also without HFI. The largest gain is on IPM and other salient motors under load, which were hard for the older observers. Calibrate it for those, as the default settings are often not enough. In the FOC simulator it passed 94 % of the tests on 85 motors when calibrated and 86 % with the default settings, where the older observers passed at most 57 %.
 * The FOC interrupt takes about half the time.
