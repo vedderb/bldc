@@ -116,6 +116,34 @@ static uint64_t m_runtime_last;
 FOC_CCMRAM static volatile motor_if_state_t m_motor_2;
 static volatile setup_stats m_stats_2;
 #endif
+// VESC MOTORPOSITION LOT2: per-motor origin generation, for DroneCAN.
+static uint32_t motorpos_generation[2] = {1U, 1U};
+static uint32_t motorpos_change_active[2];
+
+static unsigned motorpos_index(void) {
+#ifdef HW_HAS_DUAL_MOTORS
+    return motor_now() == &m_motor_2 ? 1U : 0U;
+#else
+    return 0U;
+#endif
+}
+/* Writers may overlap. The active count rejects samples during a reset,
+ * while the generation detects resets fully between two reader snapshots.
+ * SEQ_CST also orders the tachometer write between begin and end markers.
+ */
+static void motorpos_begin_change(unsigned i) {
+    (void)__atomic_add_fetch(&motorpos_change_active[i], 1U, __ATOMIC_SEQ_CST);
+}
+static void motorpos_end_change(unsigned i) {
+    (void)__atomic_add_fetch(&motorpos_generation[i], 1U, __ATOMIC_SEQ_CST);
+    (void)__atomic_sub_fetch(&motorpos_change_active[i], 1U, __ATOMIC_SEQ_CST);
+}
+uint32_t mc_interface_get_tachometer_generation(void) {
+    return __atomic_load_n(&motorpos_generation[motorpos_index()], __ATOMIC_SEQ_CST);
+}
+bool mc_interface_tachometer_change_active(void) {
+    return __atomic_load_n(&motorpos_change_active[motorpos_index()], __ATOMIC_SEQ_CST) != 0U;
+}
 
 static inline volatile setup_stats *stats_of(volatile motor_if_state_t *motor) {
 #ifdef HW_HAS_DUAL_MOTORS
@@ -167,6 +195,9 @@ static THD_WORKING_AREA(stat_thread_wa, 512);
 static THD_FUNCTION(stat_thread, arg);
 
 void mc_interface_init(bool reset_conf) {
+    // VESC MOTORPOSITION LOT3C1: both-motor reinitialization guard.
+    motorpos_begin_change(0U);
+    motorpos_begin_change(1U);
 	memset((void*)&m_motor_1, 0, sizeof(motor_if_state_t));
 	m_motor_1.m_foc = mcpwm_foc_get_motor_state(false);
 #ifdef HW_HAS_DUAL_MOTORS
@@ -256,6 +287,8 @@ void mc_interface_init(bool reset_conf) {
 #endif
 
 	bms_init((bms_config*)&m_motor_1.m_conf.bms);
+    motorpos_end_change(1U);
+    motorpos_end_change(0U);
 }
 
 int mc_interface_motor_now(void) {
@@ -353,8 +386,22 @@ void mc_interface_sanitize_configuration(mc_configuration *conf) {
 
 void mc_interface_set_configuration(mc_configuration *configuration) {
 	volatile motor_if_state_t *motor = motor_now();
+    // Conservatively re-baseline on any motor configuration update.
+    const unsigned motorpos_i = motorpos_index();
+    motorpos_begin_change(motorpos_i);
 
 	mc_interface_sanitize_configuration(configuration);
+
+#ifdef HW_HAS_DUAL_MOTORS
+    // The shared FOC reinit clears tachometers on BOTH physical motors.
+    // A motor-type change in either motor therefore invalidates both origins.
+    const bool motorpos_reinit_both =
+        motor->m_conf.motor_type != configuration->motor_type;
+    const unsigned motorpos_other_i = motorpos_i ^ 1U;
+    if (motorpos_reinit_both) {
+        motorpos_begin_change(motorpos_other_i);
+    }
+#endif
 
 	if (motor->m_conf.m_sensor_port_mode != configuration->m_sensor_port_mode) {
 		encoder_deinit();
@@ -436,6 +483,12 @@ void mc_interface_set_configuration(mc_configuration *configuration) {
 	}
 
 	bms_init(&configuration->bms);
+#ifdef HW_HAS_DUAL_MOTORS
+    if (motorpos_reinit_both) {
+        motorpos_end_change(motorpos_other_i);
+    }
+#endif
+    motorpos_end_change(motorpos_i);
 }
 
 bool mc_interface_dccal_done(void) {
@@ -1111,6 +1164,8 @@ float mc_interface_get_abs_motor_current_unbalance(void) {
 }
 
 int mc_interface_set_tachometer_value(int steps) {
+    const unsigned motorpos_i = motorpos_index();
+    motorpos_begin_change(motorpos_i);
 	int ret = 0;
 	if (IS_DC(&motor_now()->m_conf)) {
 		ret = mcpwm_dc_set_tachometer_value(DIR_MULT * steps);
@@ -1118,10 +1173,15 @@ int mc_interface_set_tachometer_value(int steps) {
 		ret = mcpwm_foc_set_tachometer_value(DIR_MULT * steps);
 	}
 
+    motorpos_end_change(motorpos_i);
 	return DIR_MULT * ret;
 }
 
 int mc_interface_get_tachometer_value(bool reset) {
+    const unsigned motorpos_i = motorpos_index();
+    if (reset) {
+        motorpos_begin_change(motorpos_i);
+    }
 	int ret = 0;
 
 	if (IS_DC(&motor_now()->m_conf)) {
@@ -1130,6 +1190,9 @@ int mc_interface_get_tachometer_value(bool reset) {
 		ret = mcpwm_foc_get_tachometer_value(reset);
 	}
 
+    if (reset) {
+        motorpos_end_change(motorpos_i);
+    }
 	return DIR_MULT * ret;
 }
 
