@@ -1,26 +1,47 @@
 ### 8.00
 #### TBD
+* LC-HFI: sensorless from standstill. Tracks the rotor at standstill and low speed with a high frequency carrier that is calibrated for the motor under load, which the Sensorless Setup package does. Uses the back-EMF as soon as there is some, which makes it quieter, and then hands over to the observer.
+* Saturated flux observer, which is the default observer now. It uses a model of how the iron saturates with the current, as a fixed inductance gives an angle error under load. It also adapts the resistance and the magnet flux while running, and the current controller uses its flux model. The Sensorless Setup package calibrates it without an encoder or a test bench. It works much better than the older observers on the many different motors that it was tested on, handles higher ERPM and starts propellers much better, also without HFI. The largest gain is on IPM and other salient motors under load, which were hard for the older observers. Calibrate it for those, as the default settings are often not enough. In the FOC simulator it passed 94 % of the tests on 85 motors when calibrated and 86 % with the default settings, where the older observers passed at most 57 %.
+* The FOC interrupt takes about half the time.
+* Motor temperature without a sensor: the sensor type Estimate measures the resistance of the winding while driving and learns how the motor heats up. It lowers the current and gives no fault.
 * Major IMU refactor, IMU DRDY support. See https://github.com/vedderb/bldc/pull/917
 * MT6835 encoder support: https://github.com/vedderb/bldc/pull/916
+* Added PWM + ABI Inverted encoder mode.
 * New kill switch modes.
 * Added crash_diag terminal command: https://github.com/vedderb/bldc/pull/877
 * The motor stops and the MCU resets when the motor control interrupt is stuck for 200 us, e.g. in the callback of a package. That took up to 33 ms with the watchdog. crash_diag shows where it was stuck.
 * Crashes stop the motor before anything else, also when the stack has overflowed.
+* The watchdog runs in a thread of its own, and flash writes can no longer get in the way of each other.
+* A software I2C bus that is stuck recovers, and takes less time when it fails.
+* SPI encoders give a fault when the AS5047 without MOSI is disconnected, or when more than 5 % of the reads of the MT6816 are wrong.
 * LispBM:
-	* Improve stability when not using the image system
+	* Bytecode VM: VESC Tool compiles scripts to bytecode before the upload. Compiled functions ran 13 to 52 times faster than interpreted ones in the speed test on the ESP32, with similar numbers here. Code that mostly calls built-in functions gains less. Code that is not compiled runs as before.
+	* LispBM memory grows from 28,672 to 42,368 bytes.
+	* Writing to flash from a script stops a running motor, e.g. with move-to-flash or image-save.
+	* Improved stability when not using the image system.
 	* Many new extensions and access to more configuration parameters.
+	* Added foc-set-id-override and get-temp-mot-est.
 	* uart-write can write a part of an array, with an offset and a length.
 	* Showing the variables in VESC Tool pauses scripts for a shorter time.
-* Added PWM + ABI Inverted encoder mode.
+	* get-rpm-fast, get-rpm-faster, get-rpm-set and get-speed-set now follow Invert Motor Direction like get-rpm. This flips their sign on inverted motors.
 * App ADC coasting brake support.
-* App ADC reduntant dual throttle support.
+* App ADC redundant dual throttle support.
 * Bug fix on dual hardware where motor2 configuration could be reset.
+* Fixed 73 small bugs in CAN, UAVCAN, FOC, the apps, the configuration and LispBM. See https://github.com/vedderb/bldc/pull/1014 and https://github.com/vedderb/bldc/pull/1015. Some that users may have noticed:
+	* The servo output ran at twice the frequency on dual hardware.
+	* Ah and Wh counted too little after a few Ah.
+	* Traction control could brake the faster wheel instead of lowering its torque.
+	* SET_CURRENT over CAN with an off delay read its two values in the wrong order, which could give the maximum motor current.
+	* Braking could briefly drive forward when the negative ramping time was 0.
+	* The first PPM pulse after boot was read as half throttle.
+	* app-adc-override-dec stayed in force after the script had stopped.
 * Better UAVCAN support on dual hardware: both motors can be controlled.
 * UAVCAN: the speed in RPMCommand is the RPM of the motor now, as in the status message, and no longer ERPM. Systems that send ERPM have to divide it by the number of pole pairs, or the motor runs too fast.
 * UAVCAN: parameters outside their limits are no longer stored, such as a baud rate that does not exist.
 * Removed the built-in Black Magic Probe, which now is the SWD Programmer package. This frees about 30 KB of flash.
+* Removed the buffer for Sampled Data. That page of VESC Tool needs the Sampled Data package now.
 * Native libraries can use the SWD pins of the built-in nRF module as VESC_PIN_NRF_SWDIO and VESC_PIN_NRF_SWCLK.
-* LispBM: get-rpm-fast, get-rpm-faster, get-rpm-set and get-speed-set now follow Invert Motor Direction like get-rpm. This flips their sign on inverted motors.
+* Native libraries can use the bridge directly for measurements, read unfiltered currents and voltages, and answer commands that the firmware does not know.
 * Every angle source compensates the delay between the current sample and the applied voltage, depending on the sample mode: the observers, Hall sensors and all encoders. Improves operation at high ERPM compared to the switching frequency, e.g. in field weakening. Observer Offset (foc_observer_offset) is removed, as the observers align their angle with the current sample themselves.
 * The encoder is read at the start of the control loop, closer to the current samples.
 * Overmodulation: the observer, vd/vq and the power estimate use the voltage that is applied after clipping to the hexagon, instead of the requested voltage.
@@ -28,15 +49,24 @@
 * 1-DOF voltage angle control for operation at the voltage limit (foc_1dof_mode). When the current controllers saturate, one controller sets the angle of the full voltage vector, including overmodulation, to reach the requested torque. Gives considerably more power above base speed. The MTPV limit comes from the motor model, the measured flux or extremum seeking. Respects the motor, field weakening and battery current limits, and replaces field weakening when selected.
 * Option to short the phases on over voltage, overspeed and encoder faults instead of switching them off (m_fault_short_phases). Switched off phases charge the input through the body diodes above the speed where the back-EMF exceeds the input voltage. Only used when the short-circuit current together with the current at the fault stays below the absolute maximum current, and held together with the fault until the back-EMF is below the input voltage, or per fault released after the fault stop time (m_fault_short_release), with field weakening starting from the d axis current of the short.
 * MTPA: removed the IQ Target mode, IQ Measured is the only one left. It now solves for the d axis current at the total current, where it took the measured iq as the total current, which gave too little d axis current. The current angle is no longer limited to 45 degrees, which strongly saturated motors need at peak current.
-* Saturation compensation: the Factor, Lambda and Lambda and Factor modes and the saturation compensation factor are removed, as they did not work well. In their place is a saturation model with its own Lq and Ld at zero current (foc_sat_lq0 and foc_sat_ld0), a part of Lq that does not saturate (foc_sat_lq_floor), a q axis saturation current that changes with id (foc_sat_iq and foc_sat_iqx), linear and quadratic cross saturation currents (foc_sat_ix and foc_sat_ixx) and d axis saturation currents (foc_sat_id and foc_sat_idd). The d axis flux comes from the co-energy, so that the model is reciprocal, and it follows the flux maps of strongly saturated traction motors within a few percent. foc_sat_comp_mode is now a bitfield of what uses it: the observer, with the q axis inductance of the model at the measured currents and the active flux, which keeps its angle on the rotor d axis also with saliency and saturation, and with the lambda compensation observers the flux linkage estimate stays the magnet flux and the model adds the change of the active flux with the current; MTPA, at the maximum torque of the model from its apparent and incremental inductances at the measured currents; the current controller decoupling, with the flux of the model; and the current controller Kp, of each axis from its incremental inductance, Ld and Lq and with the model their drop with the current, so that the bandwidth stays the same at all currents, with Ki as it is, and at least 5 % of Kp at zero current. The Standstill Saturation and Sensorless Setup packages fit the parameters.
+* Saturation compensation: a new saturation model replaces the Factor, Lambda and Lambda and Factor modes and the saturation compensation factor, which did not work well. It follows the flux maps of strongly saturated traction motors within a few percent. The Standstill Saturation and Sensorless Setup packages fit the parameters.
+	* Inductances at zero current: foc_sat_lq0 and foc_sat_ld0.
+	* Q axis saturation: foc_sat_iq, foc_sat_iqx for how it changes with id, and foc_sat_lq_floor for the part of Lq that does not saturate.
+	* D axis saturation: foc_sat_id and foc_sat_idd.
+	* Cross saturation: foc_sat_ix (linear) and foc_sat_ixx (quadratic). The d axis flux comes from the co-energy, so that the model is reciprocal.
+	* foc_sat_comp_mode is now a bitfield that selects what uses the compensation:
+		* Observer: the angle stays on the rotor d axis also with saliency and saturation. With the lambda compensation observers, the flux linkage estimate stays the magnet flux.
+		* MTPA: uses the maximum torque of the model at the measured currents.
+		* Current controller decoupling: uses the flux of the model.
+		* Current controller Kp: follows the inductance of each axis, so that the bandwidth stays the same at all currents. Uses Ld and Lq, and with the model also their drop with the current. Ki is not changed, and Kp is at least 5 % of its value at zero current.
 * The motor current sign in the realtime data comes from the filtered input current. Without load in field weakening it used to flip with the ripple, which made the motor current far too low.
 * FOC battery current limit from the power balance of the current targets, which includes the d axis current from MTPA and field weakening. Holds the limit when braking and at low speed, and a slow trim from the measured input current corrects motor parameter errors.
 * Removed the input current map (l_in_current_map_start and l_in_current_map_filter), as the new battery current limit replaces it.
 * Removed BLDC (six-step) motor mode, including its sensorless and hall commutation and the BLDC parameter detection: the terminal commands param_detect, rpm_dep and measure_linkage, and COMM_DETECT_MOTOR_PARAM and COMM_DETECT_MOTOR_FLUX_LINKAGE, which are no longer answered.
+* Removed the BLDC parameters from the motor configuration, and the full brake speeds l_max_erpm_fbrake and l_max_erpm_fbrake_cc, which only app_sten used. Native libraries read 0 for them, and setting them does nothing.
 * DC motor mode has its own small drive. The current is sampled in the same interrupt as the control loop, and starting while the motor coasts follows its direction.
 * Motor type numbers: FOC is 0, where BLDC was, and DC stays 1. Any other number, such as 2 for FOC before, runs FOC.
-* Removed the MXV observers. The saturated flux observer is the default observer, and its number is now 4.
-* Removed the BLDC parameters from the motor configuration, and the full brake speeds l_max_erpm_fbrake and l_max_erpm_fbrake_cc, which only app_sten used. Native libraries read 0 for them, and setting them does nothing.
+* Removed the MXV observers. Number 4 is the saturated flux observer now.
 * Removed the virtual motor and its terminal commands connect_virtual_motor and disconnect_virtual_motor. The FOC simulator in tests/foc_sim replaces it. This frees about 2.4 KB of flash.
 
 ### 7.00
