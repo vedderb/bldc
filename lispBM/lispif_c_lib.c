@@ -843,6 +843,369 @@ static void lib_shutdown_disable(bool disable) {
 	SHUTDOWN_SET_SAMPLING_DISABLED(disable);
 }
 
+static const vesc_c_if cif_init = {
+	// LBM
+	.lbm_add_extension = lib_add_extension,
+	.lbm_block_ctx_from_extension = lbm_block_ctx_from_extension,
+	.lbm_unblock_ctx = lbm_unblock_ctx,
+	.lbm_get_current_cid = lbm_get_current_cid,
+	.lbm_set_error_reason = lib_lbm_set_error_reason,
+	.lbm_pause_eval_with_gc = lbm_pause_eval_with_gc,
+	.lbm_continue_eval = lbm_continue_eval,
+	.lbm_send_message = lbm_send_message,
+	.lbm_eval_is_paused = lib_eval_is_paused,
+
+	.lbm_cons = lbm_cons,
+	.lbm_car = lbm_car,
+	.lbm_cdr = lbm_cdr,
+	.lbm_list_destructive_reverse = lbm_list_destructive_reverse,
+	.lbm_create_byte_array = lib_create_byte_array,
+
+	.lbm_add_symbol_const = lbm_add_symbol_const,
+	.lbm_get_symbol_by_name = lbm_get_symbol_by_name,
+
+	.lbm_enc_i = lbm_enc_i,
+	.lbm_enc_u = lbm_enc_u,
+	.lbm_enc_char = lbm_enc_char,
+	.lbm_enc_float = lbm_enc_float,
+	.lbm_enc_u32 = lbm_enc_u32,
+	.lbm_enc_i32 = lbm_enc_i32,
+	.lbm_enc_sym = lbm_enc_sym,
+
+	.lbm_dec_as_float = lbm_dec_as_float,
+	.lbm_dec_as_u32 = lbm_dec_as_u32,
+	.lbm_dec_as_i32 = lbm_dec_as_i32,
+	.lbm_dec_char = lbm_dec_char,
+	.lbm_dec_str = lbm_dec_str,
+	.lbm_dec_sym = lbm_dec_sym,
+
+	.lbm_is_byte_array = lbm_is_array_r,
+	.lbm_is_cons = lbm_is_cons,
+	.lbm_is_number = lbm_is_number,
+	.lbm_is_char = lbm_is_char,
+	.lbm_is_symbol = lbm_is_symbol,
+
+	.lbm_enc_sym_nil = ENC_SYM_NIL,
+	.lbm_enc_sym_true = ENC_SYM_TRUE,
+	.lbm_enc_sym_terror = ENC_SYM_TERROR,
+	.lbm_enc_sym_eerror = ENC_SYM_EERROR,
+	.lbm_enc_sym_merror = ENC_SYM_MERROR,
+
+	.lbm_is_symbol_nil = lbm_is_symbol_nil,
+	.lbm_is_symbol_true = lbm_is_symbol_true,
+
+	// Os
+	.sleep_ms = lib_sleep_ms,
+	.sleep_us = lib_sleep_us,
+	.system_time = lib_system_time,
+	.ts_to_age_s = lib_ts_to_age_s,
+	.printf = commands_printf_lisp,
+	.malloc = lbm_malloc_reserve,
+	.free = lbm_free,
+	.spawn = lispif_spawn,
+	.request_terminate = lib_request_terminate,
+	.should_terminate = lib_should_terminate,
+	.get_arg = lib_get_arg,
+
+	// ST IO
+	.set_pad_mode = lib_set_pad_mode,
+	.set_pad = lib_set_pad,
+	.clear_pad = lib_clear_pad,
+
+	// Abstract IO
+	.io_set_mode = lib_io_set_mode,
+	.io_write = lib_io_write,
+	.io_read = lib_io_read,
+	.io_read_analog = lib_io_read_analog,
+	.io_get_st_pin = lib_io_get_st_pin,
+
+	// CAN
+	.can_set_sid_cb = comm_can_set_sid_rx_callback,
+	.can_set_eid_cb = comm_can_set_eid_rx_callback,
+	.can_transmit_sid = comm_can_transmit_sid_wrapper,
+	.can_transmit_eid = comm_can_transmit_eid_wrapper,
+	.can_send_buffer = comm_can_send_buffer,
+	.can_set_duty = comm_can_set_duty,
+	.can_set_current = comm_can_set_current,
+	.can_set_current_off_delay = comm_can_set_current_off_delay,
+	.can_set_current_brake = comm_can_set_current_brake,
+	.can_set_rpm = comm_can_set_rpm,
+	.can_set_pos = comm_can_set_pos,
+	.can_set_current_rel = comm_can_set_current_rel,
+	.can_set_current_rel_off_delay = comm_can_set_current_rel_off_delay,
+	.can_set_current_brake_rel = comm_can_set_current_brake_rel,
+	.can_ping = comm_can_ping,
+	.can_get_status_msg_index = comm_can_get_status_msg_index,
+	.can_get_status_msg_id = comm_can_get_status_msg_id,
+	.can_get_status_msg_2_index = comm_can_get_status_msg_2_index,
+	.can_get_status_msg_2_id = comm_can_get_status_msg_2_id,
+	.can_get_status_msg_3_index = comm_can_get_status_msg_3_index,
+	.can_get_status_msg_3_id = comm_can_get_status_msg_3_id,
+	.can_get_status_msg_4_index = comm_can_get_status_msg_4_index,
+	.can_get_status_msg_4_id = comm_can_get_status_msg_4_id,
+	.can_get_status_msg_5_index = comm_can_get_status_msg_5_index,
+	.can_get_status_msg_5_id = comm_can_get_status_msg_5_id,
+	.can_get_status_msg_6_index = comm_can_get_status_msg_6_index,
+	.can_get_status_msg_6_id = comm_can_get_status_msg_6_id,
+
+	// Motor Control
+	.mc_motor_now = mc_interface_motor_now,
+	.mc_select_motor_thread = mc_interface_select_motor_thread,
+	.mc_get_motor_thread = mc_interface_get_motor_thread,
+	.mc_dccal_done = mc_interface_dccal_done,
+	.mc_set_pwm_callback = mc_interface_set_pwm_callback,
+	.mc_get_fault = mc_interface_get_fault,
+	.mc_fault_to_string = mc_interface_fault_to_string,
+	.mc_set_duty = mc_interface_set_duty,
+	.mc_set_duty_noramp = mc_interface_set_duty_noramp,
+	.mc_set_pid_speed = mc_interface_set_pid_speed,
+	.mc_set_pid_pos = mc_interface_set_pid_pos,
+	.mc_set_current = mc_interface_set_current,
+	.mc_set_brake_current = mc_interface_set_brake_current,
+	.mc_set_current_rel = mc_interface_set_current_rel,
+	.mc_set_brake_current_rel = mc_interface_set_brake_current_rel,
+	.mc_set_handbrake = mc_interface_set_handbrake,
+	.mc_set_handbrake_rel = mc_interface_set_handbrake_rel,
+	.mc_set_tachometer_value = mc_interface_set_tachometer_value,
+	.mc_release_motor = mc_interface_release_motor,
+	.mc_wait_for_motor_release = mc_interface_wait_for_motor_release,
+	.mc_get_duty_cycle_now = mc_interface_get_duty_cycle_now,
+	.mc_get_sampling_frequency_now = mc_interface_get_sampling_frequency_now,
+	.mc_get_rpm = mc_interface_get_rpm,
+	.mc_get_amp_hours = mc_interface_get_amp_hours,
+	.mc_get_amp_hours_charged = mc_interface_get_amp_hours_charged,
+	.mc_get_watt_hours = mc_interface_get_watt_hours,
+	.mc_get_watt_hours_charged = mc_interface_get_watt_hours_charged,
+	.mc_get_tot_current = mc_interface_get_tot_current,
+	.mc_get_tot_current_filtered = mc_interface_get_tot_current_filtered,
+	.mc_get_tot_current_directional = mc_interface_get_tot_current_directional,
+	.mc_get_tot_current_directional_filtered = mc_interface_get_tot_current_directional_filtered,
+	.mc_get_tot_current_in = mc_interface_get_tot_current_in,
+	.mc_get_tot_current_in_filtered = mc_interface_get_tot_current_in_filtered,
+	.mc_get_input_voltage_filtered = mc_interface_get_input_voltage_filtered,
+	.mc_get_tachometer_value = mc_interface_get_tachometer_value,
+	.mc_get_tachometer_abs_value = mc_interface_get_tachometer_abs_value,
+	.mc_get_pid_pos_set = mc_interface_get_pid_pos_set,
+	.mc_get_pid_pos_now = mc_interface_get_pid_pos_now,
+	.mc_update_pid_pos_offset = mc_interface_update_pid_pos_offset,
+	.mc_temp_fet_filtered = mc_interface_temp_fet_filtered,
+	.mc_temp_motor_filtered = mc_interface_temp_motor_filtered,
+	.mc_get_battery_level = mc_interface_get_battery_level,
+	.mc_get_speed = mc_interface_get_speed,
+	.mc_get_distance = mc_interface_get_distance,
+	.mc_get_distance_abs = mc_interface_get_distance_abs,
+	.mc_get_odometer = mc_interface_get_odometer,
+	.mc_set_odometer = mc_interface_set_odometer,
+	.mc_set_current_off_delay = mc_interface_set_current_off_delay,
+	.mc_stat_speed_avg = mc_interface_stat_speed_avg,
+	.mc_stat_speed_max = mc_interface_stat_speed_max,
+	.mc_stat_power_avg = mc_interface_stat_power_avg,
+	.mc_stat_power_max = mc_interface_stat_power_max,
+	.mc_stat_current_avg = mc_interface_stat_current_avg,
+	.mc_stat_current_max = mc_interface_stat_current_max,
+	.mc_stat_temp_mosfet_avg = mc_interface_stat_temp_mosfet_avg,
+	.mc_stat_temp_mosfet_max = mc_interface_stat_temp_mosfet_max,
+	.mc_stat_temp_motor_avg = mc_interface_stat_temp_motor_avg,
+	.mc_stat_temp_motor_max = mc_interface_stat_temp_motor_max,
+	.mc_stat_count_time = mc_interface_stat_count_time,
+	.mc_stat_reset = mc_interface_stat_reset,
+
+	// Comm
+	.commands_process_packet = commands_process_packet,
+	.send_app_data = commands_send_app_data,
+	.set_app_data_handler = commands_set_app_data_handler,
+
+	// UART
+	.uart_start = lib_uart_start,
+	.uart_write = lib_uart_write,
+	.uart_read = lib_uart_read,
+
+	// Packets
+	.packet_init = packet_init,
+	.packet_reset = packet_reset,
+	.packet_process_byte = packet_process_byte,
+	.packet_send_packet = packet_send_packet,
+
+	// IMU
+	.imu_startup_done = imu_startup_done,
+	.imu_get_roll = imu_get_roll,
+	.imu_get_pitch = imu_get_pitch,
+	.imu_get_yaw = imu_get_yaw,
+	.imu_get_rpy = imu_get_rpy,
+	.imu_get_accel = imu_get_accel,
+	.imu_get_gyro = imu_get_gyro,
+	.imu_get_mag = imu_get_mag,
+	.imu_derotate = imu_derotate,
+	.imu_get_accel_derotated = imu_get_accel_derotated,
+	.imu_get_gyro_derotated = imu_get_gyro_derotated,
+	.imu_get_quaternions = imu_get_quaternions,
+	.imu_get_calibration = lib_imu_get_calibration,
+	.imu_set_yaw = imu_set_yaw,
+
+	// Terminal
+	.terminal_register_command_callback = terminal_register_command_callback,
+	.terminal_unregister_callback = terminal_unregister_callback,
+
+	// EEPROM
+	.read_eeprom_var = conf_general_read_eeprom_var_custom,
+	.store_eeprom_var = conf_general_store_eeprom_var_custom,
+
+	// Timeout
+	.timeout_reset = timeout_reset,
+	.timeout_has_timeout = timeout_has_timeout,
+	.timeout_secs_since_update = timeout_secs_since_update,
+
+	// Plot
+	.plot_init = commands_init_plot,
+	.plot_add_graph = commands_plot_add_graph,
+	.plot_set_graph = commands_plot_set_graph,
+	.plot_send_points = commands_send_plot_points,
+
+	// Custom config
+	.conf_custom_add_config = conf_custom_add_config,
+	.conf_custom_clear_configs = conf_custom_clear_configs,
+
+	// Settings
+	.get_cfg_float = lib_get_cfg_float,
+	.get_cfg_int = lib_get_cfg_int,
+	.set_cfg_float = lib_set_cfg_float,
+	.set_cfg_int = lib_set_cfg_int,
+	.store_cfg = lib_store_cfg,
+
+	// GNSS-struct that can be both read and updated
+	.mc_gnss = mc_interface_gnss,
+
+	// Mutex
+	.mutex_create = lib_mutex_create,
+	.mutex_lock = lib_mutex_lock,
+	.mutex_unlock = lib_mutex_unlock,
+
+	// Get ST io-pin from lbm symbol (this is only safe from extensions)
+	.lbm_symbol_to_io = lib_symbol_to_io,
+
+	// High resolution timer for short busy-wait sleeps and time measurement
+	.timer_time_now = timer_time_now,
+	.timer_seconds_elapsed_since = timer_seconds_elapsed_since,
+	.timer_sleep = timer_sleep,
+
+	// System lock (with counting)
+	.sys_lock = utils_sys_lock_cnt,
+	.sys_unlock = utils_sys_unlock_cnt,
+
+	// Unregister pointers to previously used reply function
+	.commands_unregister_reply_func = commands_unregister_reply_func,
+
+	// IMU AHRS functions and read callback
+	.imu_set_read_callback = imu_set_read_callback,
+	.ahrs_init_attitude_info = ahrs_init_attitude_info,
+	.ahrs_update_initial_orientation = ahrs_update_initial_orientation,
+	.ahrs_update_mahony_imu = ahrs_update_mahony_imu,
+	.ahrs_update_madgwick_imu = ahrs_update_madgwick_imu,
+	.ahrs_get_roll = ahrs_get_roll,
+	.ahrs_get_pitch = ahrs_get_pitch,
+	.ahrs_get_yaw = ahrs_get_yaw,
+
+	// Set custom encoder callbacks
+	.encoder_set_custom_callbacks = encoder_set_custom_callbacks,
+
+	// Store backup data
+	.store_backup_data = conf_general_store_backup_data,
+
+	// Input Devices
+	.get_remote_state = lib_get_remote_state,
+	.get_ppm = lispif_get_ppm,
+	.get_ppm_age = lib_get_ppm_age,
+	.app_is_output_disabled = app_is_output_disabled,
+
+	// NVM
+	.read_nvm = flash_helper_read_nvm,
+	.write_nvm = flash_helper_write_nvm,
+	.wipe_nvm = flash_helper_wipe_nvm,
+
+	// FOC
+	.foc_get_id = mcpwm_foc_get_id_filter,
+	.foc_get_iq = mcpwm_foc_get_iq_filter,
+	.foc_get_vd = mcpwm_foc_get_vd,
+	.foc_get_vq = mcpwm_foc_get_vq,
+	.foc_set_openloop_current = mc_interface_set_openloop_current,
+	.foc_set_openloop_phase = mc_interface_set_openloop_phase,
+	.foc_set_openloop_duty = mc_interface_set_openloop_duty,
+	.foc_set_openloop_duty_phase = mc_interface_set_openloop_duty_phase,
+
+	// Flat values
+	.lbm_start_flatten = lbm_start_flatten,
+	.lbm_finish_flatten = lbm_finish_flatten,
+	.f_b = f_b,
+	.f_cons = f_cons,
+	.f_float = f_float,
+	.f_i = f_i,
+	.f_i32 = f_i32,
+	.f_i64 = f_i64,
+	.f_lbm_array = f_lbm_array,
+	.f_sym = f_sym,
+	.f_u32 = f_u32,
+	.f_u64 = f_u64,
+
+	// Unblock unboxed
+	.lbm_unblock_ctx_unboxed = lbm_unblock_ctx_unboxed,
+
+	// System time
+	.system_time_ticks = chVTGetSystemTimeX,
+	.sleep_ticks = chThdSleep,
+
+	// FOC Audio
+	.foc_beep = mcpwm_foc_beep,
+	.foc_play_tone = mcpwm_foc_play_tone,
+	.foc_stop_audio = mcpwm_foc_stop_audio,
+	.foc_set_audio_sample_table = mcpwm_foc_set_audio_sample_table,
+	.foc_get_audio_sample_table = mcpwm_foc_get_audio_sample_table,
+	.foc_play_audio_samples = mcpwm_foc_play_audio_samples,
+
+	// Semaphores
+	.sem_create = lib_sem_create,
+	.sem_wait = lib_sem_wait,
+	.sem_signal = lib_sem_signal,
+	.sem_wait_to = lib_sem_wait_to,
+	.sem_reset = lib_sem_reset,
+
+	// 6.06+
+	.thread_set_priority = lib_thread_set_priority,
+	.shutdown_disable = lib_shutdown_disable,
+
+	// 7.00
+	.foc_set_fw_override = mcpwm_foc_set_fw_override,
+
+#ifdef LBM_USE_BYTECODE
+	.lbm_bc_format = LBM_BC_FORMAT_VERSION,
+	.lbm_bc_create = lbm_bc_create,
+#endif
+	.lbm_global_env_lookup = lbm_global_env_lookup,
+	.lbm_create_lisp_array = lbm_heap_allocate_lisp_array,
+	.lbm_get_name_by_symbol = lbm_get_name_by_symbol,
+	.lbm_dyn_lib_find = lbm_dyn_lib_find,
+
+	// 8.00
+	.foc_set_id_override = mcpwm_foc_set_id_override,
+	.foc_get_id_raw = mcpwm_foc_get_id,
+	.foc_get_iq_raw = mcpwm_foc_get_iq,
+	.foc_update_openloop_phase = mc_interface_update_openloop_phase,
+	.mc_isr_motor = mcpwm_foc_isr_motor,
+	.foc_get_vd_raw = mcpwm_foc_get_vd_raw,
+	.foc_get_vq_raw = mcpwm_foc_get_vq_raw,
+	.foc_raw_info = foc_raw_info,
+	.foc_raw_start = foc_raw_start,
+	.foc_raw_set = foc_raw_set,
+	.foc_raw_state = foc_raw_state,
+	.foc_raw_stop = foc_raw_stop,
+	.mc_get_phase_currents = mc_interface_get_phase_currents,
+	.mc_get_phase_voltages = mc_interface_get_phase_voltages,
+	.foc_get_phase = mcpwm_foc_get_phase,
+	.mc_get_state = mc_interface_get_state,
+	.set_command_handler = commands_set_command_handler,
+	.mc_get_input_voltage = lib_mc_get_input_voltage,
+
+};
+
 lbm_value ext_load_native_lib(lbm_value *args, lbm_uint argn) {
 	lbm_value res = lbm_enc_sym(SYM_EERROR);
 
@@ -853,368 +1216,12 @@ lbm_value ext_load_native_lib(lbm_value *args, lbm_uint argn) {
 	lbm_array_header_t *array = (lbm_array_header_t *)lbm_car(args[0]);
 
 	if (!lib_init_done) {
-		memset((char*)cif.pad, 0, 2048);
-
-		// LBM
-		cif.cif.lbm_add_extension = lib_add_extension;
-		cif.cif.lbm_block_ctx_from_extension = lbm_block_ctx_from_extension;
-		cif.cif.lbm_unblock_ctx = lbm_unblock_ctx;
-		cif.cif.lbm_get_current_cid = lbm_get_current_cid;
-		cif.cif.lbm_set_error_reason = lib_lbm_set_error_reason;
-		cif.cif.lbm_pause_eval_with_gc = lbm_pause_eval_with_gc;
-		cif.cif.lbm_continue_eval = lbm_continue_eval;
-		cif.cif.lbm_send_message = lbm_send_message;
-		cif.cif.lbm_eval_is_paused = lib_eval_is_paused;
-
-		cif.cif.lbm_cons = lbm_cons;
-		cif.cif.lbm_car = lbm_car;
-		cif.cif.lbm_cdr = lbm_cdr;
-		cif.cif.lbm_list_destructive_reverse = lbm_list_destructive_reverse;
-		cif.cif.lbm_create_byte_array = lib_create_byte_array;
-
-		cif.cif.lbm_add_symbol_const = lbm_add_symbol_const;
-		cif.cif.lbm_get_symbol_by_name = lbm_get_symbol_by_name;
-
-		cif.cif.lbm_enc_i = lbm_enc_i;
-		cif.cif.lbm_enc_u = lbm_enc_u;
-		cif.cif.lbm_enc_char = lbm_enc_char;
-		cif.cif.lbm_enc_float = lbm_enc_float;
-		cif.cif.lbm_enc_u32 = lbm_enc_u32;
-		cif.cif.lbm_enc_i32 = lbm_enc_i32;
-		cif.cif.lbm_enc_sym = lbm_enc_sym;
-
-		cif.cif.lbm_dec_as_float = lbm_dec_as_float;
-		cif.cif.lbm_dec_as_u32 = lbm_dec_as_u32;
-		cif.cif.lbm_dec_as_i32 = lbm_dec_as_i32;
-		cif.cif.lbm_dec_char = lbm_dec_char;
-		cif.cif.lbm_dec_str = lbm_dec_str;
-		cif.cif.lbm_dec_sym = lbm_dec_sym;
-
-		cif.cif.lbm_is_byte_array = lbm_is_array_r;
-		cif.cif.lbm_is_cons = lbm_is_cons;
-		cif.cif.lbm_is_number = lbm_is_number;
-		cif.cif.lbm_is_char = lbm_is_char;
-		cif.cif.lbm_is_symbol = lbm_is_symbol;
-
-		cif.cif.lbm_enc_sym_nil = ENC_SYM_NIL;
-		cif.cif.lbm_enc_sym_true = ENC_SYM_TRUE;
-		cif.cif.lbm_enc_sym_terror = ENC_SYM_TERROR;
-		cif.cif.lbm_enc_sym_eerror = ENC_SYM_EERROR;
-		cif.cif.lbm_enc_sym_merror = ENC_SYM_MERROR;
-
-		cif.cif.lbm_is_symbol_nil = lbm_is_symbol_nil;
-		cif.cif.lbm_is_symbol_true = lbm_is_symbol_true;
-
-		// Os
-		cif.cif.sleep_ms = lib_sleep_ms;
-		cif.cif.sleep_us = lib_sleep_us;
-		cif.cif.system_time = lib_system_time;
-		cif.cif.ts_to_age_s = lib_ts_to_age_s;
-		cif.cif.printf = commands_printf_lisp;
-		cif.cif.malloc = lbm_malloc_reserve;
-		cif.cif.free = lbm_free;
-		cif.cif.spawn = lispif_spawn;
-		cif.cif.request_terminate = lib_request_terminate;
-		cif.cif.should_terminate = lib_should_terminate;
-		cif.cif.get_arg = lib_get_arg;
-
-		// ST IO
-		cif.cif.set_pad_mode = lib_set_pad_mode;
-		cif.cif.set_pad = lib_set_pad;
-		cif.cif.clear_pad = lib_clear_pad;
-
-		// Abstract IO
-		cif.cif.io_set_mode = lib_io_set_mode;
-		cif.cif.io_write = lib_io_write;
-		cif.cif.io_read = lib_io_read;
-		cif.cif.io_read_analog = lib_io_read_analog;
-		cif.cif.io_get_st_pin = lib_io_get_st_pin;
-
-		// CAN
-		cif.cif.can_set_sid_cb = comm_can_set_sid_rx_callback;
-		cif.cif.can_set_eid_cb = comm_can_set_eid_rx_callback;
-		cif.cif.can_transmit_sid = comm_can_transmit_sid_wrapper;
-		cif.cif.can_transmit_eid = comm_can_transmit_eid_wrapper;
-		cif.cif.can_send_buffer = comm_can_send_buffer;
-		cif.cif.can_set_duty = comm_can_set_duty;
-		cif.cif.can_set_current = comm_can_set_current;
-		cif.cif.can_set_current_off_delay = comm_can_set_current_off_delay;
-		cif.cif.can_set_current_brake = comm_can_set_current_brake;
-		cif.cif.can_set_rpm = comm_can_set_rpm;
-		cif.cif.can_set_pos = comm_can_set_pos;
-		cif.cif.can_set_current_rel = comm_can_set_current_rel;
-		cif.cif.can_set_current_rel_off_delay = comm_can_set_current_rel_off_delay;
-		cif.cif.can_set_current_brake_rel = comm_can_set_current_brake_rel;
-		cif.cif.can_ping = comm_can_ping;
-		cif.cif.can_get_status_msg_index = comm_can_get_status_msg_index;
-		cif.cif.can_get_status_msg_id = comm_can_get_status_msg_id;
-		cif.cif.can_get_status_msg_2_index = comm_can_get_status_msg_2_index;
-		cif.cif.can_get_status_msg_2_id = comm_can_get_status_msg_2_id;
-		cif.cif.can_get_status_msg_3_index = comm_can_get_status_msg_3_index;
-		cif.cif.can_get_status_msg_3_id = comm_can_get_status_msg_3_id;
-		cif.cif.can_get_status_msg_4_index = comm_can_get_status_msg_4_index;
-		cif.cif.can_get_status_msg_4_id = comm_can_get_status_msg_4_id;
-		cif.cif.can_get_status_msg_5_index = comm_can_get_status_msg_5_index;
-		cif.cif.can_get_status_msg_5_id = comm_can_get_status_msg_5_id;
-		cif.cif.can_get_status_msg_6_index = comm_can_get_status_msg_6_index;
-		cif.cif.can_get_status_msg_6_id = comm_can_get_status_msg_6_id;
-
-		// Motor Control
-		cif.cif.mc_motor_now = mc_interface_motor_now;
-		cif.cif.mc_select_motor_thread = mc_interface_select_motor_thread;
-		cif.cif.mc_get_motor_thread = mc_interface_get_motor_thread;
-		cif.cif.mc_dccal_done = mc_interface_dccal_done;
-		cif.cif.mc_set_pwm_callback = mc_interface_set_pwm_callback;
-		cif.cif.mc_get_fault = mc_interface_get_fault;
-		cif.cif.mc_fault_to_string = mc_interface_fault_to_string;
-		cif.cif.mc_set_duty = mc_interface_set_duty;
-		cif.cif.mc_set_duty_noramp = mc_interface_set_duty_noramp;
-		cif.cif.mc_set_pid_speed = mc_interface_set_pid_speed;
-		cif.cif.mc_set_pid_pos = mc_interface_set_pid_pos;
-		cif.cif.mc_set_current = mc_interface_set_current;
-		cif.cif.mc_set_brake_current = mc_interface_set_brake_current;
-		cif.cif.mc_set_current_rel = mc_interface_set_current_rel;
-		cif.cif.mc_set_brake_current_rel = mc_interface_set_brake_current_rel;
-		cif.cif.mc_set_handbrake = mc_interface_set_handbrake;
-		cif.cif.mc_set_handbrake_rel = mc_interface_set_handbrake_rel;
-		cif.cif.mc_set_tachometer_value = mc_interface_set_tachometer_value;
-		cif.cif.mc_release_motor = mc_interface_release_motor;
-		cif.cif.mc_wait_for_motor_release = mc_interface_wait_for_motor_release;
-		cif.cif.mc_get_duty_cycle_now = mc_interface_get_duty_cycle_now;
-		cif.cif.mc_get_sampling_frequency_now = mc_interface_get_sampling_frequency_now;
-		cif.cif.mc_get_rpm = mc_interface_get_rpm;
-		cif.cif.mc_get_amp_hours = mc_interface_get_amp_hours;
-		cif.cif.mc_get_amp_hours_charged = mc_interface_get_amp_hours_charged;
-		cif.cif.mc_get_watt_hours = mc_interface_get_watt_hours;
-		cif.cif.mc_get_watt_hours_charged = mc_interface_get_watt_hours_charged;
-		cif.cif.mc_get_tot_current = mc_interface_get_tot_current;
-		cif.cif.mc_get_tot_current_filtered = mc_interface_get_tot_current_filtered;
-		cif.cif.mc_get_tot_current_directional = mc_interface_get_tot_current_directional;
-		cif.cif.mc_get_tot_current_directional_filtered = mc_interface_get_tot_current_directional_filtered;
-		cif.cif.mc_get_tot_current_in = mc_interface_get_tot_current_in;
-		cif.cif.mc_get_tot_current_in_filtered = mc_interface_get_tot_current_in_filtered;
-		cif.cif.mc_get_input_voltage_filtered = mc_interface_get_input_voltage_filtered;
-		cif.cif.mc_get_tachometer_value = mc_interface_get_tachometer_value;
-		cif.cif.mc_get_tachometer_abs_value = mc_interface_get_tachometer_abs_value;
-		cif.cif.mc_get_pid_pos_set = mc_interface_get_pid_pos_set;
-		cif.cif.mc_get_pid_pos_now = mc_interface_get_pid_pos_now;
-		cif.cif.mc_update_pid_pos_offset = mc_interface_update_pid_pos_offset;
-		cif.cif.mc_temp_fet_filtered = mc_interface_temp_fet_filtered;
-		cif.cif.mc_temp_motor_filtered = mc_interface_temp_motor_filtered;
-		cif.cif.mc_get_battery_level = mc_interface_get_battery_level;
-		cif.cif.mc_get_speed = mc_interface_get_speed;
-		cif.cif.mc_get_distance = mc_interface_get_distance;
-		cif.cif.mc_get_distance_abs = mc_interface_get_distance_abs;
-		cif.cif.mc_get_odometer = mc_interface_get_odometer;
-		cif.cif.mc_set_odometer = mc_interface_set_odometer;
-		cif.cif.mc_set_current_off_delay = mc_interface_set_current_off_delay;
-		cif.cif.mc_stat_speed_avg = mc_interface_stat_speed_avg;
-		cif.cif.mc_stat_speed_max = mc_interface_stat_speed_max;
-		cif.cif.mc_stat_power_avg = mc_interface_stat_power_avg;
-		cif.cif.mc_stat_power_max = mc_interface_stat_power_max;
-		cif.cif.mc_stat_current_avg = mc_interface_stat_current_avg;
-		cif.cif.mc_stat_current_max = mc_interface_stat_current_max;
-		cif.cif.mc_stat_temp_mosfet_avg = mc_interface_stat_temp_mosfet_avg;
-		cif.cif.mc_stat_temp_mosfet_max = mc_interface_stat_temp_mosfet_max;
-		cif.cif.mc_stat_temp_motor_avg = mc_interface_stat_temp_motor_avg;
-		cif.cif.mc_stat_temp_motor_max = mc_interface_stat_temp_motor_max;
-		cif.cif.mc_stat_count_time = mc_interface_stat_count_time;
-		cif.cif.mc_stat_reset = mc_interface_stat_reset;
-
-		// Comm
-		cif.cif.commands_process_packet = commands_process_packet;
-		cif.cif.send_app_data = commands_send_app_data;
-		cif.cif.set_app_data_handler = commands_set_app_data_handler;
-
-		// UART
-		cif.cif.uart_start = lib_uart_start;
-		cif.cif.uart_write = lib_uart_write;
-		cif.cif.uart_read = lib_uart_read;
-
-		// Packets
-		cif.cif.packet_init = packet_init;
-		cif.cif.packet_reset = packet_reset;
-		cif.cif.packet_process_byte = packet_process_byte;
-		cif.cif.packet_send_packet = packet_send_packet;
-
-		// IMU
-		cif.cif.imu_startup_done = imu_startup_done;
-		cif.cif.imu_get_roll = imu_get_roll;
-		cif.cif.imu_get_pitch = imu_get_pitch;
-		cif.cif.imu_get_yaw = imu_get_yaw;
-		cif.cif.imu_get_rpy = imu_get_rpy;
-		cif.cif.imu_get_accel = imu_get_accel;
-		cif.cif.imu_get_gyro = imu_get_gyro;
-		cif.cif.imu_get_mag = imu_get_mag;
-		cif.cif.imu_derotate = imu_derotate;
-		cif.cif.imu_get_accel_derotated = imu_get_accel_derotated;
-		cif.cif.imu_get_gyro_derotated = imu_get_gyro_derotated;
-		cif.cif.imu_get_quaternions = imu_get_quaternions;
-		cif.cif.imu_get_calibration = lib_imu_get_calibration;
-		cif.cif.imu_set_yaw = imu_set_yaw;
-
-		// Terminal
-		cif.cif.terminal_register_command_callback = terminal_register_command_callback;
-		cif.cif.terminal_unregister_callback = terminal_unregister_callback;
-
-		// EEPROM
-		cif.cif.read_eeprom_var = conf_general_read_eeprom_var_custom;
-		cif.cif.store_eeprom_var = conf_general_store_eeprom_var_custom;
-
-		// Timeout
-		cif.cif.timeout_reset = timeout_reset;
-		cif.cif.timeout_has_timeout = timeout_has_timeout;
-		cif.cif.timeout_secs_since_update = timeout_secs_since_update;
-
-		// Plot
-		cif.cif.plot_init = commands_init_plot;
-		cif.cif.plot_add_graph = commands_plot_add_graph;
-		cif.cif.plot_set_graph = commands_plot_set_graph;
-		cif.cif.plot_send_points = commands_send_plot_points;
-
-		// Custom config
-		cif.cif.conf_custom_add_config = conf_custom_add_config;
-		cif.cif.conf_custom_clear_configs = conf_custom_clear_configs;
-
-		// Settings
-		cif.cif.get_cfg_float = lib_get_cfg_float;
-		cif.cif.get_cfg_int = lib_get_cfg_int;
-		cif.cif.set_cfg_float = lib_set_cfg_float;
-		cif.cif.set_cfg_int = lib_set_cfg_int;
-		cif.cif.store_cfg = lib_store_cfg;
-
-		// GNSS-struct that can be both read and updated
-		cif.cif.mc_gnss = mc_interface_gnss;
-
-		// Mutex
-		cif.cif.mutex_create = lib_mutex_create;
-		cif.cif.mutex_lock = lib_mutex_lock;
-		cif.cif.mutex_unlock = lib_mutex_unlock;
-
-		// Get ST io-pin from lbm symbol (this is only safe from extensions)
-		cif.cif.lbm_symbol_to_io = lib_symbol_to_io;
-
-		// High resolution timer for short busy-wait sleeps and time measurement
-		cif.cif.timer_time_now = timer_time_now;
-		cif.cif.timer_seconds_elapsed_since = timer_seconds_elapsed_since;
-		cif.cif.timer_sleep = timer_sleep;
-
-		// System lock (with counting)
-		cif.cif.sys_lock = utils_sys_lock_cnt;
-		cif.cif.sys_unlock = utils_sys_unlock_cnt;
-
-		// Unregister pointers to previously used reply function
-		cif.cif.commands_unregister_reply_func = commands_unregister_reply_func;
-
-		// IMU AHRS functions and read callback
-		cif.cif.imu_set_read_callback = imu_set_read_callback;
-		cif.cif.ahrs_init_attitude_info = ahrs_init_attitude_info;
-		cif.cif.ahrs_update_initial_orientation = ahrs_update_initial_orientation;
-		cif.cif.ahrs_update_mahony_imu = ahrs_update_mahony_imu;
-		cif.cif.ahrs_update_madgwick_imu = ahrs_update_madgwick_imu;
-		cif.cif.ahrs_get_roll = ahrs_get_roll;
-		cif.cif.ahrs_get_pitch = ahrs_get_pitch;
-		cif.cif.ahrs_get_yaw = ahrs_get_yaw;
-
-		// Set custom encoder callbacks
-		cif.cif.encoder_set_custom_callbacks = encoder_set_custom_callbacks;
-
-		// Store backup data
-		cif.cif.store_backup_data = conf_general_store_backup_data;
-
-		// Input Devices
-		cif.cif.get_remote_state = lib_get_remote_state;
-		cif.cif.get_ppm = lispif_get_ppm;
-		cif.cif.get_ppm_age = lib_get_ppm_age;
-		cif.cif.app_is_output_disabled = app_is_output_disabled;
-
-		// NVM
-		cif.cif.read_nvm = flash_helper_read_nvm;
-		cif.cif.write_nvm = flash_helper_write_nvm;
-		cif.cif.wipe_nvm = flash_helper_wipe_nvm;
-
-		// FOC
-		cif.cif.foc_get_id = mcpwm_foc_get_id_filter;
-		cif.cif.foc_get_iq = mcpwm_foc_get_iq_filter;
-		cif.cif.foc_get_vd = mcpwm_foc_get_vd;
-		cif.cif.foc_get_vq = mcpwm_foc_get_vq;
-		cif.cif.foc_set_openloop_current = mc_interface_set_openloop_current;
-		cif.cif.foc_set_openloop_phase = mc_interface_set_openloop_phase;
-		cif.cif.foc_set_openloop_duty = mc_interface_set_openloop_duty;
-		cif.cif.foc_set_openloop_duty_phase = mc_interface_set_openloop_duty_phase;
-
-		// Flat values
-		cif.cif.lbm_start_flatten = lbm_start_flatten;
-		cif.cif.lbm_finish_flatten = lbm_finish_flatten;
-		cif.cif.f_b = f_b;
-		cif.cif.f_cons = f_cons;
-		cif.cif.f_float = f_float;
-		cif.cif.f_i = f_i;
-		cif.cif.f_i32 = f_i32;
-		cif.cif.f_i64 = f_i64;
-		cif.cif.f_lbm_array = f_lbm_array;
-		cif.cif.f_sym = f_sym;
-		cif.cif.f_u32 = f_u32;
-		cif.cif.f_u64 = f_u64;
-
-		// Unblock unboxed
-		cif.cif.lbm_unblock_ctx_unboxed = lbm_unblock_ctx_unboxed;
-
-		// System time
-		cif.cif.system_time_ticks = chVTGetSystemTimeX;
-		cif.cif.sleep_ticks = chThdSleep;
-
-		// FOC Audio
-		cif.cif.foc_beep = mcpwm_foc_beep;
-		cif.cif.foc_play_tone = mcpwm_foc_play_tone;
-		cif.cif.foc_stop_audio = mcpwm_foc_stop_audio;
-		cif.cif.foc_set_audio_sample_table = mcpwm_foc_set_audio_sample_table;
-		cif.cif.foc_get_audio_sample_table = mcpwm_foc_get_audio_sample_table;
-		cif.cif.foc_play_audio_samples = mcpwm_foc_play_audio_samples;
-
-		// Semaphores
-		cif.cif.sem_create = lib_sem_create;
-		cif.cif.sem_wait = lib_sem_wait;
-		cif.cif.sem_signal = lib_sem_signal;
-		cif.cif.sem_wait_to = lib_sem_wait_to;
-		cif.cif.sem_reset = lib_sem_reset;
-
-		// 6.06+
-		cif.cif.thread_set_priority = lib_thread_set_priority;
-		cif.cif.shutdown_disable = lib_shutdown_disable;
-
-		// 7.00
-		cif.cif.foc_set_fw_override = mcpwm_foc_set_fw_override;
-
-#ifdef LBM_USE_BYTECODE
-		cif.cif.lbm_bc_format = LBM_BC_FORMAT_VERSION;
-		cif.cif.lbm_bc_create = lbm_bc_create;
-#endif
-		cif.cif.lbm_global_env_lookup = lbm_global_env_lookup;
-		cif.cif.lbm_create_lisp_array = lbm_heap_allocate_lisp_array;
-		cif.cif.lbm_get_name_by_symbol = lbm_get_name_by_symbol;
-		cif.cif.lbm_dyn_lib_find = lbm_dyn_lib_find;
-
-		// 8.00
-		cif.cif.foc_set_id_override = mcpwm_foc_set_id_override;
-		cif.cif.foc_get_id_raw = mcpwm_foc_get_id;
-		cif.cif.foc_get_iq_raw = mcpwm_foc_get_iq;
-		cif.cif.foc_update_openloop_phase = mc_interface_update_openloop_phase;
-		cif.cif.mc_isr_motor = mcpwm_foc_isr_motor;
-		cif.cif.foc_get_vd_raw = mcpwm_foc_get_vd_raw;
-		cif.cif.foc_get_vq_raw = mcpwm_foc_get_vq_raw;
-		cif.cif.foc_raw_info = foc_raw_info;
-		cif.cif.foc_raw_start = foc_raw_start;
-		cif.cif.foc_raw_set = foc_raw_set;
-		cif.cif.foc_raw_state = foc_raw_state;
-		cif.cif.foc_raw_stop = foc_raw_stop;
-		cif.cif.mc_get_phase_currents = mc_interface_get_phase_currents;
-		cif.cif.mc_get_phase_voltages = mc_interface_get_phase_voltages;
-		cif.cif.foc_get_phase = mcpwm_foc_get_phase;
-		cif.cif.mc_get_state = mc_interface_get_state;
-		cif.cif.set_command_handler = commands_set_command_handler;
-		cif.cif.mc_get_input_voltage = lib_mc_get_input_voltage;
-
+		_Static_assert(sizeof(cif_init) <= sizeof(cif.pad), "vesc_c_if exceeds .libif size");
+		const char *src = (const char *)&cif_init;
+		volatile char *dst = cif.pad;
+		for (size_t i = 0; i < sizeof(cif.pad); i++) {
+			dst[i] = i < sizeof(cif_init) ? src[i] : 0;
+		}
 		lib_init_done = true;
 	}
 
