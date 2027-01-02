@@ -1108,12 +1108,15 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		}
 	} break;
 
-	case COMM_TERMINAL_CMD_SYNC:
-		data[len] = '\0';
+	case COMM_TERMINAL_CMD_SYNC: {
+		// Reuse the consumed packet_id byte at data[-1] so NUL-termination stays in bounds.
+		char *cmd = (char *)(data - 1);
+		memmove(cmd, data, len);
+		cmd[len] = '\0';
 		chMtxLock(&terminal_mutex);
-		terminal_process_string((char*)data);
+		terminal_process_string(cmd);
 		chMtxUnlock(&terminal_mutex);
-		break;
+	} break;
 
 	case COMM_GET_IMU_DATA: {
 		int32_t ind = 0;
