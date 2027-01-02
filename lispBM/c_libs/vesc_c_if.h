@@ -734,6 +734,7 @@ typedef struct {
 	// Functions below were added in firmware 7.00
 	void (*foc_set_fw_override)(float current);
 
+	// Functions below were added in firmware 8.00
 	// For libraries that generate LispBM bytecode. lbm_bc_format is 0 when
 	// the firmware has no bytecode support.
 	uint32_t lbm_bc_format;
@@ -744,7 +745,6 @@ typedef struct {
 	lbm_value (*lbm_bc_create)(const uint8_t *chunk, lbm_uint avail, bool has_offset,
 			bool is_const, const lbm_value *consts, lbm_uint nconsts);
 
-	// Functions below were added in firmware 8.00
 	// Sets id in place of MTPA and field weakening until disabled, iq as usual with mc_set_current
 	void (*foc_set_id_override)(bool enabled, float id);
 	// Unfiltered d and q axis currents of the last control cycle, unlike foc_get_id and foc_get_iq
