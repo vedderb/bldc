@@ -97,7 +97,6 @@ static uint32_t m_curr_fir_index;
 // Private functions
 static void adc_int_handler(void *p, uint32_t flags);
 static void run_control(float current);
-static void run_pid_control_speed(void);
 static void run_pid_control_pos(float dt, float pos_now);
 static void pll_run(float phase, float dt);
 static void set_duty_hl(float duty);
@@ -111,14 +110,8 @@ static void update_timer_attempt(void);
 static void set_switching_frequency(float f_sw);
 static void do_dc_cal(void);
 
-// Threads
-static THD_WORKING_AREA(speed_thread_wa, 512);
-static THD_FUNCTION(speed_thread, arg);
-static thread_t *m_speed_thread;
-
 void mcpwm_dc_init(volatile mc_configuration *conf) {
 	m_init_done = false;
-	utils_sys_stop_threads(&m_speed_thread, 1);
 
 	utils_sys_lock_cnt();
 
@@ -337,8 +330,6 @@ void mcpwm_dc_init(volatile mc_configuration *conf) {
 	DCCAL_OFF();
 	do_dc_cal();
 
-	m_speed_thread = chThdCreateStatic(speed_thread_wa, sizeof(speed_thread_wa), NORMALPRIO, speed_thread, NULL);
-
 	// Check if the system has resumed from IWDG reset
 	if (timeout_had_IWDG_reset()) {
 		mc_interface_fault_stop(FAULT_CODE_BOOTING_FROM_WATCHDOG_RESET, false, false);
@@ -353,8 +344,6 @@ void mcpwm_dc_deinit(void) {
 	}
 
 	m_init_done = false;
-
-	utils_sys_stop_threads(&m_speed_thread, 1);
 
 	TIM_DeInit(TIM1);
 	TIM_DeInit(TIM8);
@@ -988,13 +977,13 @@ static void run_control(float current) {
 	set_duty_ll(duty_now);
 }
 
-static void run_pid_control_speed(void) {
+void mcpwm_dc_run_speed_pid(void) {
 	static float i_term = 0.0;
 	static float prev_error = 0.0;
 	static float d_filter = 0.0;
 
 	// PID is off. Return.
-	if (m_control_mode != CONTROL_MODE_SPEED) {
+	if (!m_init_done || m_control_mode != CONTROL_MODE_SPEED) {
 		i_term = 0.0;
 		prev_error = 0.0;
 		return;
@@ -1007,7 +996,11 @@ static void run_pid_control_speed(void) {
 	if (fabsf(m_speed_set) < m_conf->s_pid_min_erpm) {
 		i_term = 0.0;
 		prev_error = error;
-		mcpwm_dc_set_duty(0.0);
+		utils_sys_lock_cnt();
+		if (m_init_done && m_control_mode == CONTROL_MODE_SPEED) {
+			mcpwm_dc_set_duty(0.0);
+		}
+		utils_sys_unlock_cnt();
 		return;
 	}
 
@@ -1041,11 +1034,16 @@ static void run_pid_control_speed(void) {
 		}
 	}
 
-	m_current_set = output * m_conf->lo_current_max;
+	// Re-check under lock so a preempting deinit() or stop_pwm() cannot be overridden.
+	utils_sys_lock_cnt();
+	if (m_init_done && m_control_mode == CONTROL_MODE_SPEED) {
+		m_current_set = output * m_conf->lo_current_max;
 
-	if (m_state != MC_STATE_RUNNING) {
-		set_duty_hl(SIGN(output) * m_conf->l_min_duty);
+		if (m_state != MC_STATE_RUNNING) {
+			set_duty_hl(SIGN(output) * m_conf->l_min_duty);
+		}
 	}
+	utils_sys_unlock_cnt();
 }
 
 static void run_pid_control_pos(float dt, float pos_now) {
@@ -1093,17 +1091,6 @@ static void pll_run(float phase, float dt) {
 	m_pll_phase += (m_pll_speed + m_conf->foc_pll_kp * delta_theta) * dt;
 	utils_norm_angle_rad((float*)&m_pll_phase);
 	m_pll_speed += m_conf->foc_pll_ki * delta_theta * dt;
-}
-
-static THD_FUNCTION(speed_thread, arg) {
-	(void)arg;
-
-	chRegSetThreadName("mcpwm dc");
-
-	while (!chThdShouldTerminateX()) {
-		run_pid_control_speed();
-		chThdSleepMilliseconds(1);
-	}
 }
 
 #endif
